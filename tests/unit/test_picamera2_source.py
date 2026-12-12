@@ -1,0 +1,475 @@
+"""Picamera2Source against a fake Picamera2 (P1-T2). Evidence type: synthetic.
+
+The fake follows the Picamera2 0.3.39 API used by the adapter and is stateful
+(ISSUE-016): a closed camera refuses further calls, jobs can complete late from
+another thread, stop() can cancel pending jobs, make_array() returns a copy.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from concurrent.futures import CancelledError
+from typing import Any
+
+import numpy as np
+import pytest
+
+from iriskey.camera.picamera2_source import Picamera2Source
+from iriskey.camera.profiles import load_profile
+from iriskey.camera.source import (
+    CameraSource,
+    SourceFailedError,
+    SourceNotStartedError,
+    SourceStoppedError,
+)
+
+PROFILE = load_profile("eye-120")
+
+
+class FakeRequest:
+    def __init__(self, camera: FakePicamera2, w: int, h: int, seq: int, meta: dict) -> None:
+        # YUV420 planar: Y (h rows) then U and V (h/2 rows in total), stride = width.
+        self.camera = camera
+        self.array = np.full((h * 3 // 2, w), 7, dtype=np.uint8)
+        self.array[:h, :w] = seq % 200
+        self.metadata = meta
+        self.released = False
+
+    def make_array(self, name: str) -> np.ndarray:
+        assert name == "main"
+        self.camera.check_open()
+        return self.array.copy()  # the real make_array copies the buffer too
+
+    def get_metadata(self) -> dict[str, Any]:
+        return dict(self.metadata)
+
+    def release(self) -> None:
+        self.camera.check_open()
+        self.released = True
+
+
+class FakeJob:
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.request: FakeRequest | None = None
+        self.cancelled = False
+
+
+class FakePicamera2:
+    def __init__(
+        self,
+        *,
+        fail_on: str | None = None,
+        stall: bool = False,
+        delay: float = 0.0,
+        cancel_on_stop: bool = False,
+        timestamps: list[int] | None = None,
+    ) -> None:
+        self.fail_on = fail_on
+        self.stall = stall
+        self.delay = delay
+        self.cancel_on_stop = cancel_on_stop
+        self.timestamps = timestamps
+        self.calls: list[str] = []
+        self.config: dict[str, Any] = {}
+        self.requests: list[FakeRequest] = []
+        self.jobs: list[FakeJob] = []
+        self.delivered: list[FakeRequest] = []
+        self.seq = 0
+        self.closed = False
+        self.drop_metadata_key: str | None = None
+
+    def check_open(self) -> None:
+        if self.closed:
+            raise RuntimeError("camera is closed")
+
+    def create_video_configuration(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append("create")
+        self.config = kwargs
+        return {"config": kwargs}
+
+    def configure(self, config: dict[str, Any]) -> None:
+        self.calls.append("configure")
+        if self.fail_on == "configure":
+            raise RuntimeError("configure failed")
+
+    def start(self) -> None:
+        self.calls.append("start")
+        if self.fail_on == "start":
+            raise RuntimeError("start failed")
+
+    def _make_request(self) -> FakeRequest:
+        w, h = self.config["main"]["size"]
+        ts = self.timestamps[self.seq] if self.timestamps else 1_000_000 + self.seq * 8_333_333
+        meta = {
+            "SensorTimestamp": ts,
+            "ExposureTime": 3998,
+            "AnalogueGain": 2.0,
+            "LensPosition": 8.0,
+            "FrameDuration": 8333,
+        }
+        if self.drop_metadata_key:
+            meta.pop(self.drop_metadata_key)
+        request = FakeRequest(self, w, h, self.seq, meta)
+        self.seq += 1
+        self.requests.append(request)
+        return request
+
+    def capture_request(self, wait: bool | None = None) -> FakeJob:
+        assert wait is False
+        self.check_open()
+        self.calls.append("capture_request")
+        if self.fail_on == "capture":
+            raise RuntimeError("capture failed")
+        job = FakeJob()
+        self.jobs.append(job)
+        if not self.stall:
+            request = self._make_request()
+
+            def complete() -> None:
+                job.request = request
+                job.done.set()
+
+            if self.delay:
+                threading.Timer(self.delay, complete).start()
+            else:
+                complete()
+        return job
+
+    def wait(self, job: FakeJob, timeout: float | None = None) -> FakeRequest:
+        if not job.done.wait(timeout):
+            raise TimeoutError
+        if job.cancelled:
+            raise CancelledError
+        assert job.request is not None
+        self.delivered.append(job.request)
+        return job.request
+
+    def stop(self) -> None:
+        self.calls.append("stop")
+        if self.cancel_on_stop:
+            for job in self.jobs:
+                if not job.done.is_set():
+                    job.cancelled = True
+                    job.done.set()
+
+    def close(self) -> None:
+        self.calls.append("close")
+        self.closed = True
+
+
+def _source(fake: FakePicamera2, **kwargs: Any) -> Picamera2Source:
+    return Picamera2Source(PROFILE, camera_factory=lambda: fake, **kwargs)
+
+
+def _read_in_thread(source: Picamera2Source, timeout: float = 10) -> tuple:
+    errors: list[BaseException] = []
+
+    def reader() -> None:
+        try:
+            source.read(timeout=timeout)
+        except BaseException as exc:  # noqa: BLE001 - collected for the assert
+            errors.append(exc)
+
+    thread = threading.Thread(target=reader)
+    thread.start()
+    return thread, errors
+
+
+# --- basic behaviour ----------------------------------------------------------------
+
+
+def test_is_a_camera_source_with_requested_info_before_start() -> None:
+    source = _source(FakePicamera2())
+    assert isinstance(source, CameraSource)
+    assert (source.info.width, source.info.height, source.info.fps) == (1536, 864, 120.0)
+    assert source.info.name == "picamera2:eye-120"
+
+
+def test_start_configures_mode_output_buffers_and_controls() -> None:
+    fake = FakePicamera2()
+    with _source(fake):
+        pass
+    assert fake.config["main"] == {"size": (1536, 864), "format": "YUV420"}
+    assert fake.config["sensor"] == {"output_size": (1536, 864), "bit_depth": 10}
+    assert fake.config["buffer_count"] == 6
+    assert fake.config["controls"] == PROFILE.libcamera_controls()
+    assert fake.calls[:3] == ["create", "configure", "start"]
+    assert fake.calls[-2:] == ["stop", "close"]
+
+
+def test_read_returns_y_plane_timestamp_and_metadata_and_releases_request() -> None:
+    fake = FakePicamera2()
+    with _source(fake) as source:
+        first, second = source.read(), source.read()
+    assert first.pixels.shape == (864, 1536)
+    assert int(first.pixels[0, 0]) == 0 and int(second.pixels[0, 0]) == 1
+    assert not np.any(first.pixels == 7)  # no chroma rows in the Y plane
+    assert (first.index, second.index) == (0, 1)
+    assert first.sensor_ts_ns == 1_000_000
+    assert second.sensor_ts_ns == 1_000_000 + 8_333_333
+    assert first.metadata["ExposureTime"] == 3998
+    assert all(r.released for r in fake.requests)
+
+
+def test_info_reports_applied_frame_rate_after_first_frame() -> None:
+    with _source(FakePicamera2()) as source:
+        source.read()
+        assert source.info.fps == pytest.approx(1_000_000 / 8333)
+
+
+def test_missing_sensor_timestamp_fails_and_still_releases() -> None:
+    fake = FakePicamera2()
+    fake.drop_metadata_key = "SensorTimestamp"
+    with _source(fake) as source, pytest.raises(SourceFailedError, match="SensorTimestamp"):
+        source.read()
+    assert fake.requests[0].released
+
+
+def test_timestamp_going_backwards_is_a_failure() -> None:
+    fake = FakePicamera2(timestamps=[2_000, 1_000])
+    with _source(fake) as source:
+        source.read()
+        with pytest.raises(SourceFailedError, match="timestamp"):
+            source.read()
+
+
+def test_timeout_raises_and_pending_capture_is_reused() -> None:
+    fake = FakePicamera2(stall=True)
+    with _source(fake, poll_interval=0.01) as source:
+        with pytest.raises(TimeoutError):
+            source.read(timeout=0.05)
+        with pytest.raises(TimeoutError):
+            source.read(timeout=0.05)
+    # One pending capture job only: abandoned jobs would hold camera buffers.
+    assert fake.calls.count("capture_request") == 1
+
+
+def test_capture_error_is_a_source_error() -> None:
+    fake = FakePicamera2(fail_on="capture")
+    with _source(fake) as source, pytest.raises(SourceFailedError, match="capture"):
+        source.read()
+
+
+# --- start / stop races (ISSUE-016) -------------------------------------------------------
+
+
+def test_stop_before_start_makes_start_fail_without_opening() -> None:
+    opened: list[int] = []
+    source = Picamera2Source(PROFILE, camera_factory=lambda: opened.append(1) or FakePicamera2())
+    source.stop()
+    with pytest.raises(SourceNotStartedError, match="single-use"):
+        source.start()
+    assert opened == []
+
+
+def test_stop_while_camera_is_opening_releases_it() -> None:
+    fake = FakePicamera2()
+    opening = threading.Event()
+    proceed = threading.Event()
+
+    def slow_factory() -> FakePicamera2:
+        opening.set()
+        proceed.wait(5)
+        return fake
+
+    source = Picamera2Source(PROFILE, camera_factory=slow_factory)
+    errors: list[BaseException] = []
+
+    def starter() -> None:
+        try:
+            source.start()
+        except BaseException as exc:  # noqa: BLE001 - collected for the assert
+            errors.append(exc)
+
+    thread = threading.Thread(target=starter)
+    thread.start()
+    assert opening.wait(5)
+    source.stop()
+    proceed.set()
+    thread.join(5)
+    assert len(errors) == 1 and isinstance(errors[0], SourceStoppedError)
+    assert not source.is_running
+    assert fake.closed
+
+
+def test_stop_from_another_thread_ends_a_blocked_read() -> None:
+    fake = FakePicamera2(stall=True)
+    source = _source(fake, poll_interval=0.01)
+    source.start()
+    thread, errors = _read_in_thread(source)
+    started = time.monotonic()
+    time.sleep(0.05)
+    source.stop()
+    thread.join(timeout=5)
+    assert not thread.is_alive()
+    assert time.monotonic() - started < 1.0
+    assert len(errors) == 1 and isinstance(errors[0], SourceStoppedError)
+    assert fake.calls.count("close") == 1
+
+
+def test_stop_cancelling_the_job_ends_the_read_as_stopped() -> None:
+    fake = FakePicamera2(stall=True, cancel_on_stop=True)
+    source = _source(fake, poll_interval=0.5)  # longest allowed slice
+    source.start()
+    thread, errors = _read_in_thread(source)
+    time.sleep(0.05)
+    source.stop()
+    thread.join(timeout=5)
+    assert len(errors) == 1 and isinstance(errors[0], SourceStoppedError)
+
+
+@pytest.mark.parametrize("step", ["configure", "start"])
+def test_failed_start_releases_camera(step: str) -> None:
+    fake = FakePicamera2(fail_on=step)
+    source = _source(fake)
+    with pytest.raises(SourceFailedError, match=step), source:
+        pytest.fail("body must not run")
+    assert fake.closed
+    assert not source.is_running
+
+
+def test_missing_picamera2_is_a_clean_failure() -> None:
+    def no_camera() -> Any:
+        raise ImportError("No module named 'picamera2'")
+
+    source = Picamera2Source(PROFILE, camera_factory=no_camera)
+    with pytest.raises(SourceFailedError, match="picamera2"):
+        source.start()
+    assert not source.is_running
+
+
+def test_single_use_and_read_rules() -> None:
+    fake = FakePicamera2()
+    source = _source(fake)
+    with pytest.raises(SourceNotStartedError):
+        source.read()
+    source.start()
+    source.stop()
+    source.stop()
+    assert fake.calls.count("close") == 1
+    with pytest.raises(SourceNotStartedError, match="single-use"):
+        source.start()
+
+
+def test_module_imports_without_picamera2() -> None:
+    # The laptop has no picamera2: importing the adapter must still work (lazy import).
+    import iriskey.camera.picamera2_source as module
+
+    assert hasattr(module, "Picamera2Source")
+
+
+# --- review round 2 (ISSUE-016) --------------------------------------------------------
+
+
+@pytest.mark.parametrize("poll", [0, -1, 0.6])
+def test_poll_interval_is_validated(poll: float) -> None:
+    with pytest.raises(ValueError, match="poll_interval"):
+        _source(FakePicamera2(), poll_interval=poll)
+
+
+def test_stop_waits_for_a_request_being_copied_and_releases_it_first() -> None:
+    fake = FakePicamera2()
+    copying, proceed = threading.Event(), threading.Event()
+    original = FakeRequest.make_array
+
+    def slow_make_array(self: FakeRequest, name: str) -> np.ndarray:
+        copying.set()
+        proceed.wait(5)
+        return original(self, name)
+
+    source = _source(fake, poll_interval=0.01)
+    source.start()
+    FakeRequest.make_array = slow_make_array  # type: ignore[method-assign]
+    try:
+        thread, errors = _read_in_thread(source)
+        assert copying.wait(5)
+        stopper = threading.Thread(target=source.stop)
+        stopper.start()
+        time.sleep(0.05)
+        assert not fake.closed  # stop() is waiting for the busy reader
+        proceed.set()
+        stopper.join(5)
+        thread.join(5)
+    finally:
+        FakeRequest.make_array = original  # type: ignore[method-assign]
+    assert fake.closed and errors == []
+    assert fake.requests[0].released
+
+
+def test_first_error_wins_over_a_release_error() -> None:
+    fake = FakePicamera2()
+    originals = (FakeRequest.make_array, FakeRequest.release)
+
+    def bad_make_array(self: FakeRequest, name: str) -> np.ndarray:
+        raise RuntimeError("make_array broke")
+
+    def bad_release(self: FakeRequest) -> None:
+        raise RuntimeError("release broke")
+
+    FakeRequest.make_array, FakeRequest.release = bad_make_array, bad_release  # type: ignore[method-assign]
+    try:
+        with _source(fake) as source, pytest.raises(SourceFailedError, match="make_array broke"):
+            source.read()
+    finally:
+        FakeRequest.make_array, FakeRequest.release = originals  # type: ignore[method-assign]
+
+
+def test_stop_on_the_reader_thread_closes_when_the_read_unwinds() -> None:
+    fake = FakePicamera2(stall=True)
+    source = _source(fake, poll_interval=0.01)
+    original_wait = fake.wait
+
+    def wait_then_stop(job: FakeJob, timeout: float | None = None) -> FakeRequest:
+        source.stop()  # like a signal handler on the reader thread
+        assert not fake.closed  # deferred: the reader still holds the job
+        return original_wait(job, timeout)
+
+    fake.wait = wait_then_stop  # type: ignore[method-assign]
+    source.start()
+    with pytest.raises(SourceStoppedError):
+        source.read(timeout=1)
+    assert fake.closed
+
+
+def test_interrupt_inside_read_still_releases_the_camera() -> None:
+    fake = FakePicamera2(stall=True)
+
+    def interrupted(job: FakeJob, timeout: float | None = None) -> FakeRequest:
+        raise KeyboardInterrupt
+
+    fake.wait = interrupted  # type: ignore[method-assign]
+    with pytest.raises(KeyboardInterrupt), _source(fake) as source:
+        source.read(timeout=1)
+    assert fake.closed
+
+
+def test_stop_fallback_closes_a_stuck_reader_and_read_reports_stopped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import iriskey.camera.picamera2_source as module
+
+    monkeypatch.setattr(module, "STOP_WAIT_S", 0.1)
+    fake = FakePicamera2()
+    stuck, proceed = threading.Event(), threading.Event()
+    original = FakeRequest.make_array
+
+    def stuck_make_array(self: FakeRequest, name: str) -> np.ndarray:
+        stuck.set()
+        proceed.wait(5)
+        return original(self, name)  # camera is closed by now: raises
+
+    source = _source(fake, poll_interval=0.01)
+    source.start()
+    FakeRequest.make_array = stuck_make_array  # type: ignore[method-assign]
+    try:
+        thread, errors = _read_in_thread(source)
+        assert stuck.wait(5)
+        source.stop()
+        assert fake.closed
+        proceed.set()
+        thread.join(5)
+    finally:
+        FakeRequest.make_array = original  # type: ignore[method-assign]
+    assert len(errors) == 1 and isinstance(errors[0], SourceStoppedError)

@@ -1,0 +1,12 @@
+# Eye tracking (cropped mode); exposure below the 8.3 ms frame period
+# Non-human targets only until the IR/ethics gate (Sprint 8). Values tuned in Sprint 3.
+schema_version: 1
+name: eye-120
+sensor_mode: {width: 1536, height: 864}
+output: {width: 1536, height: 864}
+fps: 120.0
+buffer_count: 6
+controls:
+  exposure_time_us: 4000
+  analogue_gain: 2.0
+  lens_position: 8.0  # dioptres; 8.0 = about 12.5 cm

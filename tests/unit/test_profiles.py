@@ -1,0 +1,146 @@
+"""Unit tests for camera profiles (P1-T2). Evidence type: synthetic.
+
+Also the baseline security check S7: hostile or malformed config is rejected cleanly.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from iriskey.camera.profiles import (
+    DEFAULT_PROFILES_DIR,
+    CameraProfile,
+    ProfileError,
+    load_profile,
+)
+
+VALID = """\
+schema_version: 1
+name: test-120
+sensor_mode: {width: 1536, height: 864}
+output: {width: 1536, height: 864}
+fps: 120.0
+buffer_count: 6
+controls:
+  exposure_time_us: 4000
+  analogue_gain: 2.0
+  lens_position: 8.0
+"""
+
+
+def _write(tmp_path: Path, text: str, name: str = "test-120") -> Path:
+    (tmp_path / f"{name}.yaml").write_text(text, encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("name", ["eye-120", "wide-56", "full-14"])
+def test_shipped_profiles_load(name: str) -> None:
+    profile = load_profile(name)
+    assert isinstance(profile, CameraProfile)
+    assert profile.name == name
+    assert DEFAULT_PROFILES_DIR.joinpath(f"{name}.yaml").is_file()
+
+
+def test_valid_profile_fields_and_libcamera_controls(tmp_path: Path) -> None:
+    profile = load_profile("test-120", profiles_dir=_write(tmp_path, VALID))
+    assert (profile.sensor_width, profile.sensor_height) == (1536, 864)
+    assert (profile.width, profile.height) == (1536, 864)
+    assert profile.fps == 120.0
+    assert profile.buffer_count == 6
+    controls = profile.libcamera_controls()
+    assert controls["AeEnable"] is False
+    assert controls["ExposureTime"] == 4000
+    assert controls["AnalogueGain"] == 2.0
+    assert controls["AfMode"] == 0  # manual focus
+    assert controls["LensPosition"] == 8.0
+    assert controls["FrameDurationLimits"] == (8333, 8333)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "../test-120",
+        "..\\test-120",
+        "/etc/passwd",
+        "C:\\x",
+        "sub/test-120",
+        "Test-120",
+        "",
+        "a" * 40,
+    ],
+)
+def test_names_that_could_escape_the_directory_are_rejected(tmp_path: Path, name: str) -> None:
+    # Gate extra Sprint 1: config path traversal rejected.
+    _write(tmp_path, VALID)
+    with pytest.raises(ProfileError, match="name"):
+        load_profile(name, profiles_dir=tmp_path)
+
+
+def test_missing_profile_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ProfileError, match="not found"):
+        load_profile("absent", profiles_dir=tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("!!python/object/apply:os.system ['echo pwned']\n", "YAML"),
+        ("name: [unclosed\n", "YAML"),
+        ("- just\n- a list\n", "mapping"),
+        (VALID + "extra: 1\n", "unknown"),
+        (VALID.replace("buffer_count: 6\n", ""), "missing"),
+        (VALID.replace("name: test-120", "name: other"), "file name"),
+        (VALID.replace("fps: 120.0", "fps: fast"), "fps"),
+        (VALID.replace("fps: 120.0", "fps: true"), "fps"),
+        (VALID.replace("fps: 120.0", "fps: 121.0"), "fps"),
+        (VALID.replace("fps: 120.0", "fps: 0"), "fps"),
+        (
+            VALID.replace("{width: 1536, height: 864}\nout", "{width: 1000, height: 864}\nout"),
+            "mode",
+        ),
+        (VALID.replace("output: {width: 1536", "output: {width: 2000"), "output"),
+        (VALID.replace("output: {width: 1536", "output: {width: 1535"), "output"),
+        (VALID.replace("buffer_count: 6", "buffer_count: 99"), "buffer_count"),
+        (VALID.replace("exposure_time_us: 4000", "exposure_time_us: 9000"), "exposure"),
+        (VALID.replace("exposure_time_us: 4000", "exposure_time_us: 0"), "exposure"),
+        (VALID.replace("analogue_gain: 2.0", "analogue_gain: 0.5"), "gain"),
+        (VALID.replace("analogue_gain: 2.0", "analogue_gain: 17.0"), "gain"),
+        (VALID.replace("lens_position: 8.0", "lens_position: 33.0"), "lens"),
+        (VALID.replace("lens_position: 8.0", "lens_position: -1"), "lens"),
+        (VALID + "controls2: {}\n", "unknown"),
+        (VALID + "fps: 60.0\n", "duplicate"),
+        (VALID.replace("schema_version: 1", "schema_version: 2"), "schema_version"),
+        (VALID.replace("schema_version: 1\n", ""), "missing"),
+        (
+            VALID.replace("  lens_position: 8.0\n", "  lens_position: 8.0\n  Brightness: 1\n"),
+            "unknown",
+        ),
+    ],
+)
+def test_malformed_or_hostile_profiles_are_rejected(
+    tmp_path: Path, text: str, message: str
+) -> None:
+    with pytest.raises(ProfileError, match=message):
+        load_profile("test-120", profiles_dir=_write(tmp_path, text))
+
+
+def test_oversized_file_is_rejected(tmp_path: Path) -> None:
+    big = VALID + "#" * 70_000 + "\n"
+    with pytest.raises(ProfileError, match="large"):
+        load_profile("test-120", profiles_dir=_write(tmp_path, big))
+
+
+def test_symlink_out_of_the_directory_is_rejected(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = _write(outside, VALID)
+    inside = tmp_path / "profiles"
+    inside.mkdir()
+    try:
+        (inside / "test-120.yaml").symlink_to(target / "test-120.yaml")
+    except OSError:
+        pytest.skip("symlinks not permitted on this machine")
+    with pytest.raises(ProfileError, match="symlink"):
+        load_profile("test-120", profiles_dir=inside)

@@ -1,0 +1,12 @@
+# Full-resolution stills; few buffers (each ~18 MB)
+# Non-human targets only until the IR/ethics gate (Sprint 8). Values tuned in Sprint 3.
+schema_version: 1
+name: full-14
+sensor_mode: {width: 4608, height: 2592}
+output: {width: 4608, height: 2592}
+fps: 14.0
+buffer_count: 3
+controls:
+  exposure_time_us: 20000
+  analogue_gain: 2.0
+  lens_position: 8.0  # dioptres; 8.0 = about 12.5 cm

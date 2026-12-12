@@ -1,0 +1,12 @@
+# Binned full field of view
+# Non-human targets only until the IR/ethics gate (Sprint 8). Values tuned in Sprint 3.
+schema_version: 1
+name: wide-56
+sensor_mode: {width: 2304, height: 1296}
+output: {width: 2304, height: 1296}
+fps: 56.0
+buffer_count: 6
+controls:
+  exposure_time_us: 8000
+  analogue_gain: 2.0
+  lens_position: 8.0  # dioptres; 8.0 = about 12.5 cm

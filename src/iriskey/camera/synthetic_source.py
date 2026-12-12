@@ -115,6 +115,7 @@ class SyntheticSource(CameraSource):
         self._t0_ns = self._clock()
 
     def stop(self) -> None:
+        self._used = True  # stop() before start() also uses up the source (ISSUE-016)
         self._running = False
         self._stop_event.set()
 

@@ -253,3 +253,11 @@ def test_iteration_uses_a_bounded_timeout() -> None:
     with source:
         list(source)
     assert source.timeouts and all(t is not None and t > 0 for t in source.timeouts)
+
+
+def test_stop_before_start_makes_start_fail() -> None:
+    # ISSUE-016: stop() before start() must make the source used.
+    source = SyntheticSource(width=8, height=8)
+    source.stop()
+    with pytest.raises(SourceError, match="single-use"):
+        source.start()

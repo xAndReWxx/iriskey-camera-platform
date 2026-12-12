@@ -11,6 +11,8 @@ requires-python = ">=3.11"  # D13: laptop 3.11, Pi 3.13
 dependencies = [
     # On the Pi numpy comes from apt (python3-numpy 2.2.4); pip must not install a second copy.
     "numpy>=2.2",
+    # Pi: python3-yaml 6.0.2 from apt. Only yaml.safe_load is allowed (S7/S8).
+    "PyYAML>=6.0",
 ]
 
 [project.optional-dependencies]

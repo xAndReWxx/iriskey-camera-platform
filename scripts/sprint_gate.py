@@ -373,8 +373,40 @@ def evaluate_ports(returncode: int, output: str, allowed: set[int]) -> Result:
     return Result("S6", "PASS", f"only allowed TCP ports listening: {sorted(allowed)}")
 
 
-def check_s7() -> Result:
-    return Result("S7", "N/A", "no config loader yet (Picamera2 profiles in Sprint 1, P1-T2)")
+def check_s7(root: Path) -> Result:
+    """Config validation: every shipped profile loads; the hostile-config tests pass."""
+    profiles = sorted((root / "config" / "profiles").glob("*.yaml"))
+    if not profiles:
+        return Result("S7", "FAIL", "no profiles in config/profiles/")
+    names = [p.stem for p in profiles]
+    code = (
+        "import sys\nfrom iriskey.camera.profiles import load_profile\n"
+        "for n in sys.argv[1:]:\n    load_profile(n)\n"
+    )
+    loaded = _run([sys.executable, "-c", code, *names], root, 120)
+    if loaded.returncode != 0:
+        last = (loaded.stderr.strip().splitlines() or ["?"])[-1]
+        return Result("S7", "FAIL", _short(f"shipped profile rejected: {last}"))
+    tests = _run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "tests/unit/test_profiles.py",
+        ],
+        root,
+        300,
+    )
+    if tests.returncode != 0:
+        return Result("S7", "FAIL", "hostile/malformed config tests failed (test_profiles.py)")
+    return Result(
+        "S7",
+        "PASS",
+        f"{len(names)} profiles valid; malformed, hostile and traversal input rejected",
+    )
 
 
 def check_s8(root: Path) -> Result:
@@ -481,7 +513,7 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         check_s4(root),
         check_s5(data_dir),
         check_s6(_allowed_ports(root)),
-        check_s7(),
+        check_s7(root),
         check_s8(root),
         check_s9(),
     ]

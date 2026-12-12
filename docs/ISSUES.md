@@ -20,6 +20,37 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-016 — P1-T2 architecture-review findings (Picamera2Source threading, profile loader)
+- Date: 2026-12-12 · Sprint/Task: S1/P1-T2 · Severity: high · Status: fixed (perf item open → P2-T1)
+- Symptom: read-only `architecture-reviewer` pass on P1-T2: 1 high, 5 medium, 5 low findings.
+- Root cause and fix:
+  - **high** — `stop()` before or during `start()` left the camera open (start succeeded after stop; a stop while `Picamera2()` was opening found nothing to close). Fix: `stop()` marks the source used; `start()` re-checks the stop flag under the lock after the camera has started and closes it if stopped. `SyntheticSource.stop()` also marks it used.
+  - **medium** — `stop()` could close the camera between `wait()` returning and the request being released. Fix: the reader marks a *busy* section while it holds a job or request; `stop()` waits for it (bounded, 2 s) before `camera.stop()/close()`, which now run outside the lock. On the reader's own thread (signal handler) the close is deferred to the end of the busy section.
+  - **medium** — `request.release()` errors could replace the original error or escape as non-`SourceError`; `capture_request()` errors escaped raw. Fix: both mapped to `SourceFailedError`; the first error wins.
+  - **medium** — the fake Picamera2 hid these bugs. Fix: stateful fake (closed camera raises, late completion from another thread, cancel-on-stop, `make_array` copies).
+  - **low** — adapter now enforces strictly increasing `SensorTimestamp`; profile loader rejects duplicate YAML keys, has `schema_version: 1`, reads the opened file once with a size cap; `profiles_dir` documented as test-only.
+  - **open (perf)** — two copies per frame (`make_array` copies the whole YUV420 buffer, then the Y plane is copied). Measure and fix with `MappedArray` in P2-T1 (feeds ISSUE-015). Also P1-T3: decide how an installed service finds `config/`.
+- Review round 2 (same reviewer, after the fixes): all of the above confirmed fixed; new findings, all fixed:
+  - **medium** — an interrupt (Ctrl-C) between entering the busy section and the `try/finally` could leave it marked busy; a later `stop()` then deferred the close forever (camera leaked for the process). Fix: the busy section is entered inside the `try`; `_leave_busy()` is safe when nothing was entered and keeps the deferred camera referenced until it is closed; `stop()` from another thread also closes a deferred camera.
+  - **low** — `poll_interval` validated to (0, STOP_WAIT_S/4]; after a fallback close, the reader's error is `SourceStoppedError`, not `SourceFailedError`; `stop()` docstring states the close is deferred on the reader's own thread (P1-T3 must wait for the reader before reopening).
+  - **low** — profile loader refuses symlinks and compares the opened file with `lstat` of the path, so a symlink swapped in after the check is refused.
+  - **low** — timing-dependent tests replaced by event-driven ones.
+- Regression tests: `tests/unit/test_picamera2_source.py` (`stop_before_start…`, `stop_while_camera_is_opening…`, `stop_cancelling_the_job…`, `stop_waits_for_a_request_being_copied…`, `first_error_wins…`, `stop_on_the_reader_thread…`, `interrupt_inside_read…`, `stop_fallback…`, `poll_interval_is_validated`, `capture_error…`, `timestamp_going_backwards…`), `tests/unit/test_synthetic_source.py::test_stop_before_start_makes_start_fail`, `tests/unit/test_profiles.py` (duplicate key, schema_version, symlink).
+- Evidence: synthetic (fake Picamera2) + physical camera rerun.
+
+### ISSUE-015 — 120 fps mode delivers ~80–100 fps (frames dropped), also with native rpicam-vid
+- Date: 2026-12-12 · Sprint/Task: S1/P1-T2 (feeds P2-T1 and gate G1) · Severity: high (for G1) · Status: open
+- Symptom (physical camera, 30 s per mode, non-human target): `Picamera2Source` delivered eye-120 **79.4 fps (33.8 % drops)**, wide-56 **40.1 fps (28.4 %)**, full-14 13.97 fps (0.24 %). Applied FrameDuration matched the profile (120.13 / 56.03 / 14.00 fps). Pi 41 °C, `throttled=0x0`.
+- Diagnosis so far (eye-120, YUV420 1536×864, 4 ms, gain 2; 5–6 s runs, throwaway scripts, nothing saved):
+  - bare Picamera2 `capture_request()` loop: 97.7 fps (no copy), 99.6 fps (with Y copy); job + `wait(0.05)` polling: 102.0 fps;
+  - Picamera2 `post_callback` (camera thread, no round trip): 89.5 fps with Y copy; 97.8 fps counting only;
+  - config variants (counting only): 12 buffers 65.4 fps (worse), `queue=False` 102.0, `raw=None` 101.9, `raw=None`+`queue=False`+8 buffers 64.8 (noisy);
+  - **native `rpicam-vid --codec yuv420 -o /dev/null` at the same settings: 88.7 fps, 171 gaps > 12.5 ms.**
+- Root cause: mainly the Pi 4 camera pipeline (ISP producing YUV420 at 1536×864×120 ≈ 159 Mpixel/s), not Python: the C++ app shows the same limit. The adapter plus the test loop cost a further ~20 fps (79 vs ~98) through Picamera2's request round trip per frame.
+- Fix / workaround: none yet; outside P1-T2 acceptance (open, configure, metadata, controls). Candidates for P2-T1 (measure) and G1 (decide): (a) take frames from Picamera2's `post_callback` into a bounded queue (removes the per-frame round trip; fits FrameBus P1-T4); (b) bypass the ISP with the raw Bayer stream (unicam only) and build the grey image ourselves; (c) smaller output or lower frame rate; (d) a native capture path (G1 option C/D). Needs a user decision after P2-T1 numbers.
+- Regression test: `tests/hw/test_picamera2_camera.py` prints measured fps and drop % per mode; P2-T1 adds pass/fail thresholds.
+- Evidence: physical camera.
+
 ### ISSUE-014 — P1-T1 architecture review: layering-check gap and an incomplete port contract
 - Date: 2026-12-12 · Sprint/Task: S1/P1-T1 · Severity: high (1 high, 5 medium, 3 low) · Status: fixed
 - Symptom: read-only `architecture-reviewer` agent found:

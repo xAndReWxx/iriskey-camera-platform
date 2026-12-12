@@ -13,8 +13,8 @@ The platform **reports** events; it never controls a door or lock.
 | | |
 |---|---|
 | Phase | Sprint 1 (camera core) in progress |
-| Current sprint / task | Sprint 1 / P1-T1 done on branch `sprint1/p1-t1`, awaiting user approval. Next: P1-T2 (Picamera2Source + YAML profiles) |
-| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py`; `core.Frame`, `camera.CameraSource` port (contract in `camera/source.py`), `camera.SyntheticSource` |
+| Current sprint / task | Sprint 1 / P1-T1 approved. P1-T2 done on branch `sprint1/p1-t2`, awaiting user approval. Open: 120 fps mode delivers ~80–100 fps (ISSUE-015, decide after P2-T1). Next: P1-T3 (camera ownership, cleanup) |
+| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py`; `core.Frame`, `camera.CameraSource` port (contract in `camera/source.py`), `camera.SyntheticSource`; `camera.Picamera2Source` + validated YAML profiles in `config/profiles/` (eye-120, wide-56, full-14) |
 | Last updated | 2026-12-12 |
 
 ## Where things are
