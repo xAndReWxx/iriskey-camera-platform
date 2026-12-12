@@ -20,6 +20,21 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-014 — P1-T1 architecture review: layering-check gap and an incomplete port contract
+- Date: 2026-12-12 · Sprint/Task: S1/P1-T1 · Severity: high (1 high, 5 medium, 3 low) · Status: fixed
+- Symptom: read-only `architecture-reviewer` agent found:
+  1. (high) `tests/compat/test_layering.py` missed `from iriskey import modules` (the module `iriskey` has one part, so it was skipped).
+  2. The layering self-test wrote a probe file into `src/iriskey/camera/` (unsafe with parallel or killed runs).
+  3. The CameraSource contract did not define threads (stop() from another thread while read() blocks), so FrameBus (P1-T4) and Picamera2Source (P1-T2) could assume different behaviour.
+  4. `__iter__` called `read()` with no timeout: a stalled camera hangs the iterator forever.
+  5. A failed `start()` inside `with` never called `stop()` (camera could stay owned; one-owner rule).
+  6. Restart was undefined (replay rewind would break the "strictly increasing" rule).
+  7. (low) Frame immutability was by convention (`frame.pixels.setflags(write=True)` worked); no common source exception base; `info` before/after start undefined; `__enter__` lost the subclass type.
+- Root cause: the port was designed from the synthetic source only, not from the needs of the next adapters.
+- Fix / workaround: `camera/source.py`: `SourceError` base with `SourceNotStartedError`, `SourceStoppedError`, `SourceFailedError`; contract written for single-use sources, failed start, one reader thread, stop() from any thread; `__enter__` stops on a failed start and returns `Self`; iteration uses `default_timeout()` (5 periods, at least 1 s). `SyntheticSource`: single-use, interruptible wait via `threading.Event`. `Frame`: read-only view of a read-only base (cannot be made writeable); zero-copy handover of owned read-only arrays. Layering checker parses source strings, checks `module.name` for every `from X import name`.
+- Regression test: `tests/compat/test_layering.py::test_checker_resolves_every_import_form`; `tests/unit/test_frame.py::test_pixels_cannot_be_made_writeable_again`, `::test_owned_read_only_array_is_used_without_copy`; `tests/unit/test_synthetic_source.py::test_exception_hierarchy`, `::test_source_is_single_use`, `::test_stop_from_another_thread_ends_a_blocked_read`, `::test_failed_start_in_context_manager_still_stops`, `::test_iteration_uses_a_bounded_timeout`, `::test_context_manager_returns_the_source_itself`.
+- Evidence: synthetic.
+
 ### ISSUE-013 — Sprint 0 code review: gate and guard gaps (fail-open and bypasses)
 - Date: 2026-12-12 · Sprint/Task: S0/gate · Severity: medium (6 medium, 6 low findings; no high/critical) · Status: fixed, except S2 apt coverage (open, user decision)
 - Symptom: read-only `code-reviewer` agent at the Sprint 0 gate found:

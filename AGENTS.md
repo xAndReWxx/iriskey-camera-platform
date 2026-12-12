@@ -12,9 +12,9 @@ The platform **reports** events; it never controls a door or lock.
 ## Current status
 | | |
 |---|---|
-| Phase | Sprint 0 complete (gate approved 2026-12-12). Sprint 1 (camera core) next |
-| Current sprint / task | Sprint 1 / P1-T1 (not started; acceptance criteria to confirm with user) |
-| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py` |
+| Phase | Sprint 1 (camera core) in progress |
+| Current sprint / task | Sprint 1 / P1-T1 done on branch `sprint1/p1-t1`, awaiting user approval. Next: P1-T2 (Picamera2Source + YAML profiles) |
+| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py`; `core.Frame`, `camera.CameraSource` port (contract in `camera/source.py`), `camera.SyntheticSource` |
 | Last updated | 2026-12-12 |
 
 ## Where things are

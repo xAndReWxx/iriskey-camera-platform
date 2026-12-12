@@ -8,7 +8,10 @@ dynamic = ["version"]
 description = "IrisKey Camera Platform: close-range eye camera platform for Raspberry Pi 4"
 readme = "README.md"
 requires-python = ">=3.11"  # D13: laptop 3.11, Pi 3.13
-dependencies = []
+dependencies = [
+    # On the Pi numpy comes from apt (python3-numpy 2.2.4); pip must not install a second copy.
+    "numpy>=2.2",
+]
 
 [project.optional-dependencies]
 dev = [

@@ -1,0 +1,80 @@
+"""Layering rules between packages (P1-T1; extended in P4-T4). Evidence type: synthetic.
+
+core/   may import nothing else from iriskey.
+camera/ may import only core/ (and itself); never modules/ or other layers.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+PKG = Path(__file__).resolve().parents[2] / "src" / "iriskey"
+
+ALLOWED = {
+    "core": {"core"},
+    "camera": {"core", "camera"},
+}
+
+
+def _imports_from_source(source: str, package: tuple[str, ...]) -> set[str]:
+    """Return the first iriskey sub-package of every import in ``source``.
+
+    ``package`` is the importing module's package, e.g. ("iriskey", "camera").
+    """
+    modules: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:  # relative: resolve against the importing package
+                base = ".".join(package[: len(package) - node.level + 1])
+                module = f"{base}.{node.module}" if node.module else base
+            else:
+                module = node.module or ""
+            # `from X import name` may import a sub-module `X.name`: check both.
+            modules.append(module)
+            modules += [f"{module}.{alias.name}" for alias in node.names]
+    found = set()
+    for name in modules:
+        parts = name.split(".")
+        if parts[0] == "iriskey" and len(parts) > 1:
+            found.add(parts[1])
+    return found
+
+
+@pytest.mark.parametrize("layer", sorted(ALLOWED))
+def test_layer_imports_only_allowed_packages(layer: str) -> None:
+    files = sorted((PKG / layer).rglob("*.py"))
+    assert files, f"no files in {layer}/"
+    for path in files:
+        package = path.parent.relative_to(PKG.parent).parts
+        found = _imports_from_source(path.read_text(encoding="utf-8"), package)
+        bad = found - ALLOWED[layer]
+        assert not bad, f"{path.relative_to(PKG)} imports iriskey.{sorted(bad)}"
+
+
+CAMERA = ("iriskey", "camera")
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("from ..modules import pupil\n", {"modules"}),
+        ("from .. import modules\n", {"modules"}),
+        ("from . import synthetic_source\n", {"camera"}),
+        ("from iriskey import modules\n", {"modules"}),
+        ("import iriskey.modules as m\n", {"modules"}),
+        ("import iriskey.modules.pupil\n", {"modules"}),
+        ("from iriskey.core.frame import Frame\n", {"core"}),
+        ("import numpy as np\n", set()),
+    ],
+)
+def test_checker_resolves_every_import_form(source: str, expected: set[str]) -> None:
+    # Regression for ISSUE-014: `from iriskey import modules` was not detected.
+    found = _imports_from_source(source, CAMERA)
+    assert expected <= found
+    if expected <= {"core", "camera"}:
+        assert found <= {"core", "camera"}
