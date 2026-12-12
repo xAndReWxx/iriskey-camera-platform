@@ -21,5 +21,5 @@ Add new entries at the bottom; never delete — mark superseded entries instead.
 | A4 | 2026-12-12 | Preview stream + recording from the same process | Avoid camera-busy | approved 2026-12-12 |
 | A5 | 2026-12-12 | PLR stimulus is visible light; IR is for imaging only | Visible light drives the reflex | approved 2026-12-12 |
 | D11 | 2026-12-12 | No fixed deadline; sprint order stays as in `docs/PLAN.md` | User answer | approved |
-| D12 | 2026-12-12 | Team of at least 5 people works on the repo: feature branches + pull requests instead of direct commits to `main` (still open: AI agent use, branch protection, required approvals) | User answer | approved |
+| D12 | 2026-12-12 | Team of at least 5 people works on the repo: feature branches + pull requests instead of direct commits to `main` (branch protection on `main`: not now, revisit after P0-T5; still open: AI agent use, required approvals) | User answer | approved |
 | D13 | 2026-12-12 | Supported Python: `>=3.11` (laptop 3.11, Pi 3.13); tests must pass on both | User answer; resolves ISSUE-007 | approved |
