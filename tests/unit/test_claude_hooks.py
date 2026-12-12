@@ -39,6 +39,27 @@ guard = _load("guard")
         "rm -rf / --no-preserve-root",
         "rm -fr /*",
         "ssh pi@host 'sudo wipefs -a /dev/sda'",
+        # ISSUE-013 (Sprint 0 review): bypasses found by the code-reviewer
+        "sgdisk -Z /dev/sda",
+        "gdisk /dev/sda",
+        "cfdisk /dev/sda",
+        "mke2fs -t ext4 /dev/sda1",
+        "mkdosfs /dev/sda1",
+        "mkntfs /dev/sda1",
+        "mkswap /dev/sda2",
+        'dd if=img of="/dev/mmcblk0"',
+        "dd if=img of='/dev/sda'",
+        "blkdiscard /dev/mmcblk0",
+        "shred -n1 /dev/sda",
+        "cat img > /dev/mmcblk0",
+        "cat img | tee /dev/sda",
+        "rm --recursive --force /*",
+        "rm -rf //",
+        "Format-Volume -DriveLetter D",
+        "Clear-Disk -Number 1 -RemoveData",
+        "Initialize-Disk -Number 2",
+        "diskpart /s script.txt",
+        "format D: /q",
     ],
 )
 def test_destructive_commands_are_denied(command: str) -> None:
@@ -74,6 +95,10 @@ def test_privileged_commands_ask_the_user(command: str) -> None:
         "echo departed",
         "lsblk",
         "pytest -q",
+        "ruff format --check .",
+        "git log --format=%H",
+        "python x.py > /dev/null",
+        "echo hi | tee out.log",
     ],
 )
 def test_ordinary_commands_are_allowed(command: str) -> None:
@@ -115,6 +140,22 @@ def test_guard_hook_end_to_end_emits_deny_json() -> None:
     out = json.loads(result.stdout)["hookSpecificOutput"]
     assert out["hookEventName"] == "PreToolUse"
     assert out["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"tool_name": "Bash", "tool_input": "not a dict"},
+        {"tool_name": "Bash", "tool_input": {"command": 42}},
+        ["not", "an", "object"],
+    ],
+)
+def test_guard_hook_asks_on_unexpected_input(payload: object) -> None:
+    # ISSUE-013: any internal error must ask, never silently allow.
+    result = _run_hook("guard.py", payload)  # type: ignore[arg-type]
+    assert result.returncode == 0
+    out = json.loads(result.stdout)["hookSpecificOutput"]
+    assert out["permissionDecision"] in {"ask", "deny"}
 
 
 def test_guard_hook_end_to_end_is_silent_for_safe_command() -> None:

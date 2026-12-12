@@ -8,5 +8,5 @@ Never store passwords here.
 | Pi SSH | `<pi-user>@<pi-host>` |
 | Project path on laptop | `<path>` |
 | Project path on Pi | `<path>` |
-| Data dir on Pi | `/mnt/iriskey-data` |
+| Data dir on Pi | `~/iriskey-data` (SD card, no HDD: D15) |
 | Source PDF (IrisKey pupil plan) | `<path>` |

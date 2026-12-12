@@ -13,7 +13,7 @@ The platform **reports** events; it never controls a door or lock.
 | | |
 |---|---|
 | Phase | Sprint 0 (Setup). Decisions A1–A5 approved; D11–D13 added. Team workflow (D12) details still open |
-| Current sprint / task | Sprint 0 / P0-T5 done on branch `sprint0/p0-t5` (stacked on P0-T3), awaiting user approval. P0-T4 cancelled (D15, no HDD). Next: Sprint 0 gate |
+| Current sprint / task | Sprint 0 gate run (report `docs/reports/sprint-0.md`), on branch `sprint0/no-hdd`; awaiting user approval of the gate. Next: Sprint 1 / P1-T1 |
 | Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py` |
 | Last updated | 2026-12-12 |
 

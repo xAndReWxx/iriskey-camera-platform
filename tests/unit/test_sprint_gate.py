@@ -203,10 +203,74 @@ def test_data_dir_comes_from_pyproject_and_expands_home() -> None:
     assert gate.configured_data_dir(root) == Path.home() / "iriskey-data"
 
 
-def test_missing_data_dir_is_not_applicable(tmp_path: Path) -> None:
-    result = gate.check_s5(tmp_path / "absent")
-    assert result.status in {"N/A"}
+def test_missing_data_dir_is_not_applicable_off_the_pi(tmp_path: Path) -> None:
+    result = gate.check_s5(tmp_path / "absent", on_pi=False)
+    assert result.status == "N/A"
     assert "HDD" not in result.detail
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_missing_data_dir_fails_on_the_pi(tmp_path: Path) -> None:
+    # ISSUE-013: a missing or misnamed data dir must not pass the gate on the Pi.
+    assert gate.check_s5(tmp_path / "absent", on_pi=True).status == "FAIL"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_loose_dir_and_dir_symlink_are_flagged(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    loose = tmp_path / "loose"
+    loose.mkdir(mode=0o755)
+    loose.chmod(0o755)
+    (tmp_path / "link").symlink_to(loose, target_is_directory=True)
+    bad = gate.bad_permissions(tmp_path)
+    assert f"{loose} mode 755 (want 700)" in bad
+    assert f"{tmp_path / 'link'} is a symlink" in bad
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="POSIX permissions as non-root",
+)
+def test_unreadable_subdir_is_reported_not_skipped(tmp_path: Path) -> None:
+    tmp_path.chmod(0o700)
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0o700)
+    (locked / "inner").mkdir()
+    locked.chmod(0o000)
+    try:
+        bad = gate.bad_permissions(tmp_path)
+    finally:
+        locked.chmod(0o700)
+    assert any("cannot read" in entry for entry in bad), bad
+
+
+# --- S6 fail-closed (ISSUE-013) ----------------------------------------------------
+
+
+def test_s6_fails_when_ss_fails() -> None:
+    assert gate.evaluate_ports(1, "", {22}).status == "FAIL"
+
+
+def test_s6_fails_when_nothing_listens() -> None:
+    # SSH must be listening; an empty list means the probe is broken.
+    assert gate.evaluate_ports(0, "", {22}).status == "FAIL"
+
+
+def test_s6_passes_with_only_allowed_ports() -> None:
+    clean = "\n".join(line for line in SS_OUTPUT.splitlines() if ":111" not in line)
+    assert gate.evaluate_ports(0, clean, {22}).status == "PASS"
+
+
+def test_s6_fails_on_unexpected_port() -> None:
+    assert gate.evaluate_ports(0, SS_OUTPUT, {22}).status == "FAIL"
+
+
+def test_markdown_redacts_home_in_every_detail() -> None:
+    # ISSUE-013: any check's error text may contain a home path.
+    home = str(Path.home())
+    table = gate.to_markdown([gate.Result("Tests", "FAIL", f"error in {home}{os.sep}x.py")])
+    assert home not in table
+    assert "~" in table
 
 
 def test_home_paths_are_redacted_in_details() -> None:

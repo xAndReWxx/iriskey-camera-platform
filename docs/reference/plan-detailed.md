@@ -1,5 +1,7 @@
 # IrisKey Camera Platform — Engineering Plan (detailed reference)
 
+> **Superseded in part (2026-12-12, D15):** there is no HDD. Everything below that mentions the HDD or `/mnt/iriskey-data` is replaced by `~/iriskey-data` on the SD card; P0-T4 is cancelled. `docs/PLAN.md` and `docs/DECISIONS.md` win over this file.
+
 > **Reference only.** The working plan is [`docs/PLAN.md`](../PLAN.md) (sprints). Read this file only for one task's full details; look up the task by its ID (e.g. `P1-T2`).
 
 | | |

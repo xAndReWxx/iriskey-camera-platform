@@ -88,7 +88,10 @@ def _is_raspberry_pi() -> bool:
 def redact_home(text: str) -> str:
     """Replace the home directory with ~ (reports go into a public repo)."""
     home = str(Path.home())
-    return text.replace(home, "~") if home else text
+    if not home:
+        return text
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    return re.sub(re.escape(home), "~", text, flags=flags)
 
 
 def _short(text: str, limit: int = 400) -> str:
@@ -169,11 +172,18 @@ def unexpected_ports(listening: set[tuple[str, int]], allowed: set[int]) -> list
 
 def bad_permissions(root: Path) -> list[str]:
     """Return dirs not 0700 and files not 0600 under root (root included)."""
-    bad = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        for path, want in [(Path(dirpath), 0o700)] + [
-            (Path(dirpath) / f, 0o600) for f in filenames
-        ]:
+    bad: list[str] = []
+
+    def unreadable(err: OSError) -> None:  # report, never skip silently (ISSUE-013)
+        bad.append(f"{err.filename} cannot read ({err.strerror})")
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable):
+        here = Path(dirpath)
+        for name in list(dirnames):
+            if (here / name).is_symlink():
+                bad.append(f"{here / name} is a symlink")
+                dirnames.remove(name)
+        for path, want in [(here, 0o700)] + [(here / f, 0o600) for f in filenames]:
             if path.is_symlink():
                 bad.append(f"{path} is a symlink")
                 continue
@@ -224,7 +234,7 @@ def overall(results: Iterable[Result]) -> str:
 def to_markdown(results: Iterable[Result]) -> str:
     rows = ["| Check | Status | Detail |", "|---|---|---|"]
     for r in results:
-        detail = r.detail.replace("|", "\\|").replace("\n", "<br>")
+        detail = redact_home(r.detail).replace("|", "\\|").replace("\n", "<br>")
         rows.append(f"| {r.check} | {r.status} | {detail} |")
     return "\n".join(rows) + "\n"
 
@@ -255,7 +265,12 @@ def check_s2(root: Path) -> Result:
     )
     if out.returncode != 0:
         return Result("S2", "FAIL", _short(out.stdout + out.stderr))
-    return Result("S2", "PASS", "pip-audit on requirements.lock: no known vulnerabilities")
+    return Result(
+        "S2",
+        "PASS",
+        "pip-audit: no known vulnerabilities in pip-installed packages (requirements.lock); "
+        "apt packages not covered (ISSUE-013)",
+    )
 
 
 def check_s3(root: Path) -> Result:
@@ -266,7 +281,7 @@ def check_s3(root: Path) -> Result:
     git = str(shutil.which("git"))
     # Bytes, not text: history may hold invalid UTF-8 (ISSUE-012).
     log = subprocess.run(  # noqa: S603 - git resolved via shutil.which, fixed arguments
-        [git, "log", "--all", "-p", "--no-color", "--no-ext-diff"],
+        [git, "log", "--all", "-p", "--diff-merges=first-parent", "--no-color", "--no-ext-diff"],
         cwd=root,
         capture_output=True,
         timeout=600,
@@ -312,14 +327,16 @@ def check_s4(root: Path) -> Result:
     return Result("S4", "PASS", "no biometric files tracked; data/ ignored")
 
 
-def check_s5(data_dir: Path) -> Result:
-    if os.name != "posix":
-        return Result("S5", "N/A", "POSIX permissions: Pi only")
-    if not data_dir.is_dir():
+def check_s5(data_dir: Path, on_pi: bool | None = None) -> Result:
+    if on_pi is None:
+        on_pi = _is_raspberry_pi()
+    if not on_pi or os.name != "posix":
+        return Result("S5", "N/A", "data directory permissions: Pi only")
+    if not data_dir.is_dir():  # fail closed on the Pi (ISSUE-013)
         return Result(
             "S5",
-            "N/A",
-            f"{redact_home(str(data_dir))} not present (created on the Pi, see docs/setup-pi.md)",
+            "FAIL",
+            f"{redact_home(str(data_dir))} missing (create it, see docs/setup-pi.md)",
         )
     bad = bad_permissions(data_dir)
     if bad:
@@ -338,7 +355,17 @@ def check_s6(allowed: set[int]) -> Result:
     if ss is None:
         return Result("S6", "FAIL", "ss not found")
     out = _run([ss, "-tlnH"], Path("/"))
-    bad = unexpected_ports(parse_listening(out.stdout), allowed)
+    return evaluate_ports(out.returncode, out.stdout, allowed)
+
+
+def evaluate_ports(returncode: int, output: str, allowed: set[int]) -> Result:
+    """Judge `ss -tlnH` output; fail closed if the probe failed (ISSUE-013)."""
+    if returncode != 0:
+        return Result("S6", "FAIL", f"ss failed (exit {returncode})")
+    listening = parse_listening(output)
+    if not listening:
+        return Result("S6", "FAIL", "ss reported no listeners at all (SSH should be one)")
+    bad = unexpected_ports(listening, allowed)
     if bad:
         return Result(
             "S6", "FAIL", f"unexpected listeners: {', '.join(bad)} (allowed {sorted(allowed)})"

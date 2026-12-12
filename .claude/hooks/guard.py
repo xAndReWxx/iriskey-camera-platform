@@ -10,15 +10,27 @@ import json
 import re
 import sys
 
+_BLOCK_DEV = r"/dev/(sd|hd|vd|mmcblk|nvme|loop|mapper/)"
+
 DENY: tuple[tuple[str, str], ...] = (
-    (r"\bmkfs(\.\w+)?\b", "formats a filesystem"),
-    (r"\bdd\b[^;&|\n]*\bof=/dev/", "writes raw to a block device"),
-    (r"\bwipefs\b", "wipes filesystem signatures"),
-    (r"\b(s|g)?fdisk\b", "edits a partition table"),
+    (r"\bmk(fs(\.\w+)?|e2fs|dosfs|ntfs|swap)\b", "formats a filesystem"),
+    (r"\bdd\b[^;&|\n]*\bof=[\"']?/dev/", "writes raw to a block device"),
+    (r"\b(wipefs|blkdiscard)\b", "wipes a block device"),
+    (rf"\bshred\b[^;&|\n]*{_BLOCK_DEV}", "wipes a block device"),
+    (rf">\s*[\"']?{_BLOCK_DEV}", "writes raw to a block device"),
+    (rf"\btee\b[^;&|\n]*{_BLOCK_DEV}", "writes raw to a block device"),
+    (r"\b(s|c)?fdisk\b", "edits a partition table"),
+    (r"\b(s|c)?gdisk\b", "edits a partition table"),
     (r"\bparted\b", "edits a partition table"),
     (r"\brpi-eeprom-update\b", "updates the Pi firmware"),
-    (r"\brm\s+(-\S+\s+)*-\w*[rR]\w*\s+(-\S+\s+)*/\*?(\s|$|['\"])", "removes the root filesystem"),
+    (
+        r"\brm\s+((-\S+|--\S+)\s+)*(-\w*[rR]\w*|--recursive)\s+(-\S+\s+)*/+\*?(\s|$|['\"])",
+        "removes the root filesystem",
+    ),
     (r"--no-preserve-root", "removes the root filesystem"),
+    # Windows (the laptop runs PowerShell)
+    (r"(?i)\b(format-volume|clear-disk|initialize-disk|diskpart)\b", "formats or wipes a disk"),
+    (r"(?i)\bformat(\.com)?\s+[a-z]:", "formats a disk"),
 )
 
 ASK: tuple[tuple[str, str], ...] = (
@@ -68,20 +80,29 @@ def _emit(decision: str, reason: str) -> None:
     )
 
 
-def main() -> int:
-    try:
-        event = json.load(sys.stdin)
-        tool = event.get("tool_name", "")
-        tool_input = event.get("tool_input") or {}
-    except (ValueError, AttributeError):
-        _emit("ask", "Project guard hook could not read its input; asking to be safe.")
-        return 0
-    decision, reason = None, ""
+def _decide(event: dict) -> tuple[str | None, str]:
+    tool = event.get("tool_name", "")
+    if tool not in COMMAND_TOOLS | EDIT_TOOLS:
+        return None, ""
+    tool_input = event["tool_input"]
     if tool in COMMAND_TOOLS:
-        decision, reason = decide_command(str(tool_input.get("command", "")))
-    elif tool in EDIT_TOOLS:
-        path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        decision, reason = decide_edit(str(path))
+        command = tool_input["command"]
+        if not isinstance(command, str):
+            raise TypeError("command is not a string")
+        return decide_command(command)
+    path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    if not isinstance(path, str):
+        raise TypeError("path is not a string")
+    return decide_edit(path)
+
+
+def main() -> int:
+    # Fail closed (ISSUE-013): any unexpected input or error asks the user.
+    try:
+        decision, reason = _decide(json.load(sys.stdin))
+    except Exception as exc:  # noqa: BLE001 - deliberately broad: never allow on error
+        decision = "ask"
+        reason = f"Project guard hook could not check this call ({type(exc).__name__}); asking."
     if decision:
         _emit(decision, reason)
     return 0

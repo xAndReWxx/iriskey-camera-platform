@@ -91,6 +91,24 @@ def test_secret_in_history_with_invalid_utf8_fails_s3(repo: Path) -> None:
     assert "history" in result.detail
 
 
+def test_secret_added_only_in_merge_commit_fails_s3(repo: Path) -> None:
+    # ISSUE-013: content added while resolving a merge was not in `git log -p`.
+    _git(repo, "switch", "-q", "-c", "side")
+    (repo / "side.py").write_text('"""Side."""\n', encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "side")
+    _git(repo, "switch", "-q", "-")
+    _git(repo, "merge", "-q", "--no-ff", "--no-commit", "side")
+    (repo / "merge_only.py").write_text(f'KEY = "{_fake_aws_key()}"\n', encoding="utf-8")
+    _git(repo, "add", "merge_only.py")
+    _git(repo, "commit", "-q", "-m", "merge")
+    # Delete on disk only (no commit), so the key exists only in the merge commit.
+    (repo / "merge_only.py").unlink()
+    result = gate.check_s3(repo)
+    assert result.status == "FAIL"
+    assert "history" in result.detail
+
+
 def test_force_added_npy_fails_s4(repo: Path) -> None:
     (repo / "data").mkdir()
     (repo / "data" / "x.npy").write_bytes(b"\x93NUMPY")
