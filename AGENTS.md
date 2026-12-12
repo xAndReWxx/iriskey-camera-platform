@@ -56,7 +56,7 @@ The platform **reports** events; it never controls a door or lock.
 6. Never commit or transmit biometric data; never put images/templates in events or logs. The repo is **public**: never commit hostnames, usernames, local paths or secrets (use `LOCAL.md`).
 7. Only one process may own the camera. Before opening it, check for leftover `rpicam-*` processes.
 8. A CSI camera is detected only at boot: reseat the cable with power **off**, then boot.
-9. Talk to the user in Egyptian Arabic; write code and docs in English.
+9. Use English only: conversation, code, docs and commit messages.
 
 ## Commands (filled in during Sprint 0)
 | Purpose | Command |
