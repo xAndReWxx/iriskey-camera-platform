@@ -29,10 +29,10 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Evidence: synthetic (planted throwaway branch, laptop).
 
 ### ISSUE-011 — rpcbind listens on all interfaces on the Pi (port 111)
-- Date: 2026-12-12 · Sprint/Task: S0/P0-T5 (security check S6) · Severity: medium · Status: open
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T5 (security check S6) · Severity: medium · Status: fixed
 - Symptom: `ss -tlnH` → `0.0.0.0:111` and `[::]:111` besides SSH (22). `rpcbind.service` and `rpcbind.socket` enabled; pulled in by `nfs-common` 1:2.8.3-1 (`nfs-common` service itself masked).
 - Root cause: OS image default; IrisKey does not use NFS or RPC.
-- Fix / workaround: pending user decision: disable with `sudo systemctl disable --now rpcbind.service rpcbind.socket` (needs approval), or accept it explicitly in the gate allow-list. Until then the gate's S6 check fails on the Pi.
+- Fix / workaround: decision D14. The user ran `sudo systemctl disable --now rpcbind.service rpcbind.socket` (2026-12-12). Verified: both units `disabled` + `inactive`; `ss -tlnH` shows only port 22; gate S6 PASS on the Pi. If `nfs-common` is ever needed, revisit D14.
 - Regression test: `scripts/sprint_gate.py` S6 (only allow-listed listening ports).
 - Evidence: physical (Pi).
 

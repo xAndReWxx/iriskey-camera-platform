@@ -23,3 +23,4 @@ Add new entries at the bottom; never delete — mark superseded entries instead.
 | D11 | 2026-12-12 | No fixed deadline; sprint order stays as in `docs/PLAN.md` | User answer | approved |
 | D12 | 2026-12-12 | Team of at least 5 people works on the repo: feature branches + pull requests instead of direct commits to `main` (branch protection on `main`: not now, revisit after P0-T5; still open: AI agent use, required approvals) | User answer | approved |
 | D13 | 2026-12-12 | Supported Python: `>=3.11` (laptop 3.11, Pi 3.13); tests must pass on both | User answer; resolves ISSUE-007 | approved |
+| D14 | 2026-12-12 | Disable `rpcbind` (service + socket) on the Pi; only SSH (22) may listen on the network for now (gate S6 allow-list) | Not used by IrisKey; reduces attack surface (ISSUE-011) | approved |
