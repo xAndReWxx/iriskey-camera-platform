@@ -20,6 +20,22 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-012 — Secret scan (S3) silently skipped files and history (fail-open)
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T5 · Severity: high · Status: fixed
+- Symptom: planted run on a throwaway branch: S3 reported the planted key in the working tree but **not** in `git log -p`, although the commit contained it.
+- Root cause: two decode problems, both swallowed. (1) detect-secrets opens files with the locale encoding (cp1252 on the Windows laptop); a file with a character outside it (the 💻 emoji in `docs/PLAN.md`, now part of the history dump) is skipped without error. (2) the gate decoded `git log -p` strictly as text; invalid UTF-8 bytes (e.g. a binary-like blob) make the reader fail, stdout becomes `None`, and the history scan was skipped.
+- Fix / workaround: `scripts/sprint_gate.py` reads all bytes itself, decodes UTF-8 with replacement, writes normalised copies to a temp dir and runs `python -X utf8 -m detect_secrets scan --all-files` there; `git log` output is captured as bytes. A history that cannot be read now FAILs instead of being skipped.
+- Regression test: `tests/unit/test_sprint_gate.py::test_secret_next_to_non_ascii_text_is_found`, `tests/security/test_gate_planted.py::test_secret_in_history_with_invalid_utf8_fails_s3`.
+- Evidence: synthetic (planted throwaway branch, laptop).
+
+### ISSUE-011 — rpcbind listens on all interfaces on the Pi (port 111)
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T5 (security check S6) · Severity: medium · Status: open
+- Symptom: `ss -tlnH` → `0.0.0.0:111` and `[::]:111` besides SSH (22). `rpcbind.service` and `rpcbind.socket` enabled; pulled in by `nfs-common` 1:2.8.3-1 (`nfs-common` service itself masked).
+- Root cause: OS image default; IrisKey does not use NFS or RPC.
+- Fix / workaround: pending user decision: disable with `sudo systemctl disable --now rpcbind.service rpcbind.socket` (needs approval), or accept it explicitly in the gate allow-list. Until then the gate's S6 check fails on the Pi.
+- Regression test: `scripts/sprint_gate.py` S6 (only allow-listed listening ports).
+- Evidence: physical (Pi).
+
 ### ISSUE-010 — Guard hook blocks shell commands that only mention a blocked word
 - Date: 2026-12-12 · Sprint/Task: S0/P0-T3 · Severity: low · Status: workaround (by design)
 - Symptom: a Bash heredoc writing `CLAUDE.md` text that mentions a disk-formatting command was denied: `Blocked by project hook: command formats a filesystem`.

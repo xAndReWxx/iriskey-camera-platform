@@ -1,0 +1,464 @@
+"""IrisKey sprint gate: baseline security test S1-S9, sprint extras, full test suite.
+
+Usage (from the repo root, inside the dev venv; or via scripts/sprint_gate.sh):
+    python scripts/sprint_gate.py [--sprint N] [--markdown FILE] [--skip-tests]
+
+Exit code 0 when no check FAILs, 1 otherwise. Checks that do not apply on this
+machine or at this stage report N/A with the reason; INFO lines are recorded only.
+See docs/PLAN.md ("Baseline security test").
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_DATA_DIR = Path("/mnt/iriskey-data")
+
+FORBIDDEN_DIRS = ("data/", "recordings/")
+FORBIDDEN_EXT = {
+    ".npy", ".npz", ".h264", ".mp4", ".mkv", ".dng", ".raw", ".yuv",
+    ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".pgm",
+}  # fmt: skip
+DOC_IMAGE_EXT = {".png", ".jpg"}  # diagrams under docs/ are allowed
+
+UNSAFE_MODULES = {"pickle", "cPickle", "marshal", "shelve", "dill"}
+UNSAFE_BUILTINS = {"eval", "exec"}
+UNSAFE_YAML = {"load", "load_all", "unsafe_load", "unsafe_load_all", "full_load", "full_load_all"}
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+SKIP_DIRS = {".venv", "venv", ".cache", ".git", "node_modules", "__pycache__"}
+
+
+@dataclass(frozen=True)
+class Result:
+    check: str
+    status: str  # PASS | FAIL | N/A | INFO
+    detail: str
+
+
+# --- helpers -----------------------------------------------------------------
+
+
+def _tool(name: str) -> str | None:
+    """Find a tool next to the running interpreter (venv) first, then on PATH."""
+    bindir = Path(sys.executable).parent
+    for candidate in (bindir / name, bindir / f"{name}.exe"):
+        if candidate.is_file():
+            return str(candidate)
+    return shutil.which(name)
+
+
+def _run(args: list[str], cwd: Path, timeout: int = 600) -> subprocess.CompletedProcess[str]:
+    # Executables are resolved by _tool/shutil.which; arguments are fixed by this script.
+    return subprocess.run(  # noqa: S603
+        args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+    )
+
+
+def _git_files(root: Path, *extra: str) -> list[str]:
+    git = shutil.which("git")
+    if git is None:
+        raise RuntimeError("git not found")
+    out = _run([git, "ls-files", *extra], root)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip())
+    return [line for line in out.stdout.splitlines() if line]
+
+
+def _is_raspberry_pi() -> bool:
+    try:
+        model = Path("/proc/device-tree/model").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return model.startswith("Raspberry Pi")
+
+
+def _short(text: str, limit: int = 400) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+# --- pure checks (unit tested) ---------------------------------------------------
+
+
+def forbidden_tracked(paths: Iterable[str]) -> list[str]:
+    """Return tracked paths that may hold biometric or recorded data."""
+    bad = []
+    for path in paths:
+        norm = path.replace("\\", "/")
+        ext = Path(norm).suffix.lower()
+        if norm.startswith(FORBIDDEN_DIRS):
+            bad.append(path)
+        elif ext in FORBIDDEN_EXT and not (norm.startswith("docs/") and ext in DOC_IMAGE_EXT):
+            bad.append(path)
+    return bad
+
+
+def unsafe_calls(source: str, filename: str) -> list[str]:
+    """Return pickle/marshal imports, eval/exec, shell=True and unsafe yaml loads."""
+    found = []
+    for node in ast.walk(ast.parse(source, filename)):
+        where = f"{filename}:{getattr(node, 'lineno', '?')}"
+        if isinstance(node, ast.Import):
+            found += [
+                f"{where} import {a.name}"
+                for a in node.names
+                if a.name.split(".")[0] in UNSAFE_MODULES
+            ]
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module or "").split(".")[0] in UNSAFE_MODULES:
+                found.append(f"{where} from {node.module} import")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id in UNSAFE_BUILTINS:
+                found.append(f"{where} {func.id}()")
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in UNSAFE_YAML
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "yaml"
+            ):
+                found.append(f"{where} yaml.{func.attr}()")
+            for kw in node.keywords:
+                if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value:
+                    found.append(f"{where} shell=True")
+    return found
+
+
+def parse_listening(ss_output: str) -> set[tuple[str, int]]:
+    """Parse `ss -tlnH` output into (address, port) pairs."""
+    pairs = set()
+    for line in ss_output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        host, _, port = fields[3].rpartition(":")
+        host = host.strip("[]").split("%")[0]
+        if port.isdigit():
+            pairs.add((host, int(port)))
+    return pairs
+
+
+def unexpected_ports(listening: set[tuple[str, int]], allowed: set[int]) -> list[str]:
+    """Return non-loopback listeners whose port is not allow-listed."""
+    bad = []
+    for host, port in listening:
+        if host in LOOPBACK or host.startswith("127.") or port in allowed:
+            continue
+        bad.append(f"[{host}]:{port}" if ":" in host else f"{host}:{port}")
+    return sorted(bad)
+
+
+def bad_permissions(root: Path) -> list[str]:
+    """Return dirs not 0700 and files not 0600 under root (root included)."""
+    bad = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        for path, want in [(Path(dirpath), 0o700)] + [
+            (Path(dirpath) / f, 0o600) for f in filenames
+        ]:
+            if path.is_symlink():
+                bad.append(f"{path} is a symlink")
+                continue
+            mode = path.stat().st_mode & 0o777
+            if mode != want:
+                bad.append(f"{path} mode {mode:o} (want {want:o})")
+        dirnames.sort()
+    return bad
+
+
+def find_secrets(files: Iterable[Path], base: Path | None = None) -> list[str]:
+    """Scan files with detect-secrets; return "relative/name:line type" entries.
+
+    detect-secrets opens files with the locale encoding and silently skips files it
+    cannot decode (ISSUE-012). So every file is decoded here (UTF-8, invalid bytes
+    replaced), copied into a temp dir, and scanned there in a UTF-8 mode subprocess.
+    Raises RuntimeError if the scan itself fails, so the caller can fail closed.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        for index, path in enumerate(files):
+            try:
+                rel = path.resolve().relative_to(base.resolve()) if base else None
+            except ValueError:
+                rel = None
+            dest = tmpdir / (rel or Path(f"_{index}") / path.name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            text = path.read_bytes().decode("utf-8", errors="replace")
+            dest.write_text(text, encoding="utf-8", newline="")
+        out = _run(
+            [sys.executable, "-X", "utf8", "-m", "detect_secrets", "scan", "--all-files", "."],
+            tmpdir,
+        )
+        if out.returncode != 0:
+            raise RuntimeError(f"detect-secrets failed: {_short(out.stderr)}")
+        results = json.loads(out.stdout)["results"]
+    return sorted(
+        f"{name.replace(os.sep, '/')}:{item['line_number']} {item['type']}"
+        for name, items in results.items()
+        for item in items
+    )
+
+
+def overall(results: Iterable[Result]) -> str:
+    return "FAIL" if any(r.status == "FAIL" for r in results) else "PASS"
+
+
+def to_markdown(results: Iterable[Result]) -> str:
+    rows = ["| Check | Status | Detail |", "|---|---|---|"]
+    for r in results:
+        detail = r.detail.replace("|", "\\|").replace("\n", "<br>")
+        rows.append(f"| {r.check} | {r.status} | {detail} |")
+    return "\n".join(rows) + "\n"
+
+
+# --- gate checks -------------------------------------------------------------------
+
+
+def check_s1(root: Path) -> Result:
+    ruff = _tool("ruff")
+    if ruff is None:
+        return Result("S1", "FAIL", "ruff not installed (pip install -e .[dev])")
+    lint = _run([ruff, "check", "--no-cache", "."], root)
+    fmt = _run([ruff, "format", "--check", "--no-cache", "."], root)
+    if lint.returncode or fmt.returncode:
+        return Result("S1", "FAIL", _short(lint.stdout + fmt.stdout + fmt.stderr))
+    return Result("S1", "PASS", "ruff check (incl. S rules) and format check clean")
+
+
+def check_s2(root: Path) -> Result:
+    lock = root / "requirements.lock"
+    audit = _tool("pip-audit")
+    if audit is None:
+        return Result("S2", "FAIL", "pip-audit not installed")
+    if not lock.is_file():
+        return Result("S2", "FAIL", "requirements.lock missing")
+    out = _run(
+        [audit, "-r", str(lock), "--no-deps", "--disable-pip", "--progress-spinner", "off"], root
+    )
+    if out.returncode != 0:
+        return Result("S2", "FAIL", _short(out.stdout + out.stderr))
+    return Result("S2", "PASS", "pip-audit on requirements.lock: no known vulnerabilities")
+
+
+def check_s3(root: Path) -> Result:
+    try:
+        files = [root / f for f in _git_files(root, "-co", "--exclude-standard")]
+    except RuntimeError as exc:
+        return Result("S3", "FAIL", f"git error: {exc}")
+    git = str(shutil.which("git"))
+    # Bytes, not text: history may hold invalid UTF-8 (ISSUE-012).
+    log = subprocess.run(  # noqa: S603 - git resolved via shutil.which, fixed arguments
+        [git, "log", "--all", "-p", "--no-color", "--no-ext-diff"],
+        cwd=root,
+        capture_output=True,
+        timeout=600,
+        check=False,
+    )
+    if log.returncode != 0:
+        return Result("S3", "FAIL", f"cannot read git history: {_short(log.stderr.decode())}")
+    try:
+        tree = find_secrets((p for p in files if p.is_file()), base=root)
+        history: list[str] = []
+        if log.stdout:
+            with tempfile.TemporaryDirectory() as tmp:
+                dump = Path(tmp) / "git-history.diff"
+                dump.write_bytes(log.stdout)
+                history = find_secrets([dump], base=Path(tmp))
+    except RuntimeError as exc:
+        return Result("S3", "FAIL", str(exc))
+    if tree or history:
+        parts = []
+        if tree:
+            parts.append("working tree: " + ", ".join(tree))
+        if history:
+            parts.append(f"history: {len(history)} finding(s) in `git log -p`")
+        return Result("S3", "FAIL", "; ".join(parts))
+    return Result("S3", "PASS", f"detect-secrets: {len(files)} files + git history clean")
+
+
+def check_s4(root: Path) -> Result:
+    try:
+        bad = forbidden_tracked(_git_files(root))
+    except RuntimeError as exc:
+        return Result("S4", "FAIL", f"git error: {exc}")
+    git = str(shutil.which("git"))
+    probe = "data/gate-probe/frame.bin"
+    ignored = _run([git, "check-ignore", "-q", "--no-index", probe], root).returncode == 0
+    problems = []
+    if bad:
+        problems.append("tracked biometric/recorded files: " + ", ".join(bad))
+    if not ignored:
+        problems.append("data/ is not gitignored")
+    if problems:
+        return Result("S4", "FAIL", "; ".join(problems))
+    return Result("S4", "PASS", "no biometric files tracked; data/ ignored")
+
+
+def check_s5(data_dir: Path) -> Result:
+    if os.name != "posix":
+        return Result("S5", "N/A", "POSIX permissions: Pi only")
+    if not data_dir.is_dir():
+        return Result("S5", "N/A", f"{data_dir} not present (HDD not mounted, ISSUE-005)")
+    bad = bad_permissions(data_dir)
+    if bad:
+        return Result("S5", "FAIL", _short("; ".join(bad)))
+    return Result("S5", "PASS", f"{data_dir}: dirs 0700, files 0600 (owner check from Sprint 13)")
+
+
+def check_s6(allowed: set[int]) -> Result:
+    if not _is_raspberry_pi():
+        return Result("S6", "N/A", "listening ports: Pi only")
+    ss = shutil.which("ss")
+    if ss is None:
+        return Result("S6", "FAIL", "ss not found")
+    out = _run([ss, "-tlnH"], Path("/"))
+    bad = unexpected_ports(parse_listening(out.stdout), allowed)
+    if bad:
+        return Result(
+            "S6", "FAIL", f"unexpected listeners: {', '.join(bad)} (allowed {sorted(allowed)})"
+        )
+    return Result("S6", "PASS", f"only allowed TCP ports listening: {sorted(allowed)}")
+
+
+def check_s7() -> Result:
+    return Result("S7", "N/A", "no config loader yet (Picamera2 profiles in Sprint 1, P1-T2)")
+
+
+def check_s8(root: Path) -> Result:
+    try:
+        files = [f for f in _git_files(root, "-co", "--exclude-standard") if f.endswith(".py")]
+    except RuntimeError as exc:
+        return Result("S8", "FAIL", f"git error: {exc}")
+    found = []
+    for rel in files:
+        path = root / rel
+        if path.is_file():
+            found += unsafe_calls(path.read_text(encoding="utf-8"), rel)
+    if found:
+        return Result("S8", "FAIL", ", ".join(found))
+    return Result(
+        "S8", "PASS", f"{len(files)} Python files: no pickle/eval/exec/shell=True/yaml.load"
+    )
+
+
+def check_s9() -> Result:
+    return Result("S9", "N/A", "no runtime logging yet (from Sprint 1)")
+
+
+def check_tests(root: Path) -> Result:
+    out = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], root, 1800)
+    summary = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr
+    return Result("Tests", "PASS" if out.returncode == 0 else "FAIL", _short(summary))
+
+
+def extra_ssh_password() -> Result:
+    if not _is_raspberry_pi():
+        return Result("X0-ssh", "N/A", "Pi only")
+    ssh = shutil.which("ssh")
+    if ssh is None:
+        return Result("X0-ssh", "INFO", "ssh client missing; status not recorded")
+    out = _run(
+        [
+            ssh, "-o", "BatchMode=yes", "-o", "PubkeyAuthentication=no",
+            "-o", "PreferredAuthentications=password,keyboard-interactive",
+            "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR", "localhost", "true",
+        ],
+        Path("/"),
+        60,
+    )  # fmt: skip
+    methods = ssh_auth_methods(out.stderr)
+    if not methods:
+        return Result("X0-ssh", "INFO", "sshd did not report auth methods; status not recorded")
+    enabled = "password" in methods or "keyboard-interactive" in methods
+    status = "password login ENABLED" if enabled else "password login disabled"
+    offered = ",".join(methods)
+    return Result("X0-ssh", "INFO", f"{status} (server offers: {offered}); change needs approval")
+
+
+def ssh_auth_methods(stderr: str) -> list[str]:
+    """Return the auth methods from "Permission denied (a,b)." without user or host."""
+    match = re.search(r"Permission denied \(([^)]*)\)", stderr)
+    return [m for m in match.group(1).split(",") if m] if match else []
+
+
+def extra_stray_keys(home: Path) -> Result:
+    if not _is_raspberry_pi():
+        return Result("X0-keys", "N/A", "Pi only")
+    keys = []
+    for dirpath, dirnames, filenames in os.walk(home):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        for name in filenames:
+            path = Path(dirpath) / name
+            try:
+                if path.is_symlink() or path.stat().st_size > 64_000:
+                    continue
+                head = path.read_bytes()[:4096]
+            except OSError:
+                continue
+            if b"PRIVATE KEY-----" in head:
+                keys.append(str(path).replace(str(home), "~"))
+    if keys:
+        return Result("X0-keys", "FAIL", "private keys in home: " + ", ".join(sorted(keys)))
+    return Result("X0-keys", "PASS", "no private key files in the user's home directory")
+
+
+# --- main ------------------------------------------------------------------------------
+
+
+def _allowed_ports(root: Path) -> set[int]:
+    data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    gate_cfg = data.get("tool", {}).get("iriskey", {}).get("gate", {})
+    return {int(p) for p in gate_cfg.get("allowed_tcp_ports", [22])}
+
+
+def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -> list[Result]:
+    results = [
+        check_s1(root),
+        check_s2(root),
+        check_s3(root),
+        check_s4(root),
+        check_s5(data_dir),
+        check_s6(_allowed_ports(root)),
+        check_s7(),
+        check_s8(root),
+        check_s9(),
+    ]
+    if sprint == 0:
+        results += [extra_ssh_password(), extra_stray_keys(Path.home())]
+    if not skip_tests:
+        results.append(check_tests(root))
+    return results
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--sprint", type=int, help="add this sprint's extra checks")
+    parser.add_argument("--markdown", type=Path, help="also write the result table here")
+    parser.add_argument("--skip-tests", action="store_true", help="security checks only")
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+    args = parser.parse_args(argv)
+
+    results = run_gate(ROOT, args.sprint, args.skip_tests, args.data_dir)
+    table = to_markdown(results)
+    verdict = overall(results)
+    print(table + f"\nGATE: {verdict}")
+    if args.markdown:
+        args.markdown.write_text(table + f"\n**Gate: {verdict}**\n", encoding="utf-8")
+    return 0 if verdict == "PASS" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

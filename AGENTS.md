@@ -13,8 +13,8 @@ The platform **reports** events; it never controls a door or lock.
 | | |
 |---|---|
 | Phase | Sprint 0 (Setup). Decisions A1–A5 approved; D11–D13 added. Team workflow (D12) details still open |
-| Current sprint / task | Sprint 0 / P0-T3 done on branch `sprint0/p0-t3` (stacked on P0-T2, PR #2), awaiting user approval. Next: P0-T4 (needs HDD connected, ISSUE-005) |
-| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/` |
+| Current sprint / task | Sprint 0 / P0-T5 done on branch `sprint0/p0-t5` (stacked on P0-T3), awaiting user approval. Left in Sprint 0: P0-T4 (HDD not connected, ISSUE-005), ISSUE-011 decision, then the Sprint 0 gate |
+| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py` |
 | Last updated | 2026-12-12 |
 
 ## Where things are
@@ -65,5 +65,5 @@ The platform **reports** events; it never controls a door or lock.
 | Lint + tests incl. `hw` (on Pi) | `cd <pi-project-path> && .venv/bin/ruff check . && .venv/bin/python -m pytest` |
 | Environment report | `.venv/bin/python -m iriskey.envcheck` (Pi copy in `docs/reports/env-pi.json`) |
 | Dependency audit (S2) | `.venv/bin/pip-audit -r requirements.lock` |
-| Sprint gate | `scripts/sprint_gate.sh` (tbd) |
+| Sprint gate (S1–S9 + tests) | `scripts/sprint_gate.sh --sprint <n> [--markdown docs/reports/sprint-<n>-gate.md]` (laptop: run with `sh`; S5/S6 and extras only on the Pi; allowed ports in `pyproject.toml` `[tool.iriskey.gate]`) |
 | Camera check | `ssh <pi-user>@<pi-host> rpicam-hello --list-cameras` |

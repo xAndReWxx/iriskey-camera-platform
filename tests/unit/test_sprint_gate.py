@@ -1,0 +1,197 @@
+"""Unit tests for the sprint gate checks (P0-T5). Evidence type: synthetic."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+GATE_PATH = Path(__file__).resolve().parents[2] / "scripts" / "sprint_gate.py"
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("sprint_gate", GATE_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["sprint_gate"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+gate = _load()
+
+
+# --- S4: biometric / recorded files tracked by git ---------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "data/x.npy",
+        "data/subject01/readme.txt",
+        "recordings/run1.h264",
+        "src/iriskey/eye.png",
+        "tests/fixtures/frame.pgm",
+        "notes/capture.JPG",
+        "out/raw.yuv",
+    ],
+)
+def test_forbidden_tracked_paths_are_flagged(path: str) -> None:
+    assert gate.forbidden_tracked([path]) == [path]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["src/iriskey/envcheck.py", "docs/figures/architecture.png", "requirements.lock", "README.md"],
+)
+def test_ordinary_tracked_paths_are_allowed(path: str) -> None:
+    assert gate.forbidden_tracked([path]) == []
+
+
+# --- S8: unsafe calls ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import pickle\n",
+        "from marshal import loads\n",
+        "eval(x)\n",
+        "exec(code)\n",
+        "import subprocess\nsubprocess.run(cmd, shell=True)\n",
+        "import yaml\nyaml.load(text)\n",
+        "import yaml\nyaml.unsafe_load(text)\n",
+    ],
+)
+def test_unsafe_code_is_flagged(source: str) -> None:
+    assert gate.unsafe_calls(source, "x.py")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import yaml\nyaml.safe_load(text)\n",
+        "import subprocess\nsubprocess.run(['ls'], shell=False)\n",
+        "text = 'eval(x) and import pickle'\n",
+        "model.eval()\n",
+        "import json\njson.loads(s)\n",
+    ],
+)
+def test_safe_code_is_not_flagged(source: str) -> None:
+    assert gate.unsafe_calls(source, "x.py") == []
+
+
+# --- S6: listening ports -------------------------------------------------------
+
+SS_OUTPUT = """\
+LISTEN 0      128    0.0.0.0:22  0.0.0.0:*
+LISTEN 0      4096   0.0.0.0:111 0.0.0.0:*
+LISTEN 0      128       [::]:22     [::]:*
+LISTEN 0      4096      [::]:111    [::]:*
+LISTEN 0      10     127.0.0.1:631 0.0.0.0:*
+"""
+
+
+ANY_V4 = "0.0.0.0"  # noqa: S104 - parsed test data, nothing binds to it
+
+
+def test_listening_ports_are_parsed() -> None:
+    assert gate.parse_listening(SS_OUTPUT) == {
+        (ANY_V4, 22),
+        (ANY_V4, 111),
+        ("::", 22),
+        ("::", 111),
+        ("127.0.0.1", 631),
+    }
+
+
+def test_unexpected_ports_exclude_allowed_and_loopback() -> None:
+    assert gate.unexpected_ports(gate.parse_listening(SS_OUTPUT), allowed={22}) == [
+        "0.0.0.0:111",
+        "[::]:111",
+    ]
+
+
+# --- S5: permissions ----------------------------------------------------------
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_bad_permissions_are_flagged(tmp_path: Path) -> None:
+    good_dir = tmp_path / "keys"
+    good_dir.mkdir(mode=0o700)
+    good = good_dir / "k.bin"
+    good.write_bytes(b"x")
+    good.chmod(0o600)
+    loose = good_dir / "loose.bin"
+    loose.write_bytes(b"x")
+    loose.chmod(0o644)
+    tmp_path.chmod(0o700)
+    assert gate.bad_permissions(tmp_path) == [f"{loose} mode 644 (want 600)"]
+
+
+# --- S3: secrets ----------------------------------------------------------------
+
+
+def _fake_aws_key() -> str:
+    # Built at runtime so this source file itself holds no secret-looking literal.
+    return "AKIA" + "Z7Q2" * 4
+
+
+def test_secret_in_file_is_found(tmp_path: Path) -> None:
+    leaky = tmp_path / "settings.py"
+    leaky.write_text(f'AWS_KEY = "{_fake_aws_key()}"\n', encoding="utf-8")
+    assert gate.find_secrets([leaky])
+
+
+def test_secret_next_to_non_ascii_text_is_found(tmp_path: Path) -> None:
+    # Regression for ISSUE-012: emoji (outside cp1252) made the file silently skipped.
+    leaky = tmp_path / "plan.md"
+    leaky.write_text(f'HW key \U0001f4bb\n\nKEY = "{_fake_aws_key()}"\n', encoding="utf-8")
+    found = gate.find_secrets([leaky], base=tmp_path)
+    assert found == ["plan.md:3 AWS Access Key"]
+
+
+def test_secret_in_invalid_utf8_file_is_found(tmp_path: Path) -> None:
+    leaky = tmp_path / "blob.txt"
+    leaky.write_bytes(b"\x93\xff junk\nKEY = '" + _fake_aws_key().encode() + b"'\n")
+    assert gate.find_secrets([leaky], base=tmp_path) == ["blob.txt:2 AWS Access Key"]
+
+
+def test_clean_file_has_no_secrets(tmp_path: Path) -> None:
+    clean = tmp_path / "clean.py"
+    clean.write_text('"""Nothing here."""\n\nVALUE = 1\n', encoding="utf-8")
+    assert gate.find_secrets([clean]) == []
+
+
+# --- Sprint 0 extras ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stderr", "methods"),
+    [
+        ("someone@localhost: Permission denied (publickey,password).", ["publickey", "password"]),
+        ("someone@localhost: Permission denied (publickey).", ["publickey"]),
+        ("ssh: connect to host localhost port 22: Connection refused", []),
+    ],
+)
+def test_ssh_methods_are_parsed_without_user_or_host(stderr: str, methods: list[str]) -> None:
+    assert gate.ssh_auth_methods(stderr) == methods
+
+
+# --- Result handling ---------------------------------------------------------------
+
+
+def test_overall_fails_if_any_check_fails() -> None:
+    results = [gate.Result("S1", "PASS", ""), gate.Result("S5", "N/A", "no HDD")]
+    assert gate.overall(results) == "PASS"
+    results.append(gate.Result("S3", "FAIL", "secret"))
+    assert gate.overall(results) == "FAIL"
+
+
+def test_markdown_table_lists_every_check() -> None:
+    table = gate.to_markdown([gate.Result("S1", "PASS", "ruff clean")])
+    assert "| S1 | PASS | ruff clean |" in table

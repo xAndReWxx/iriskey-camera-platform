@@ -31,6 +31,10 @@ markers = [
     "hw: needs the Raspberry Pi (and camera where stated); skipped elsewhere",
 ]
 
+[tool.iriskey.gate]
+# S6: TCP ports allowed to listen on non-loopback addresses on the Pi.
+allowed_tcp_ports = [22]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
