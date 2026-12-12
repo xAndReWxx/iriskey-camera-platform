@@ -14,6 +14,7 @@ Add new entries at the bottom; never delete — mark superseded entries instead.
 | D7 | 2026-12-12 | Plan split into sprints; compact `docs/PLAN.md` is the working plan; detailed plan kept as reference | Save AI tokens | approved |
 | D8 | 2026-12-12 | Every problem/bug logged in `docs/ISSUES.md` with root cause, fix and regression test | User request | approved |
 | D9 | 2026-12-12 | `AGENTS.md` is the entry file for any AI; `CLAUDE.md` imports it | User request | approved |
+| D10 | 2026-12-12 | Code hosted on a **public** GitHub repo `iriskey-camera-platform`; machine-specific values only in gitignored `LOCAL.md`; biometric data never committed | Project will grow; user choice | approved |
 | A1 | 2026-12-12 | Python + Picamera2; final language decision at G1 (Sprint 4) | Official API, ecosystem | provisional |
 | A2 | 2026-12-12 | Small-gallery identification (≤ 30) + 1:1 verification | PDF sample size | provisional |
 | A3 | 2026-12-12 | Events: in-process callback + JSONL first; MQTT/HTTP later | Simplest | provisional |

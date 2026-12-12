@@ -20,6 +20,7 @@ The platform **reports** events; it never controls a door or lock.
 ## Where things are
 | Need | Location |
 |---|---|
+| GitHub repo (**public**) | https://github.com/xAndReWxx/iriskey-camera-platform (branch `main`) |
 | Working plan (sprints, tasks, gates) | `docs/PLAN.md` |
 | Full detail for one task (look up its ID) | `docs/reference/plan-detailed.md` |
 | Decisions and assumptions | `docs/DECISIONS.md` |
@@ -52,7 +53,7 @@ The platform **reports** events; it never controls a door or lock.
 3. Log every problem or bug in `docs/ISSUES.md` when found; add root cause, fix and regression test when solved.
 4. Ask the user when anything is unclear. Do not guess requirements.
 5. Never without explicit approval: `sudo`, `apt`, system/boot config changes, disk formatting, firmware updates.
-6. Never commit or transmit biometric data; never put images/templates in events or logs.
+6. Never commit or transmit biometric data; never put images/templates in events or logs. The repo is **public**: never commit hostnames, usernames, local paths or secrets (use `LOCAL.md`).
 7. Only one process may own the camera. Before opening it, check for leftover `rpicam-*` processes.
 8. A CSI camera is detected only at boot: reseat the cable with power **off**, then boot.
 9. Talk to the user in Egyptian Arabic; write code and docs in English.
