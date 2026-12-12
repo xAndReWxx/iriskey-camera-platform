@@ -15,8 +15,11 @@ Add new entries at the bottom; never delete — mark superseded entries instead.
 | D8 | 2026-12-12 | Every problem/bug logged in `docs/ISSUES.md` with root cause, fix and regression test | User request | approved |
 | D9 | 2026-12-12 | `AGENTS.md` is the entry file for any AI; `CLAUDE.md` imports it | User request | approved |
 | D10 | 2026-12-12 | Code hosted on a **public** GitHub repo `iriskey-camera-platform`; machine-specific values only in gitignored `LOCAL.md`; biometric data never committed | Project will grow; user choice | approved |
-| A1 | 2026-12-12 | Python + Picamera2; final language decision at G1 (Sprint 4) | Official API, ecosystem | provisional |
-| A2 | 2026-12-12 | Small-gallery identification (≤ 30) + 1:1 verification | PDF sample size | provisional |
-| A3 | 2026-12-12 | Events: in-process callback + JSONL first; MQTT/HTTP later | Simplest | provisional |
-| A4 | 2026-12-12 | Preview stream + recording from the same process | Avoid camera-busy | provisional |
-| A5 | 2026-12-12 | PLR stimulus is visible light; IR is for imaging only | Visible light drives the reflex | provisional |
+| A1 | 2026-12-12 | Python + Picamera2; final language decision at G1 (Sprint 4) | Official API, ecosystem | approved 2026-12-12 |
+| A2 | 2026-12-12 | Small-gallery identification (≤ 30) + 1:1 verification | PDF sample size | approved 2026-12-12 |
+| A3 | 2026-12-12 | Events: in-process callback + JSONL first; MQTT/HTTP later | Simplest | approved 2026-12-12 |
+| A4 | 2026-12-12 | Preview stream + recording from the same process | Avoid camera-busy | approved 2026-12-12 |
+| A5 | 2026-12-12 | PLR stimulus is visible light; IR is for imaging only | Visible light drives the reflex | approved 2026-12-12 |
+| D11 | 2026-12-12 | No fixed deadline; sprint order stays as in `docs/PLAN.md` | User answer | approved |
+| D12 | 2026-12-12 | Team of at least 5 people works on the repo: feature branches + pull requests instead of direct commits to `main` (branch protection on `main`: not now, revisit after P0-T5; still open: AI agent use, required approvals) | User answer | approved |
+| D13 | 2026-12-12 | Supported Python: `>=3.11` (laptop 3.11, Pi 3.13); tests must pass on both | User answer; resolves ISSUE-007 | approved |
