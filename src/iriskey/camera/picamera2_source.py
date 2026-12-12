@@ -28,6 +28,7 @@ import numpy as np
 
 from iriskey.camera.profiles import CameraProfile
 from iriskey.camera.source import (
+    CameraBusyError,
     CameraSource,
     SourceFailedError,
     SourceInfo,
@@ -44,6 +45,19 @@ def _default_factory() -> Any:
     from picamera2 import Picamera2  # lazy: only on the Pi
 
     return Picamera2()
+
+
+def _is_busy(exc: BaseException) -> bool:
+    """libcamera reports a camera held by another process as EBUSY in the cause chain."""
+    seen = 0
+    current: BaseException | None = exc
+    while current is not None and seen < 10:
+        text = str(current).lower()
+        if "resource busy" in text or "failed to acquire camera" in text:
+            return True
+        current = current.__cause__ or current.__context__
+        seen += 1
+    return False
 
 
 def _close_camera(camera: Any) -> None:
@@ -129,6 +143,10 @@ class Picamera2Source(CameraSource):
         except BaseException as exc:
             if camera is not None:
                 _close_camera(camera)
+            if isinstance(exc, Exception) and _is_busy(exc):
+                raise CameraBusyError(
+                    "camera is busy: another process holds it (libcamera: resource busy)"
+                ) from exc
             if isinstance(exc, ImportError):
                 raise SourceFailedError(f"picamera2 is not available: {exc}") from exc
             if isinstance(exc, Exception):

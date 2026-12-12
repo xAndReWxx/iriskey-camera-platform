@@ -18,6 +18,7 @@ import pytest
 from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.camera.source import (
+    CameraBusyError,
     CameraSource,
     SourceFailedError,
     SourceNotStartedError,
@@ -473,3 +474,30 @@ def test_stop_fallback_closes_a_stuck_reader_and_read_reports_stopped(
     finally:
         FakeRequest.make_array = original  # type: ignore[method-assign]
     assert len(errors) == 1 and isinstance(errors[0], SourceStoppedError)
+
+
+# --- P1-T3: busy camera ---------------------------------------------------------------
+
+
+def _busy_factory() -> FakePicamera2:
+    # Picamera2 0.3.39 on the Pi, camera held by rpicam-hello (physical camera, P1-T3).
+    try:
+        raise RuntimeError("Failed to acquire camera: Device or resource busy")
+    except RuntimeError as cause:
+        raise RuntimeError("Camera __init__ sequence did not complete.") from cause
+
+
+def test_libcamera_busy_is_a_camera_busy_error() -> None:
+    source = Picamera2Source(PROFILE, camera_factory=_busy_factory)
+    with pytest.raises(CameraBusyError, match="another process"):
+        source.start()
+    assert not source.is_running
+
+
+def test_other_open_errors_are_not_busy() -> None:
+    def broken() -> FakePicamera2:
+        raise RuntimeError("Camera __init__ sequence did not complete.")
+
+    with pytest.raises(SourceFailedError) as info:
+        Picamera2Source(PROFILE, camera_factory=broken).start()
+    assert not isinstance(info.value, CameraBusyError)

@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-017 — `kill -INT` does not stop an `rpicam-*` started in the background by a script
+- Date: 2026-12-12 · Sprint/Task: S1/P1-T3 · Severity: low · Status: fixed (workaround documented)
+- Symptom: `rpicam-hello -t 0 -n &` started over SSH kept running (and holding the camera) after `kill -INT <pid>`; `kill -TERM` stopped it at once.
+- Root cause: a non-interactive shell starts background jobs with SIGINT and SIGQUIT ignored (POSIX job-control rule), and the program inherits that. Not a camera fault. (A second slip the same session: `cd dir && cmd &` puts the `cd` in the background subshell too.)
+- Fix / workaround: stop camera processes you started with `kill -TERM <pid>`, then check with `pgrep`; the `pi-camera-engineering` skill now says so. Tests start helpers with `subprocess.Popen` (no shell), so signals behave normally.
+- Regression test: `tests/hw/test_camera_ownership.py` stops its `rpicam-hello` helper with SIGTERM and asserts no camera process is left.
+- Evidence: physical camera.
+
 ### ISSUE-016 — P1-T2 architecture-review findings (Picamera2Source threading, profile loader)
 - Date: 2026-12-12 · Sprint/Task: S1/P1-T2 · Severity: high · Status: fixed (perf item open → P2-T1)
 - Symptom: read-only `architecture-reviewer` pass on P1-T2: 1 high, 5 medium, 5 low findings.
@@ -29,7 +37,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
   - **medium** — `request.release()` errors could replace the original error or escape as non-`SourceError`; `capture_request()` errors escaped raw. Fix: both mapped to `SourceFailedError`; the first error wins.
   - **medium** — the fake Picamera2 hid these bugs. Fix: stateful fake (closed camera raises, late completion from another thread, cancel-on-stop, `make_array` copies).
   - **low** — adapter now enforces strictly increasing `SensorTimestamp`; profile loader rejects duplicate YAML keys, has `schema_version: 1`, reads the opened file once with a size cap; `profiles_dir` documented as test-only.
-  - **open (perf)** — two copies per frame (`make_array` copies the whole YUV420 buffer, then the Y plane is copied). Measure and fix with `MappedArray` in P2-T1 (feeds ISSUE-015). Also P1-T3: decide how an installed service finds `config/`.
+  - **open (perf)** — two copies per frame (`make_array` copies the whole YUV420 buffer, then the Y plane is copied). Measure and fix with `MappedArray` in P2-T1 (feeds ISSUE-015). Also: decide how an installed service finds `config/` (moved from P1-T3 to the service task, user-approved 2026-12-12).
 - Review round 2 (same reviewer, after the fixes): all of the above confirmed fixed; new findings, all fixed:
   - **medium** — an interrupt (Ctrl-C) between entering the busy section and the `try/finally` could leave it marked busy; a later `stop()` then deferred the close forever (camera leaked for the process). Fix: the busy section is entered inside the `try`; `_leave_busy()` is safe when nothing was entered and keeps the deferred camera referenced until it is closed; `stop()` from another thread also closes a deferred camera.
   - **low** — `poll_interval` validated to (0, STOP_WAIT_S/4]; after a fallback close, the reader's error is `SourceStoppedError`, not `SourceFailedError`; `stop()` docstring states the close is deferred on the reader's own thread (P1-T3 must wait for the reader before reopening).
@@ -174,5 +182,5 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Symptom: camera-busy error when starting a new capture while an earlier `rpicam-vid -t 0 … tcp://0.0.0.0:8888?listen=1` was still running.
 - Root cause: libcamera gives a camera to one process only; the old stream process was never stopped.
 - Fix / workaround: now: `pgrep -af 'rpicam|libcamera'` then `kill -INT <pid>`. Design: one owner process with ownership check (P1-T3) and the preview stream served from that same process (P1-T7).
-- Regression test: `tests/hw/test_ownership.py` (to be written in P1-T3).
+- Regression test: `tests/hw/test_camera_ownership.py` (to be written in P1-T3).
 - Evidence: physical (user report + shell history).

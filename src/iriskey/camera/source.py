@@ -31,6 +31,10 @@ class SourceFailedError(SourceError):
     """The device failed or was lost (open, configure or capture error)."""
 
 
+class CameraBusyError(SourceFailedError):
+    """Another process owns the camera. The message names the holder when known."""
+
+
 class EndOfStream(Exception):  # noqa: N818 - a normal end, not an error
     """The source has no more frames (finite synthetic or replay source)."""
 

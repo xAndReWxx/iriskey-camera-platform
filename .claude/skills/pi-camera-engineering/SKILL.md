@@ -10,7 +10,8 @@ Hardware facts and access are in `AGENTS.md`; SSH user/host in `LOCAL.md`.
 ## Before opening the camera
 1. Only one process may own the camera. Check first:
    `pgrep -af 'rpicam|libcamera|picamera2'`. Stop only processes you started
-   (`kill -INT <pid>`); ask the user about any other.
+   (`kill -TERM <pid>`: a background job started by a script ignores SIGINT, ISSUE-017),
+   then check again with `pgrep`; ask the user about any other.
 2. `rpicam-hello --list-cameras` must list `imx708_noir`. If "No cameras available!":
    the CSI camera is probed only at boot. Ask the user to power off, reseat the ribbon
    (Pi 4: contacts toward HDMI), and boot. (ISSUE-003)
