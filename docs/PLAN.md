@@ -44,7 +44,7 @@ Automated by `scripts/sprint_gate.sh` (built in Sprint 0).
 | P0-T1 | Repo, `pyproject.toml` (ruff+S, pytest), `.gitignore`, skeleton | `pytest` passes on laptop and Pi | 💻🍓 |
 | P0-T2 | Pi venv (`--system-site-packages`); opencv/scipy (**approval**); pip-audit, detect-secrets | imports work, versions recorded | 🍓 |
 | P0-T3 | Claude Code: skills, agents, hooks | destructive cmd blocked; ruff runs on edit | 💻 |
-| P0-T4 | Mount HDD at `/mnt/iriskey-data` (`nofail`, **no format without approval**) | write test + reboot OK | 🍓 |
+| ~~P0-T4~~ | ~~Mount HDD~~ **cancelled (D15: no HDD)**; data dir `~/iriskey-data` (0700) on the SD card | S5 passes on the Pi | 🍓 |
 | P0-T5 | `scripts/sprint_gate.sh` | passes clean, fails on planted secret / planted `data/*.npy` | 💻🍓 |
 
 Gate extras: SSH password login status recorded (disable needs approval); no stray private keys left in the Pi user's home directory.
@@ -61,9 +61,11 @@ Gate extras: SSH password login status recorded (disable needs approval); no str
 Gate extras: config path traversal rejected; ownership code only stops its own processes.
 
 ### Sprint 2 — Recording, stream, CLI
+Storage is the SD card only (D15). Raw Y at 120 fps is ~160 MB/s, far above SD write speed: P1-T6 first measures SD write speed and agrees a recording target with the user.
+
 | ID | Task | Done when | HW |
 |---|---|---|---|
-| P1-T6 | Recorder (raw Y + H.264 HW) + stills | 5 min @120 fps, 0 recorder drops | 📷+HDD |
+| P1-T6 | Recorder (raw Y + H.264 HW) + stills | 0 recorder drops at a target set with the user (SD card only, D15) | 📷 |
 | P1-T7 | Preview stream from same process (replaces `rpicam-vid`) | VLC + recording together 10 min | 📷💻 |
 | P1-T8 | CLI `run/record/still/info`, watchdog, reconnect | simulated camera loss → `camera_error` → recovery | 📷 |
 
@@ -79,7 +81,7 @@ Non-human targets only: printed eye (11.7 mm iris), ruler/checkerboard, visible 
 | P2-T3 | Focus sweep 8–20 cm, min focus distance | repeatable `LensPosition` table (visible light) | 📷 |
 | P2-T4 | Measured pixel density per mode/distance | **operating distance proposed to user** | 📷 |
 | P2-T5 | Indicator-LED sync (GPIO → first lit frame) | 200-pulse delay distribution | 📷💡 |
-| P2-T6 | 60-min soak + thermal | stable RSS, throttle state recorded | 📷+HDD |
+| P2-T6 | 60-min soak + thermal | stable RSS, throttle state recorded (no full-rate raw recording; SD card) | 📷 |
 
 Gate extras: GPIO pin allow-list; LED released on kill; no `sudo` in bench scripts.
 

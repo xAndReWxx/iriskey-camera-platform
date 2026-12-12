@@ -195,3 +195,21 @@ def test_overall_fails_if_any_check_fails() -> None:
 def test_markdown_table_lists_every_check() -> None:
     table = gate.to_markdown([gate.Result("S1", "PASS", "ruff clean")])
     assert "| S1 | PASS | ruff clean |" in table
+
+
+def test_data_dir_comes_from_pyproject_and_expands_home() -> None:
+    # D15: no HDD; data lives in ~/iriskey-data on the SD card.
+    root = GATE_PATH.parents[1]
+    assert gate.configured_data_dir(root) == Path.home() / "iriskey-data"
+
+
+def test_missing_data_dir_is_not_applicable(tmp_path: Path) -> None:
+    result = gate.check_s5(tmp_path / "absent")
+    assert result.status in {"N/A"}
+    assert "HDD" not in result.detail
+
+
+def test_home_paths_are_redacted_in_details() -> None:
+    # Public repo: gate reports must not reveal the username through home paths.
+    assert gate.redact_home(str(Path.home() / "iriskey-data")) == "~" + os.sep + "iriskey-data"
+    assert gate.redact_home("/srv/data") == "/srv/data"

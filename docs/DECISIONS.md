@@ -24,3 +24,4 @@ Add new entries at the bottom; never delete — mark superseded entries instead.
 | D12 | 2026-12-12 | Team of at least 5 people works on the repo: feature branches + pull requests instead of direct commits to `main` (branch protection on `main`: not now, revisit after P0-T5; still open: AI agent use, required approvals) | User answer | approved |
 | D13 | 2026-12-12 | Supported Python: `>=3.11` (laptop 3.11, Pi 3.13); tests must pass on both | User answer; resolves ISSUE-007 | approved |
 | D14 | 2026-12-12 | Disable `rpcbind` (service + socket) on the Pi; only SSH (22) may listen on the network for now (gate S6 allow-list) | Not used by IrisKey; reduces attack surface (ISSUE-011) | approved |
+| D15 | 2026-12-12 | **No HDD, permanently.** P0-T4 cancelled. Data lives on the SD card in `~/iriskey-data` (mode 0700) on the Pi; recording sizes and soak tests must fit the SD card (~21 GB free) | User cannot connect an HDD (ISSUE-005) | approved |

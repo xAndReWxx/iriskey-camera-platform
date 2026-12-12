@@ -34,7 +34,7 @@ Hardware facts and access are in `AGENTS.md`; SSH user/host in `LOCAL.md`.
 ## Safety
 - No IR illumination on a human eye before the Sprint 8 ICNIRP approval (D3).
 - Recordings and images are biometric: write only under `data/` (laptop) or
-  `/mnt/iriskey-data` (Pi); never commit them, never put them in logs or events.
+  `~/iriskey-data` (Pi, SD card: watch free space, no HDD); never commit them, never put them in logs or events.
 - No `sudo`, `apt` or boot-config changes without the user's explicit approval.
 
 ## Evidence

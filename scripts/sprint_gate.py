@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_DATA_DIR = Path("/mnt/iriskey-data")
+DEFAULT_DATA_DIR = "~/iriskey-data"  # D15: SD card, no HDD
 
 FORBIDDEN_DIRS = ("data/", "recordings/")
 FORBIDDEN_EXT = {
@@ -83,6 +83,12 @@ def _is_raspberry_pi() -> bool:
     except OSError:
         return False
     return model.startswith("Raspberry Pi")
+
+
+def redact_home(text: str) -> str:
+    """Replace the home directory with ~ (reports go into a public repo)."""
+    home = str(Path.home())
+    return text.replace(home, "~") if home else text
 
 
 def _short(text: str, limit: int = 400) -> str:
@@ -310,11 +316,19 @@ def check_s5(data_dir: Path) -> Result:
     if os.name != "posix":
         return Result("S5", "N/A", "POSIX permissions: Pi only")
     if not data_dir.is_dir():
-        return Result("S5", "N/A", f"{data_dir} not present (HDD not mounted, ISSUE-005)")
+        return Result(
+            "S5",
+            "N/A",
+            f"{redact_home(str(data_dir))} not present (created on the Pi, see docs/setup-pi.md)",
+        )
     bad = bad_permissions(data_dir)
     if bad:
-        return Result("S5", "FAIL", _short("; ".join(bad)))
-    return Result("S5", "PASS", f"{data_dir}: dirs 0700, files 0600 (owner check from Sprint 13)")
+        return Result("S5", "FAIL", _short(redact_home("; ".join(bad))))
+    return Result(
+        "S5",
+        "PASS",
+        f"{redact_home(str(data_dir))}: dirs 0700, files 0600 (owner check from Sprint 13)",
+    )
 
 
 def check_s6(allowed: set[int]) -> Result:
@@ -409,7 +423,7 @@ def extra_stray_keys(home: Path) -> Result:
             except OSError:
                 continue
             if b"PRIVATE KEY-----" in head:
-                keys.append(str(path).replace(str(home), "~"))
+                keys.append(redact_home(str(path)))
     if keys:
         return Result("X0-keys", "FAIL", "private keys in home: " + ", ".join(sorted(keys)))
     return Result("X0-keys", "PASS", "no private key files in the user's home directory")
@@ -418,10 +432,18 @@ def extra_stray_keys(home: Path) -> Result:
 # --- main ------------------------------------------------------------------------------
 
 
-def _allowed_ports(root: Path) -> set[int]:
+def _gate_config(root: Path) -> dict:
     data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    gate_cfg = data.get("tool", {}).get("iriskey", {}).get("gate", {})
-    return {int(p) for p in gate_cfg.get("allowed_tcp_ports", [22])}
+    return data.get("tool", {}).get("iriskey", {}).get("gate", {})
+
+
+def _allowed_ports(root: Path) -> set[int]:
+    return {int(p) for p in _gate_config(root).get("allowed_tcp_ports", [22])}
+
+
+def configured_data_dir(root: Path) -> Path:
+    """Data directory for S5 from pyproject.toml, with ~ expanded."""
+    return Path(str(_gate_config(root).get("data_dir", DEFAULT_DATA_DIR))).expanduser()
 
 
 def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -> list[Result]:
@@ -448,10 +470,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sprint", type=int, help="add this sprint's extra checks")
     parser.add_argument("--markdown", type=Path, help="also write the result table here")
     parser.add_argument("--skip-tests", action="store_true", help="security checks only")
-    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+    parser.add_argument("--data-dir", type=Path, help="override [tool.iriskey.gate] data_dir")
     args = parser.parse_args(argv)
 
-    results = run_gate(ROOT, args.sprint, args.skip_tests, args.data_dir)
+    data_dir = args.data_dir or configured_data_dir(ROOT)
+    results = run_gate(ROOT, args.sprint, args.skip_tests, data_dir)
     table = to_markdown(results)
     verdict = overall(results)
     print(table + f"\nGATE: {verdict}")

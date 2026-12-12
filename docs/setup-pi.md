@@ -35,6 +35,17 @@ python3 -m venv --system-site-packages .venv
 `--system-site-packages` lets the venv see the apt packages above. pip installs only
 the project and its dev tools (pytest, ruff, pip-audit, detect-secrets).
 
+## 2b. Data directory (no sudo)
+
+There is no HDD (D15): biometric data lives on the SD card, owner-only.
+
+```
+mkdir -m 700 ~/iriskey-data
+```
+
+Files inside must be mode `0600`, folders `0700` (gate check S5). Keep an eye on free
+space (`df -h ~`); the SD card is also the system disk.
+
 ## 3. Check
 
 ```

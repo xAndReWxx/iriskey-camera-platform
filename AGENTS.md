@@ -13,7 +13,7 @@ The platform **reports** events; it never controls a door or lock.
 | | |
 |---|---|
 | Phase | Sprint 0 (Setup). Decisions A1–A5 approved; D11–D13 added. Team workflow (D12) details still open |
-| Current sprint / task | Sprint 0 / P0-T5 done on branch `sprint0/p0-t5` (stacked on P0-T3), awaiting user approval. Left in Sprint 0: P0-T4 (HDD not connected, ISSUE-005), then the Sprint 0 gate |
+| Current sprint / task | Sprint 0 / P0-T5 done on branch `sprint0/p0-t5` (stacked on P0-T3), awaiting user approval. P0-T4 cancelled (D15, no HDD). Next: Sprint 0 gate |
 | Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py` |
 | Last updated | 2026-12-12 |
 
@@ -29,7 +29,7 @@ The platform **reports** events; it never controls a door or lock.
 | Source code | `src/iriskey/` (created in Sprint 0) |
 | Tests | `tests/` (`unit/ replay/ hw/ perf/ compat/ security/`) |
 | Config (camera profiles, modules) | `config/` |
-| Recordings, images, templates | `data/` locally, `/mnt/iriskey-data` on the Pi. **Gitignored. Biometric.** |
+| Recordings, images, templates | `data/` locally, `~/iriskey-data` (SD card, 0700) on the Pi; no HDD (D15). **Gitignored. Biometric.** |
 | Source PDF (IrisKey pupil plan, Arabic) | Not in the repo (owner keeps it locally; path in `LOCAL.md`). Text extracts with reversed Arabic, see ISSUES-002 |
 | Machine-specific values (Pi user/host, local paths) | `LOCAL.md` (**gitignored**, never commit; copy `LOCAL.example.md`) |
 

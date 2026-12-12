@@ -77,10 +77,10 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Evidence: physical camera (log output).
 
 ### ISSUE-005 — 1 TB HDD not connected
-- Date: 2026-12-12 · Sprint/Task: S0/P0-T4 · Severity: medium · Status: open
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T4 · Severity: medium · Status: wontfix
 - Symptom: HDD absent from `lsblk` and `lsusb`.
 - Root cause: not plugged in (user action).
-- Fix / workaround: user connects it before P0-T4. Do not record long video to the SD card meanwhile.
+- Fix / workaround: user cannot connect an HDD, ever (D15). P0-T4 cancelled; data on the SD card in `~/iriskey-data`. Raw 120 fps recording (~160 MB/s) exceeds SD write speed; recording limits are decided in P1-T6.
 - Regression test: n/a: hardware; P0-T4 reboot test covers mount behaviour.
 - Evidence: physical.
 

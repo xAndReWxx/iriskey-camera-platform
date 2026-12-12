@@ -34,6 +34,8 @@ markers = [
 [tool.iriskey.gate]
 # S6: TCP ports allowed to listen on non-loopback addresses on the Pi.
 allowed_tcp_ports = [22]
+# S5: biometric data directory on the Pi (SD card, no HDD: D15); must be 0700/0600.
+data_dir = "~/iriskey-data"
 
 [tool.ruff]
 line-length = 100
