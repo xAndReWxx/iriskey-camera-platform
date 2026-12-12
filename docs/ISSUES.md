@@ -20,6 +20,30 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-009 — Remote helper loop left running after a Pi test run
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T1 · Severity: low · Status: fixed
+- Symptom: SSH command never returned after tests finished; a background `vcgencmd get_throttled` loop kept running on the Pi.
+- Root cause: `sort | uniq -c < file` redirected the file into `uniq`, so `sort` waited on SSH stdin forever; the cleanup `pkill` lines after it never ran.
+- Fix / workaround: killed the two processes by PID; removed the temp log. Use `sort file | uniq -c`, and prefer `timeout` for ad-hoc remote monitors.
+- Regression test: n/a: one-off shell command, not project code.
+- Evidence: physical (Pi shell).
+
+### ISSUE-008 — Pi rebooted during `pip install` in P0-T1
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T1 · Severity: low · Status: fixed (not a fault)
+- Symptom: SSH session running `pip install -e ".[dev]"` hung ~8 min; afterwards `uptime` showed the Pi up 2 min. venv existed but pytest/ruff were not installed.
+- Root cause: manual reboot by the user (confirmed 2026-12-12), not a power or system fault. Notes from the investigation: no persistent journal (`journalctl -b -1`: "no persistent journal was found"); `vcgencmd get_throttled` = `0x0` after boot (counters reset at boot, so undervoltage not ruled out).
+- Fix / workaround: re-ran the install. Lesson: tell the user before long remote operations so the Pi is not rebooted mid-run. If an unexplained reboot happens: check 5 V 3 A supply, watch `vcgencmd get_throttled` during load; enabling persistent journal is a system change (needs approval).
+- Regression test: n/a: hardware/power.
+- Evidence: physical.
+
+### ISSUE-007 — Laptop Python (3.11.9) differs from Pi Python (3.13.5)
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T1 · Severity: medium · Status: workaround
+- Symptom: `python --version` on the laptop → `Python 3.11.9` (only interpreter per `py -0`); Pi → `Python 3.13.5`. Pi also has no `pytest` in system Python.
+- Root cause: different interpreters installed on each machine.
+- Fix / workaround: user decision D13: support `requires-python = ">=3.11"`, run tests on both machines; no 3.12+-only syntax or stdlib APIs. `pytest` on the Pi comes from the project venv (no `apt`).
+- Regression test: planned smoke test asserting the supported Python version range (P0-T1).
+- Evidence: n/a (tooling).
+
 ### ISSUE-006 — libcamera has no sensor-delay data for `imx708_noir`
 - Date: 2026-12-12 · Sprint/Task: S3/P2-T2 · Severity: medium · Status: open
 - Symptom: `WARN CameraSensor … 'imx708_noir': No sensor delays found in static properties. Assuming unverified defaults.` (also `No static properties available for 'imx708_noir'`).

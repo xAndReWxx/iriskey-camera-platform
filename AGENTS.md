@@ -12,9 +12,9 @@ The platform **reports** events; it never controls a door or lock.
 ## Current status
 | | |
 |---|---|
-| Phase | Planning done, **awaiting user approval** to start Sprint 0 |
-| Current sprint / task | Sprint 0 / P0-T1 (not started) |
-| Code written | None yet |
+| Phase | Sprint 0 (Setup). Decisions A1–A5 approved; D11–D13 added. Team workflow (D12) details still open |
+| Current sprint / task | Sprint 0 / P0-T1 done on branch `sprint0/p0-t1`, awaiting user approval. Next: P0-T2 |
+| Code written | Package skeleton `src/iriskey/`, pytest + ruff (incl. `S`) config, smoke tests |
 | Last updated | 2026-12-12 |
 
 ## Where things are
@@ -39,7 +39,7 @@ The platform **reports** events; it never controls a door or lock.
 - Camera: Camera Module 3 **NoIR** (`imx708_noir`). Modes: 1536×864 @ 120 fps (crop) · 2304×1296 @ 56 · 4608×2592 @ 14. `LensPosition` 0–32.
 - Stack: `picamera2 0.3.39`, `libcamera 0.8.0+rpt`, `rpicam-apps 1.15.0`.
 - Pi 4 has **one** CSI port. A second camera (doorway) is planned separately.
-- Laptop: Windows 11, project at `D:\UniRasProject`.
+- Laptop: Windows 11 (project path in `LOCAL.md`). Python: laptop 3.11, Pi 3.13; code must support `>=3.11` (D13).
 
 ## Key decisions (full list in docs/DECISIONS.md)
 - This camera = close-range eye camera only (~10–20 cm rig).
@@ -61,7 +61,7 @@ The platform **reports** events; it never controls a door or lock.
 ## Commands (filled in during Sprint 0)
 | Purpose | Command |
 |---|---|
-| Unit tests | _tbd_ |
-| Hardware tests (on Pi) | _tbd_ |
+| Lint + tests (laptop) | `.venv/Scripts/ruff check .` then `.venv/Scripts/python -m pytest` |
+| Lint + tests incl. `hw` (on Pi) | `cd <pi-project-path> && .venv/bin/ruff check . && .venv/bin/python -m pytest` |
 | Sprint gate | `scripts/sprint_gate.sh` (tbd) |
 | Camera check | `ssh <pi-user>@<pi-host> rpicam-hello --list-cameras` |
