@@ -4,7 +4,7 @@
 - Branch / commit: `sprint0/no-hdd` (stack: P0-T1 → P0-T2 → P0-T3 → P0-T5 → no-HDD)
 - Gate command: `scripts/sprint_gate.sh --sprint 0`
 - **Result: PASS** on laptop and Pi. No open Critical/High finding. No biometric data outside `data/`.
-- Awaiting user approval before Sprint 1.
+- **Approved by the user on 2026-12-12.** Sprint 1 may start.
 
 ## Tasks
 
