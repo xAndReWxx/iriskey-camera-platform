@@ -18,6 +18,17 @@ recordings/
 *.ts
 *.dng
 *.raw
+*.yuv
+# Images may show an eye: never commit (docs images are the exception)
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.tif
+*.tiff
+*.pgm
+!docs/**/*.png
+!docs/**/*.jpg
 
 # Python
 __pycache__/

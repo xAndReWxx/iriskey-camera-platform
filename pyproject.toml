@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "iriskey"
+dynamic = ["version"]
+description = "IrisKey Camera Platform: close-range eye camera platform for Raspberry Pi 4"
+readme = "README.md"
+requires-python = ">=3.11"  # D13: laptop 3.11, Pi 3.13
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "pip-audit>=2.7",
+    "detect-secrets>=1.5",
+]
+
+[tool.setuptools.dynamic]
+version = { attr = "iriskey.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "hw: needs the Raspberry Pi (and camera where stated); skipped elsewhere",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+# S = flake8-bandit (baseline security check S1)
+select = ["E", "F", "W", "I", "B", "UP", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]  # assert is how pytest works
