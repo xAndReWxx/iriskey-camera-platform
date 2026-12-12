@@ -1,0 +1,43 @@
+{
+  "python": "3.13.5",
+  "platform": "Linux-6.18.65+rpt-rpi-v8-aarch64-with-glibc2.41",
+  "machine": "aarch64",
+  "modules": {
+    "picamera2": {
+      "version": "0.3.39",
+      "origin": "/usr/lib/python3/dist-packages/picamera2/__init__.py"
+    },
+    "libcamera": {
+      "version": "unknown",
+      "origin": "/usr/lib/python3/dist-packages/libcamera/__init__.py"
+    },
+    "numpy": {
+      "version": "2.2.4",
+      "origin": "/usr/lib/python3/dist-packages/numpy/__init__.py"
+    },
+    "cv2": {
+      "version": "4.10.0",
+      "origin": "/usr/lib/python3/dist-packages/cv2.cpython-313-aarch64-linux-gnu.so"
+    },
+    "scipy": {
+      "version": "1.15.3",
+      "origin": "/usr/lib/python3/dist-packages/scipy/__init__.py"
+    },
+    "pytest": {
+      "version": "9.2.0",
+      "origin": "~/iriskey-camera-platform/.venv/lib/python3.13/site-packages/pytest/__init__.py"
+    },
+    "ruff": {
+      "version": "0.17.7",
+      "origin": "~/iriskey-camera-platform/.venv/lib/python3.13/site-packages/ruff/__init__.py"
+    },
+    "pip_audit": {
+      "version": "2.10.1",
+      "origin": "~/iriskey-camera-platform/.venv/lib/python3.13/site-packages/pip_audit/__init__.py"
+    },
+    "detect_secrets": {
+      "version": "1.5.0",
+      "origin": "~/iriskey-camera-platform/.venv/lib/python3.13/site-packages/detect_secrets/__init__.py"
+    }
+  }
+}
