@@ -13,8 +13,8 @@ The platform **reports** events; it never controls a door or lock.
 | | |
 |---|---|
 | Phase | Sprint 0 (Setup). Decisions A1–A5 approved; D11–D13 added. Team workflow (D12) details still open |
-| Current sprint / task | Sprint 0 / P0-T2 done on branch `sprint0/p0-t2` (stacked on P0-T1, PR #1), awaiting user approval. Next: P0-T3 |
-| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`) |
+| Current sprint / task | Sprint 0 / P0-T3 done on branch `sprint0/p0-t3` (stacked on P0-T2, PR #2), awaiting user approval. Next: P0-T4 (needs HDD connected, ISSUE-005) |
+| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/` |
 | Last updated | 2026-12-12 |
 
 ## Where things are

@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-010 — Guard hook blocks shell commands that only mention a blocked word
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T3 · Severity: low · Status: workaround (by design)
+- Symptom: a Bash heredoc writing `CLAUDE.md` text that mentions a disk-formatting command was denied: `Blocked by project hook: command formats a filesystem`.
+- Root cause: `.claude/hooks/guard.py` matches patterns anywhere in the command string; it does not parse shell syntax. This is deliberate (fail safe; also catches commands inside `ssh '...'`).
+- Fix / workaround: write or edit docs with the Edit/Write tools (the guard checks only their file path). Documented in `CLAUDE.md`.
+- Regression test: `tests/unit/test_claude_hooks.py::test_destructive_commands_are_denied` (incl. the `ssh` case).
+- Evidence: synthetic (live hook in this session).
+
 ### ISSUE-009 — Remote helper loop left running after a Pi test run
 - Date: 2026-12-12 · Sprint/Task: S0/P0-T1 · Severity: low · Status: fixed
 - Symptom: SSH command never returned after tests finished; a background `vcgencmd get_throttled` loop kept running on the Pi.
