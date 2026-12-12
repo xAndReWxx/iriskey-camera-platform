@@ -1,0 +1,42 @@
+# Machine-specific and secrets
+LOCAL.md
+.env
+.env.*
+*.key
+*.pem
+id_*
+secrets/
+
+# Biometric and recorded data: never commit
+data/
+recordings/
+*.npy
+*.npz
+*.h264
+*.mp4
+*.mkv
+*.ts
+*.dng
+*.raw
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

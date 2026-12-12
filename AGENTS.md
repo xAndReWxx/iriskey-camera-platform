@@ -1,0 +1,66 @@
+# AGENTS.md — read this first
+
+Entry point for any AI agent or new contributor. It is enough to start working
+without reading the full plan. Keep it short and current: **update "Current status"
+at the end of every task.**
+
+## What this is
+IrisKey Camera Platform: a reusable camera platform on a Raspberry Pi 4. The first
+use case is close-range eye imaging: pupil tracking, PLR liveness, iris recognition.
+The platform **reports** events; it never controls a door or lock.
+
+## Current status
+| | |
+|---|---|
+| Phase | Planning done, **awaiting user approval** to start Sprint 0 |
+| Current sprint / task | Sprint 0 / P0-T1 (not started) |
+| Code written | None yet |
+| Last updated | 2026-12-12 |
+
+## Where things are
+| Need | Location |
+|---|---|
+| Working plan (sprints, tasks, gates) | `docs/PLAN.md` |
+| Full detail for one task (look up its ID) | `docs/reference/plan-detailed.md` |
+| Decisions and assumptions | `docs/DECISIONS.md` |
+| Known problems, bugs and their fixes | `docs/ISSUES.md` (**read before debugging; log every new problem**) |
+| Sprint gate reports / benchmarks | `docs/reports/` (created in Sprint 0) |
+| Source code | `src/iriskey/` (created in Sprint 0) |
+| Tests | `tests/` (`unit/ replay/ hw/ perf/ compat/ security/`) |
+| Config (camera profiles, modules) | `config/` |
+| Recordings, images, templates | `data/` locally, `/mnt/iriskey-data` on the Pi. **Gitignored. Biometric.** |
+| Source PDF (IrisKey pupil plan, Arabic) | Not in the repo (owner keeps it locally; path in `LOCAL.md`). Text extracts with reversed Arabic, see ISSUES-002 |
+| Machine-specific values (Pi user/host, local paths) | `LOCAL.md` (**gitignored**, never commit; copy `LOCAL.example.md`) |
+
+## Hardware and access
+- Raspberry Pi 4 Model B, 4 GB, Raspberry Pi OS **Trixie**, **Python 3.13.5**.
+- SSH: `ssh <pi-user>@<pi-host>` (key auth from the laptop; real values in `LOCAL.md`).
+- Camera: Camera Module 3 **NoIR** (`imx708_noir`). Modes: 1536×864 @ 120 fps (crop) · 2304×1296 @ 56 · 4608×2592 @ 14. `LensPosition` 0–32.
+- Stack: `picamera2 0.3.39`, `libcamera 0.8.0+rpt`, `rpicam-apps 1.15.0`.
+- Pi 4 has **one** CSI port. A second camera (doorway) is planned separately.
+- Laptop: Windows 11, project at `D:\UniRasProject`.
+
+## Key decisions (full list in docs/DECISIONS.md)
+- This camera = close-range eye camera only (~10–20 cm rig).
+- Language: Python + Picamera2, **provisional** until benchmark gate G1 (Sprint 4).
+- Architecture: modular monolith, one process owns the camera; ports & adapters; bounded queues; pluggable `VisionModule`s; versioned events.
+- No IR illuminator yet; no IR on human eyes before ICNIRP approval (Sprint 8).
+
+## Rules (must follow)
+1. One small task at a time; tests first; report real evidence labelled **synthetic / replay / physical camera**; then stop for user approval.
+2. Every sprint ends with the **sprint gate**: full tests + security test S1–S9 + extras (see `docs/PLAN.md`).
+3. Log every problem or bug in `docs/ISSUES.md` when found; add root cause, fix and regression test when solved.
+4. Ask the user when anything is unclear. Do not guess requirements.
+5. Never without explicit approval: `sudo`, `apt`, system/boot config changes, disk formatting, firmware updates.
+6. Never commit or transmit biometric data; never put images/templates in events or logs.
+7. Only one process may own the camera. Before opening it, check for leftover `rpicam-*` processes.
+8. A CSI camera is detected only at boot: reseat the cable with power **off**, then boot.
+9. Talk to the user in Egyptian Arabic; write code and docs in English.
+
+## Commands (filled in during Sprint 0)
+| Purpose | Command |
+|---|---|
+| Unit tests | _tbd_ |
+| Hardware tests (on Pi) | _tbd_ |
+| Sprint gate | `scripts/sprint_gate.sh` (tbd) |
+| Camera check | `ssh <pi-user>@<pi-host> rpicam-hello --list-cameras` |

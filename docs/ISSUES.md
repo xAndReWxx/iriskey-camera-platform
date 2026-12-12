@@ -1,0 +1,69 @@
+# Issues log
+
+Every problem or bug found while working goes here **when it is found**, before the fix.
+When resolved, fill in root cause, fix and the regression test. Newest first.
+
+**Status:** `open` · `investigating` · `fixed` · `workaround` · `wontfix`
+**Severity:** `critical` · `high` · `medium` · `low`
+
+## Template
+
+```
+### ISSUE-NNN — <short title>
+- Date: YYYY-MM-DD · Sprint/Task: <S#/ID> · Severity: <> · Status: <>
+- Symptom: what was observed (exact error text)
+- Root cause: why it happened (or "unknown yet")
+- Fix / workaround: what was changed (files, commands)
+- Regression test: test name that now covers it (or "n/a: hardware/manual" + reason)
+- Evidence: synthetic / replay / physical camera
+```
+
+---
+
+### ISSUE-006 — libcamera has no sensor-delay data for `imx708_noir`
+- Date: 2026-12-12 · Sprint/Task: S3/P2-T2 · Severity: medium · Status: open
+- Symptom: `WARN CameraSensor … 'imx708_noir': No sensor delays found in static properties. Assuming unverified defaults.` (also `No static properties available for 'imx708_noir'`).
+- Root cause: libcamera 0.8.0+rpt20261104 sensor-properties database has no entry for the NoIR variant name.
+- Fix / workaround: planned. Measure the real control latency in P2-T2; always read applied values from per-frame metadata, never assume when a control takes effect.
+- Regression test: `tests/hw/test_control_latency.py` (to be written in P2-T2).
+- Evidence: physical camera (log output).
+
+### ISSUE-005 — 1 TB HDD not connected
+- Date: 2026-12-12 · Sprint/Task: S0/P0-T4 · Severity: medium · Status: open
+- Symptom: HDD absent from `lsblk` and `lsusb`.
+- Root cause: not plugged in (user action).
+- Fix / workaround: user connects it before P0-T4. Do not record long video to the SD card meanwhile.
+- Regression test: n/a: hardware; P0-T4 reboot test covers mount behaviour.
+- Evidence: physical.
+
+### ISSUE-004 — Pi unreachable on network after reboot
+- Date: 2026-12-12 · Sprint/Task: discovery · Severity: low · Status: fixed (transient)
+- Symptom: `ssh: Could not resolve hostname <pi-host>`; no Raspberry Pi MAC in the laptop ARP table for ~2.5 min.
+- Root cause: unknown; Pi came back after the user checked it. Likely slow boot / Wi-Fi association.
+- Fix / workaround: wait and retry; if it repeats, check ACT/PWR LEDs and power supply (5 V 3 A).
+- Regression test: n/a: network/hardware.
+- Evidence: physical.
+
+### ISSUE-003 — Camera not detected ("No cameras available!")
+- Date: 2026-12-12 · Sprint/Task: discovery · Severity: high · Status: fixed
+- Symptom: `rpicam-hello --list-cameras` → `No cameras available!`; Picamera2 → `No camera number 0 found`; no `imx708` lines in kernel log.
+- Root cause: CSI cable/connection issue; and after reseating, the Pi had not been rebooted. CSI cameras are probed only at boot.
+- Fix / workaround: power off, reseat ribbon (Pi 4: contacts toward HDMI), boot. Verified: `imx708 10-001a: camera module ID 0x0381`.
+- Regression test: n/a: hardware. Startup check in `camera/ownership.py` will report "no camera detected — reseat with power off and reboot".
+- Evidence: physical camera.
+
+### ISSUE-002 — Arabic text from the IrisKey PDF extracts reversed
+- Date: 2026-12-12 · Sprint/Task: discovery (tooling) · Severity: low · Status: workaround
+- Symptom: `pdftotext` output has Arabic in visual (reversed) order; `-layout` drops Arabic glyphs.
+- Root cause: PDF stores Arabic in visual order.
+- Fix / workaround: `pdftotext -enc UTF-8 -raw`, then reverse each Arabic line and re-reverse Latin/digit runs (script used during discovery, not kept in repo). Tables still lose structure; read numbers carefully.
+- Regression test: n/a: one-off tooling.
+- Evidence: n/a.
+
+### ISSUE-001 — Camera busy because an old `rpicam-vid` holds the camera
+- Date: before 2026-12-12 (reported by user) · Sprint/Task: S1/P1-T3 · Severity: medium · Status: open (design fix planned)
+- Symptom: camera-busy error when starting a new capture while an earlier `rpicam-vid -t 0 … tcp://0.0.0.0:8888?listen=1` was still running.
+- Root cause: libcamera gives a camera to one process only; the old stream process was never stopped.
+- Fix / workaround: now: `pgrep -af 'rpicam|libcamera'` then `kill -INT <pid>`. Design: one owner process with ownership check (P1-T3) and the preview stream served from that same process (P1-T7).
+- Regression test: `tests/hw/test_ownership.py` (to be written in P1-T3).
+- Evidence: physical (user report + shell history).

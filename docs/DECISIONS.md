@@ -1,0 +1,21 @@
+# Decisions log
+
+`D#` = approved by the user. `A#` = provisional assumption (not yet approved).
+Add new entries at the bottom; never delete — mark superseded entries instead.
+
+| ID | Date | Decision | Why | Status |
+|---|---|---|---|---|
+| D1 | 2026-12-12 | Camera Module 3 NoIR is a close-range eye camera only (~10–20 cm rig; exact distance from P2-T4) | At 30–40 cm the iris is ~60 px in 120/56 fps modes (calculated) | approved |
+| D2 | 2026-12-12 | Doorway / person detection uses a separate second camera later | Different optics; Pi 4 has one CSI port | approved |
+| D3 | 2026-12-12 | No IR owned yet; characterization on non-human targets; no IR on human eyes before ICNIRP approval | Eye safety | approved |
+| D4 | 2026-12-12 | PDF prototype code is not reused; modules written fresh with tests | User decision | approved |
+| D5 | 2026-12-12 | Door/lock logic is outside the platform | Brief | approved |
+| D6 | 2026-12-12 | Every sprint ends with full tests + security test gate, then user approval | User request | approved |
+| D7 | 2026-12-12 | Plan split into sprints; compact `docs/PLAN.md` is the working plan; detailed plan kept as reference | Save AI tokens | approved |
+| D8 | 2026-12-12 | Every problem/bug logged in `docs/ISSUES.md` with root cause, fix and regression test | User request | approved |
+| D9 | 2026-12-12 | `AGENTS.md` is the entry file for any AI; `CLAUDE.md` imports it | User request | approved |
+| A1 | 2026-12-12 | Python + Picamera2; final language decision at G1 (Sprint 4) | Official API, ecosystem | provisional |
+| A2 | 2026-12-12 | Small-gallery identification (≤ 30) + 1:1 verification | PDF sample size | provisional |
+| A3 | 2026-12-12 | Events: in-process callback + JSONL first; MQTT/HTTP later | Simplest | provisional |
+| A4 | 2026-12-12 | Preview stream + recording from the same process | Avoid camera-busy | provisional |
+| A5 | 2026-12-12 | PLR stimulus is visible light; IR is for imaging only | Visible light drives the reflex | provisional |
