@@ -39,6 +39,7 @@ from iriskey.app.exit_codes import (
     EXIT_CAMERA_ERROR,
     EXIT_INTERNAL,
     EXIT_OK,
+    EXIT_SIGINT,
     EXIT_STORAGE,
 )
 from iriskey.camera.capabilities import (
@@ -68,6 +69,10 @@ from iriskey.sinks.video import VideoRecorder
 
 STORAGE_STOPS = frozenset({"disk_space", "write_error"})
 BURST_WRITE_TIMEOUT = 120.0  # a 5 s burst needs ~8 s on the SD card
+
+
+def _exit_code(exc: SystemExit) -> int:
+    return exc.code if isinstance(exc.code, int) else EXIT_INTERNAL
 
 
 class SimulatedCameraLoss(SourceFailedError):
@@ -201,6 +206,7 @@ class Runner:
             fps=info.fps,
         )
         code = EXIT_OK
+        stopped_by_signal: BaseException | None = None
         try:
             code = self._work(manager, data, request)
         except CapabilityIOError as exc:  # an output file failed: storage, not the camera
@@ -215,11 +221,14 @@ class Runner:
         except Exception as exc:  # noqa: BLE001 - a bug: report it, do not restart (A14)
             self._events.emit("internal_error", error=error_text(exc))
             code = EXIT_INTERNAL
+        except (KeyboardInterrupt, SystemExit) as exc:  # a signal (owned_camera's handler)
+            stopped_by_signal = exc
+            code = EXIT_SIGINT if isinstance(exc, KeyboardInterrupt) else _exit_code(exc)
         finally:
             begin_cleanup()  # a signal now waits until the camera is closed
             self._finish(manager)
         error = manager.error
-        if error is not None and code in (EXIT_OK, EXIT_STORAGE):
+        if error is not None and code in (EXIT_OK, EXIT_STORAGE) and stopped_by_signal is None:
             if isinstance(error, SourceError):
                 reason = "simulated" if isinstance(error, SimulatedCameraLoss) else "failed"
                 self._events.emit("camera_error", reason=reason, error=error_text(error))
@@ -228,6 +237,8 @@ class Runner:
                 self._events.emit("internal_error", error=error_text(error))
                 code = EXIT_INTERNAL
         self._events.emit("camera_stopped", exit_code=code, frames=manager.stats().frames)
+        if stopped_by_signal is not None:
+            raise stopped_by_signal  # owned_camera closes the camera, the CLI reports it
         return code
 
     def _storage(self, manager: CaptureManager, exc: BaseException) -> int:
