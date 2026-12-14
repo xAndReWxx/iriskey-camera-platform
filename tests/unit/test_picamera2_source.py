@@ -721,9 +721,12 @@ def test_failed_open_whose_camera_does_not_close_is_a_close_error(
     fake = FakePicamera2(fail_on="configure")
     release = threading.Event()
     fake.close = lambda: release.wait(5)  # type: ignore[method-assign, assignment]
+    source = _source(fake)
     try:
         with pytest.raises(CameraCloseError, match="configure failed.*did not close"):
-            _source(fake).start()
+            source.start()
+        with pytest.raises(CameraCloseError):
+            source.stop()  # permanent (ISSUE-022)
     finally:
         release.set()
 
@@ -819,3 +822,21 @@ def test_stop_inside_this_threads_own_close_does_not_wait_for_itself(
     assert nested and nested[0] < 1.0
     assert fake.closed
     source.stop()  # no false CameraCloseError
+
+
+def test_interrupted_close_is_never_reported_as_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl+C during the close: later stop() calls must not say the camera is free."""
+    import iriskey.camera.picamera2_source as module
+
+    fake = FakePicamera2()
+    source = _source(fake)
+    source.start()
+
+    def interrupted(camera: Any) -> bool:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module, "_close_camera", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        source.stop()
+    with pytest.raises(CameraCloseError):
+        source.stop()

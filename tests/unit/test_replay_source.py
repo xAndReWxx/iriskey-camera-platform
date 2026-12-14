@@ -467,3 +467,13 @@ def test_infinite_timeout_is_no_limit(tmp_path: Path) -> None:
     with FileReplaySource(rec, realtime=True) as source:
         source.read()
         assert source.read(timeout=float("inf")).index == 1
+
+
+def test_negative_timeout_gives_up_at_once(tmp_path: Path) -> None:
+    rec = _paced(tmp_path / "rec", [2_000])
+    with FileReplaySource(rec, realtime=True) as source:
+        source.read()
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            source.read(timeout=float("-inf"))
+        assert time.monotonic() - t0 < 0.5

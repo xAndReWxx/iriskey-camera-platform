@@ -243,12 +243,17 @@ class Picamera2Source(CameraSource):
     def _close_taken(self, cameras: list[Any], done: threading.Event) -> None:
         """Close camera objects this thread took from the source (under the lock, with
         ``done`` registered in ``_closes``); record a failure; then set ``done``."""
+        confirmed = False
         try:
             for camera in cameras:
                 if not _close_camera(camera):
                     with self._cond:
                         self._close_failed = True
+            confirmed = True
         finally:
+            if not confirmed:  # interrupted (e.g. Ctrl+C): the close is not confirmed
+                with self._cond:
+                    self._close_failed = True
             done.set()
 
     def _take_for_close(self, *cameras: Any) -> tuple[list[Any], threading.Event | None]:

@@ -458,7 +458,7 @@ class FileReplaySource(CameraSource):
         due = self._t0[1] + (ts - self._t0[0]) * _NS_PER_S // int(self._speed * _NS_PER_S)
         give_up = (
             None
-            if timeout is None or not math.isfinite(timeout)
+            if timeout is None or math.isnan(timeout) or timeout == math.inf
             else now + int(max(0.0, timeout) * _NS_PER_S)
         )
         while True:
