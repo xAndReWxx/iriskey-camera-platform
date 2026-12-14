@@ -39,7 +39,9 @@ from iriskey.core.recording import error_text
 
 TS_PACKET = 188  # MPEG-TS packet size
 DEFAULT_PORT = 8090
-PREVIEW_ENCODER = EncoderSettings(bitrate=3_000_000, frame_skip=4, iperiod=30)
+# Every 6th frame (~13-20 fps): enough to aim the camera. On the Pi each extra encoded
+# frame costs capture rate next to the recorder video (ISSUE-026, physical camera).
+PREVIEW_ENCODER = EncoderSettings(bitrate=2_000_000, frame_skip=6, iperiod=20)
 
 
 class PreviewDisabledError(RuntimeError):
@@ -61,7 +63,7 @@ class PreviewSettings:
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
     max_clients: int = 2
-    client_buffer_bytes: int = 4 * 1024 * 1024  # ~10 s at 3 Mbit/s
+    client_buffer_bytes: int = 4 * 1024 * 1024  # ~16 s at 2 Mbit/s
     send_timeout: float = 5.0
     encoder: EncoderSettings = field(default_factory=lambda: PREVIEW_ENCODER)
 

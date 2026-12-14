@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-026 — A second hardware encoder (preview) costs capture frame rate
+- Date: 2026-12-14 · Sprint/Task: S2/P1-T7 (feeds P2-T1 and G1, with ISSUE-015) · Severity: medium · Status: open
+- Symptom: hw test `test_preview_while_recording` failed its 10 % guard: capture 83.7 fps with the recorder video, 73.0 fps with video + preview (preview every 4th frame). Experiment (physical camera, eye-120, 2 x 4 s each): alone 72-94; video (every 2nd frame) 83; video + preview every 4th frame 76, every 8th 78, every 12th 81; preview alone 89-94.
+- Root cause: unknown yet. The cost grows with the number of frames handed to the encoders (encoder input path / memory bandwidth on the Pi 4); the base rate is itself unstable (ISSUE-015).
+- Fix / workaround: preview default is every 6th frame at 2 Mbit/s (`PREVIEW_ENCODER`); the encoder runs only while a viewer is connected. The hw guard is 20 % (gross regressions only). Options for P2-T1: encode the preview from a small `lores` stream, or one encoder with two outputs (file + network).
+- Regression test: `tests/hw/test_preview_camera.py::test_preview_while_recording` (prints the rates).
+- Evidence: physical camera.
+
 ### ISSUE-025 — D17 review: a failed pause lost the encoder handle; flaky test
 - Date: 2026-12-14 · Sprint/Task: S2/P1-T6 (D17) · Severity: medium · Status: fixed
 - Symptom: read-only `code-reviewer` of the D17 commit: 0 critical/high, 2 medium, 4 low.
