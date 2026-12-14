@@ -26,6 +26,15 @@ Closing and failed opens (ISSUE-019, physical camera):
   and later opens in this process get no frames. After a failed open the cached manager
   is dropped (when no camera is open in this process), and the open error is not chained
   to the Picamera2 exception, so no reference keeps the broken manager alive.
+- Each camera object is closed exactly once: whoever takes it from the source (under
+  the lock) closes it; a stop() that finds a close already running waits for it
+  (ISSUE-020). A close that does not finish is reported as CameraCloseError.
+
+Picamera2 internals and its English error texts are relied on for version
+``PICAMERA2_TESTED`` only (A9); the Pi hw tests check that version is installed.
+
+Ownership: the real camera (default factory) starts only while an ``owned_camera()``
+lock is held (AGENTS rule 7); test factories are not checked.
 """
 
 from __future__ import annotations
@@ -36,6 +45,7 @@ import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import CancelledError
+from importlib import metadata
 from typing import Any
 
 import numpy as np
@@ -43,6 +53,7 @@ import numpy as np
 from iriskey.camera.profiles import CameraProfile
 from iriskey.camera.source import (
     CameraBusyError,
+    CameraCloseError,
     CameraSource,
     SourceFailedError,
     SourceInfo,
@@ -54,6 +65,7 @@ from iriskey.core.frame import Frame
 REQUIRED_METADATA = ("SensorTimestamp", "ExposureTime", "AnalogueGain", "LensPosition")
 STOP_WAIT_S = 2.0  # longest stop() waits for a busy reader before closing anyway
 CLOSE_WAIT_S = 5.0  # longest a camera stop+close may take before stop() reports failure
+PICAMERA2_TESTED = "0.3.39"  # the internals used by _forget_camera_manager (A9)
 
 
 def _default_factory() -> Any:
@@ -95,13 +107,23 @@ def _describe(exc: BaseException) -> str:
     return " <- ".join(str(e) or type(e).__name__ for e in _causes(exc))
 
 
+def _picamera2_version() -> str | None:
+    try:
+        return metadata.version("picamera2")
+    except metadata.PackageNotFoundError:
+        return None
+
+
 def _forget_camera_manager() -> None:
     """Drop Picamera2's cached libcamera manager after a failed open (ISSUE-019).
 
-    Only when picamera2 is already imported and no camera is open in this process.
-    Uses Picamera2 0.3.39 internals (``Picamera2._cm._cms``); any other shape: no-op.
+    Only when picamera2 is already imported, is version PICAMERA2_TESTED, and no camera
+    is open in this process. Uses Picamera2 internals (``Picamera2._cm._cms``); any
+    other version or shape: no-op (the Pi hw tests pin the version).
     """
     module = sys.modules.get("picamera2")
+    if module is None or _picamera2_version() != PICAMERA2_TESTED:
+        return
     manager = getattr(getattr(module, "Picamera2", None), "_cm", None)
     lock = getattr(manager, "_lock", None)
     if manager is None or lock is None or not hasattr(manager, "_cms"):
@@ -173,12 +195,18 @@ class Picamera2Source(CameraSource):
         *,
         camera_factory: Callable[[], Any] = _default_factory,
         poll_interval: float = 0.05,
+        require_owner: bool | None = None,
     ) -> None:
+        """``require_owner``: start only inside ``owned_camera()``. Default: True for the
+        real camera (default factory), False for test factories."""
         if not 0 < poll_interval <= STOP_WAIT_S / 4:
             raise ValueError(f"poll_interval must be in (0, {STOP_WAIT_S / 4}] s")
         self._profile = profile
         self._factory = camera_factory
         self._poll = poll_interval
+        self._require_owner = (
+            camera_factory is _default_factory if require_owner is None else require_owner
+        )
         self._info = SourceInfo(
             name=f"picamera2:{profile.name}",
             width=profile.width,
@@ -193,6 +221,10 @@ class Picamera2Source(CameraSource):
         self._stopped = threading.Event()
         self._busy_thread: int | None = None
         self._close_on_exit: Any = None
+        self._closing: threading.Event | None = None  # set when a running close ends
+        self._close_failed = False
+        self._close_reported = False
+        self._owner_lock: Any = None
         self._delivered = 0
         self._last_ts: int | None = None
 
@@ -204,6 +236,16 @@ class Picamera2Source(CameraSource):
     def is_running(self) -> bool:
         return self._running
 
+    def _bind_owner_lock(self, lock: Any) -> None:
+        """Called by ``owned_camera()``: the real camera starts only while it is held."""
+        self._owner_lock = lock
+
+    def _close(self, camera: Any) -> None:
+        """Close one camera object this thread took from the source; record a failure."""
+        if not _close_camera(camera):
+            with self._cond:
+                self._close_failed = True
+
     # --- lifecycle ------------------------------------------------------------------
 
     def start(self) -> None:
@@ -212,6 +254,11 @@ class Picamera2Source(CameraSource):
                 raise SourceNotStartedError("Picamera2Source is already running")
             if self._used:
                 raise SourceNotStartedError("Picamera2Source is single-use; create a new one")
+            owner = self._owner_lock
+            if self._require_owner and not (owner is not None and owner.held):
+                raise SourceNotStartedError(
+                    "open the Pi camera with owned_camera(): one owner process (AGENTS rule 7)"
+                )
             self._used = True
         p = self._profile
         step = "open"
@@ -230,10 +277,11 @@ class Picamera2Source(CameraSource):
             step = "start"
             camera.start()
         except Exception as exc:
-            if camera is not None:
-                _close_camera(camera)
-                camera = None
             error = _open_error(exc, step)
+            if camera is not None:
+                if not _close_camera(camera):
+                    error = CameraCloseError(f"{error}; and the camera did not close")
+                camera = None
         except BaseException:
             if camera is not None:
                 _close_camera(camera)
@@ -249,7 +297,8 @@ class Picamera2Source(CameraSource):
                 self._running = True
                 return
         # stop() ran while the camera was opening: honour it.
-        _close_camera(camera)
+        if not _close_camera(camera):
+            raise CameraCloseError("stop() was called during start(); the camera did not close")
         raise SourceStoppedError("stop() was called during start()")
 
     def stop(self) -> None:
@@ -277,9 +326,18 @@ class Picamera2Source(CameraSource):
                 self._cond.wait(remaining)
             camera, self._camera, self._pending = self._camera, None, None
             deferred, self._close_on_exit = self._close_on_exit, None
-        stuck = [cam for cam in (camera, deferred) if cam is not None and not _close_camera(cam)]
-        if stuck:
-            raise SourceFailedError(f"camera did not close within {CLOSE_WAIT_S} s")
+            closing = self._closing
+        for cam in (camera, deferred):
+            if cam is not None:
+                self._close(cam)
+        if closing is not None and not closing.wait(CLOSE_WAIT_S):
+            with self._cond:
+                self._close_failed = True  # the reader's deferred close is stuck
+        with self._cond:
+            report = self._close_failed and not self._close_reported
+            self._close_reported = self._close_reported or report
+        if report:
+            raise CameraCloseError(f"camera did not close within {CLOSE_WAIT_S} s")
 
     # --- reading --------------------------------------------------------------------
 
@@ -291,15 +349,21 @@ class Picamera2Source(CameraSource):
             return self._camera
 
     def _leave_busy(self) -> None:
-        # Safe when _enter_busy() did not complete. The deferred camera stays referenced
-        # until it is closed, so an interrupt here cannot lose it (stop() closes it too).
+        # Safe when _enter_busy() did not complete. The deferred camera is taken under
+        # the lock, so only this thread closes it; a concurrent stop() waits for
+        # ``_closing`` instead of closing it again (ISSUE-020).
         with self._cond:
             self._busy_thread = None
+            camera, self._close_on_exit = self._close_on_exit, None
+            closing = None
+            if camera is not None:
+                closing = self._closing = threading.Event()
             self._cond.notify_all()
-            camera = self._close_on_exit
-        if camera is not None:
-            _close_camera(camera)
-            self._close_on_exit = None
+        if camera is not None and closing is not None:
+            try:
+                self._close(camera)
+            finally:
+                closing.set()
 
     def _wait_for_request(self, camera: Any, timeout: float | None) -> Any:
         """Return a completed request. Runs inside the busy section."""

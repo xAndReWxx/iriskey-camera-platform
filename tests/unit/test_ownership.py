@@ -22,7 +22,7 @@ from iriskey.camera.ownership import (
     foreign_camera_processes,
     owned_camera,
 )
-from iriskey.camera.source import CameraBusyError
+from iriskey.camera.source import CameraBusyError, CameraCloseError
 from iriskey.camera.synthetic_source import SyntheticSource
 
 POSIX = os.name == "posix"
@@ -117,17 +117,26 @@ def test_lock_held_by_another_process_and_freed_when_it_dies(lock_path: Path) ->
     lock.release()
 
 
-def test_default_lock_path_uses_runtime_dir(
+def test_default_lock_path_does_not_depend_on_the_environment(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # ISSUE-020: an SSH session and a service of the same user must lock the same file.
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    assert default_lock_path() == tmp_path / "iriskey" / "camera.lock"
+    monkeypatch.setenv("HOME", str(tmp_path / "elsewhere"))
+    with_env = default_lock_path()
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    monkeypatch.delenv("HOME")
+    assert default_lock_path() == with_env
+    if POSIX:
+        import pwd
+
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        assert with_env == home / ".local" / "state" / "iriskey" / "camera.lock"
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX permissions")
-def test_lock_dir_and_file_are_private(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    lock = CameraLock()
+def test_lock_dir_and_file_are_private(tmp_path: Path) -> None:
+    lock = CameraLock(tmp_path / "state" / "iriskey" / "camera.lock")
     lock.acquire()
     lock.release()
     assert stat.S_IMODE(lock.path.parent.stat().st_mode) == 0o700
@@ -216,7 +225,8 @@ def test_error_in_body_still_releases(lock_path: Path, no_procs: Path) -> None:
 
 @pytest.mark.parametrize(
     ("signum", "expected"),
-    [(signal.SIGTERM, SystemExit), (signal.SIGINT, KeyboardInterrupt)],
+    [(signal.SIGTERM, SystemExit), (signal.SIGINT, KeyboardInterrupt)]
+    + ([(signal.SIGHUP, SystemExit)] if hasattr(signal, "SIGHUP") else []),
 )
 def test_signal_stops_camera_releases_lock_and_restores_handlers(
     lock_path: Path, no_procs: Path, signum: int, expected: type[BaseException]
@@ -272,3 +282,86 @@ def test_atexit_cleanup_stops_live_sources(lock_path: Path, no_procs: Path) -> N
         CameraLock(lock_path).acquire()
     finally:
         manager.__exit__(None, None, None)  # still safe after the atexit cleanup
+
+
+# --- ISSUE-020: the lock is free only when the camera is closed ----------------------
+
+
+class _SignalDuringStop(SyntheticSource):
+    def __init__(self, signum: int) -> None:
+        super().__init__(width=16, height=8, fps=120.0)
+        self.signum = signum
+        self.stops = 0
+
+    def stop(self) -> None:
+        self.stops += 1
+        if self.stops == 1:
+            signal.raise_signal(self.signum)  # arrives in the middle of the close
+        super().stop()
+
+
+def test_signal_during_cleanup_waits_until_the_camera_is_closed(
+    lock_path: Path, no_procs: Path
+) -> None:
+    source = _SignalDuringStop(signal.SIGTERM)
+    with (
+        pytest.raises(SystemExit) as info,
+        owned_camera(source, lock=CameraLock(lock_path), proc_root=no_procs),
+    ):
+        source.read()
+    assert info.value.code == 128 + signal.SIGTERM
+    assert not source.is_running  # the close finished before the exit
+    CameraLock(lock_path).acquire()
+
+
+class _CameraThatDoesNotClose(SyntheticSource):
+    def stop(self) -> None:
+        super().stop()
+        raise CameraCloseError("camera did not close within 5.0 s")
+
+
+def test_camera_that_does_not_close_keeps_the_lock(lock_path: Path, no_procs: Path) -> None:
+    source = _CameraThatDoesNotClose(width=16, height=8, fps=120.0)
+    try:
+        with (
+            pytest.raises(CameraCloseError),
+            owned_camera(source, lock=CameraLock(lock_path), proc_root=no_procs),
+        ):
+            source.read()
+        with pytest.raises(CameraBusyError, match=f"IrisKey process {os.getpid()}"):
+            CameraLock(lock_path).acquire()
+    finally:
+        while ownership._kept_locks:
+            ownership._kept_locks.pop().release()
+
+
+def test_signal_handling_on_request_needs_the_main_thread(lock_path: Path, no_procs: Path) -> None:
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        try:
+            with owned_camera(
+                _source(), lock=CameraLock(lock_path), proc_root=no_procs, handle_signals=True
+            ):
+                pass
+        except BaseException as exc:  # noqa: BLE001 - collected for the assert
+            errors.append(exc)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join(10)
+    assert len(errors) == 1 and isinstance(errors[0], RuntimeError)
+    CameraLock(lock_path).acquire()  # nothing was locked
+
+
+def test_owned_camera_binds_its_lock_to_the_source(lock_path: Path, no_procs: Path) -> None:
+    bound: list[CameraLock] = []
+
+    class Binding(SyntheticSource):
+        def _bind_owner_lock(self, lock: CameraLock) -> None:
+            bound.append(lock)
+            assert lock.held
+
+    lock = CameraLock(lock_path)
+    with owned_camera(Binding(width=16, height=8, fps=120.0), lock=lock, proc_root=no_procs):
+        assert bound == [lock]

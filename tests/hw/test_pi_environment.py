@@ -27,3 +27,12 @@ def test_required_modules_import_from_system_packages() -> None:
 def test_exactly_one_numpy_distribution() -> None:
     numpys = [d for d in metadata.distributions() if (d.metadata["Name"] or "").lower() == "numpy"]
     assert len(numpys) == 1, [str(d.locate_file("")) for d in numpys]
+
+
+@pytest.mark.hw
+def test_picamera2_is_the_tested_version() -> None:
+    """A9: Picamera2Source relies on Picamera2 internals and error texts of this version
+    (ISSUE-019, ISSUE-003). After an apt upgrade, re-check them, then update the pin."""
+    from iriskey.camera.picamera2_source import PICAMERA2_TESTED
+
+    assert metadata.version("picamera2") == PICAMERA2_TESTED

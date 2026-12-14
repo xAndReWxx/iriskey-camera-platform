@@ -2,6 +2,8 @@
 
 Adapters: SyntheticSource (tests), Picamera2Source (P1-T2), FileReplaySource (P1-T5).
 Only one process may own the real camera; a source owns it between start() and stop().
+Process-level ownership (lock file, busy check, signal and exit cleanup) lives in
+``camera.ownership.owned_camera()``; the real camera starts only inside it.
 """
 
 from __future__ import annotations
@@ -33,6 +35,10 @@ class SourceFailedError(SourceError):
 
 class CameraBusyError(SourceFailedError):
     """Another process owns the camera. The message names the holder when known."""
+
+
+class CameraCloseError(SourceFailedError):
+    """The camera did not close in time; this process may still hold it (exit to free it)."""
 
 
 class EndOfStream(Exception):  # noqa: N818 - a normal end, not an error

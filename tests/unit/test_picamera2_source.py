@@ -22,6 +22,7 @@ from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.camera.source import (
     CameraBusyError,
+    CameraCloseError,
     CameraSource,
     SourceFailedError,
     SourceNotStartedError,
@@ -593,7 +594,16 @@ def _fake_picamera2_module(manager: _FakeManager) -> Any:
     return module
 
 
-def test_failed_open_drops_the_cached_camera_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def tested_picamera2(monkeypatch: pytest.MonkeyPatch) -> None:
+    import iriskey.camera.picamera2_source as module
+
+    monkeypatch.setattr(module, "_picamera2_version", lambda: module.PICAMERA2_TESTED)
+
+
+def test_failed_open_drops_the_cached_camera_manager(
+    monkeypatch: pytest.MonkeyPatch, tested_picamera2: None
+) -> None:
     manager = _FakeManager(cameras={})
     monkeypatch.setitem(sys.modules, "picamera2", _fake_picamera2_module(manager))
     with pytest.raises(CameraBusyError):
@@ -602,7 +612,7 @@ def test_failed_open_drops_the_cached_camera_manager(monkeypatch: pytest.MonkeyP
 
 
 def test_failed_open_keeps_the_manager_while_another_camera_is_open(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tested_picamera2: None
 ) -> None:
     manager = _FakeManager(cameras={0: object()})
     kept = manager._cms
@@ -630,3 +640,88 @@ def test_open_error_does_not_keep_the_failed_camera_alive() -> None:
     assert info.value.__context__ is None
     gc.collect()
     assert alive[0]() is None
+
+
+def test_untested_picamera2_version_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    import iriskey.camera.picamera2_source as module
+
+    monkeypatch.setattr(module, "_picamera2_version", lambda: "0.4.0")
+    manager = _FakeManager(cameras={})
+    kept = manager._cms
+    monkeypatch.setitem(sys.modules, "picamera2", _fake_picamera2_module(manager))
+    with pytest.raises(CameraBusyError):
+        Picamera2Source(PROFILE, camera_factory=_busy_factory).start()
+    assert manager._cms is kept
+
+
+# --- ISSUE-020: ownership enforced; each camera closed once; close failures reported --
+
+
+def test_real_camera_starts_only_inside_owned_camera() -> None:
+    source = Picamera2Source(PROFILE)  # default factory: the real Pi camera
+    with pytest.raises(SourceNotStartedError, match="owned_camera"):
+        source.start()
+
+
+def test_owner_check_passes_inside_owned_camera(tmp_path: Any) -> None:
+    from iriskey.camera.ownership import CameraLock, owned_camera
+
+    run = tmp_path / "run"
+    run.mkdir(mode=0o700)
+    procs = tmp_path / "proc"
+    procs.mkdir()
+    fake = FakePicamera2()
+    source = Picamera2Source(PROFILE, camera_factory=lambda: fake, require_owner=True)
+    with pytest.raises(SourceNotStartedError, match="owned_camera"):
+        source.start()  # no owner yet; the source stays unused
+    source = Picamera2Source(PROFILE, camera_factory=lambda: fake, require_owner=True)
+    with owned_camera(source, lock=CameraLock(run / "camera.lock"), proc_root=procs) as cam:
+        assert cam.read(timeout=1).index == 0
+    assert fake.closed
+
+
+def test_deferred_close_and_concurrent_stop_close_the_camera_once() -> None:
+    fake = FakePicamera2(stall=True)
+    source = _source(fake, poll_interval=0.01)
+    source.start()
+    deferred, go = threading.Event(), threading.Event()
+    original_close = fake.close
+
+    def slow_close() -> None:
+        time.sleep(0.2)
+        original_close()
+
+    def wait_then_stop(job: FakeJob, timeout: float | None = None) -> FakeRequest:
+        source.stop()  # on the reader's own thread: close deferred to the unwind
+        deferred.set()
+        go.wait(5)
+        raise TimeoutError
+
+    fake.close = slow_close  # type: ignore[method-assign]
+    fake.wait = wait_then_stop  # type: ignore[method-assign]
+    reader, errors = _read_in_thread(source, timeout=5)
+    assert deferred.wait(5)
+    stopper = threading.Thread(target=source.stop)
+    stopper.start()
+    time.sleep(0.05)  # the second stop() is now waiting for the reader
+    go.set()
+    reader.join(5)
+    stopper.join(5)
+    assert fake.calls.count("close") == 1
+    assert fake.closed
+
+
+def test_failed_open_whose_camera_does_not_close_is_a_close_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import iriskey.camera.picamera2_source as module
+
+    monkeypatch.setattr(module, "CLOSE_WAIT_S", 0.2)
+    fake = FakePicamera2(fail_on="configure")
+    release = threading.Event()
+    fake.close = lambda: release.wait(5)  # type: ignore[method-assign, assignment]
+    try:
+        with pytest.raises(CameraCloseError, match="configure failed.*did not close"):
+            _source(fake).start()
+    finally:
+        release.set()

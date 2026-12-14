@@ -14,6 +14,7 @@ import time
 
 import pytest
 
+from iriskey.camera.ownership import owned_camera
 from iriskey.camera.picamera2_source import REQUIRED_METADATA, Picamera2Source
 from iriskey.camera.profiles import load_profile
 
@@ -55,7 +56,7 @@ def test_profile_runs_with_complete_metadata_and_applied_controls(
     period_ns = 1e9 / profile.fps
     stamps: list[int] = []
     readback: list[tuple[int, float, float]] = []
-    with Picamera2Source(profile) as source:
+    with owned_camera(Picamera2Source(profile)) as source:
         started = time.monotonic()
         while time.monotonic() - started < SECONDS:
             frame = source.read(timeout=2.0)

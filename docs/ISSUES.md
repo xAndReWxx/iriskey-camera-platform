@@ -20,6 +20,20 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-020 — P1-T3 review findings (lock released while camera open, lock path, double close, ownership not enforced)
+- Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: medium · Status: open
+- Symptom: read-only `code-reviewer` (3 medium, 4 low) and `architecture-reviewer` (5 medium, 5 low) passes on P1-T3 (commit b8d340d). No critical/high.
+  - **medium** — the lock can be released while the camera is still open: (a) a signal during `source.stop()` interrupts the bounded close and `finally` releases the lock; (b) when `stop()` reports "did not close within 5 s" the lock is released anyway.
+  - **medium** — lock path depends on `XDG_RUNTIME_DIR`: an SSH session and a service without it lock different files, so the second owner only fails at libcamera EBUSY (the ISSUE-019 path).
+  - **medium** — a deferred close (stop() on the reader thread) and a concurrent stop() on another thread can close the same Picamera2 object twice at once.
+  - **medium** — `Picamera2Source.start()` works without `owned_camera()`, skipping the lock and the `rpicam` check (AGENTS rule 7).
+  - **medium** — signal handlers are process-wide policy set inside the camera layer; off the main thread they are silently skipped; Python joins non-daemon threads before atexit (constraint for the capture thread).
+  - **low** — Picamera2 0.3.39 internals and English libcamera texts not pinned; ignored `_close_camera` results (failed open, stop during start, deferred close); `/tmp` fallback can be pre-created by another user (refused, but a denial of service); docstrings; test gaps (signal during cleanup, SIGHUP, concurrent stop, lock path).
+- Root cause: —
+- Fix / workaround: —
+- Regression test: —
+- Evidence: synthetic (code review).
+
 ### ISSUE-019 — `Picamera2.stop()` hangs; a libcamera "busy" leaves the process unable to get frames
 - Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: high · Status: fixed
 - Symptom: full `pytest` on the Pi (commit a5fad52) hung in `test_ten_open_read_kill_cycles_never_report_busy`. All 10 helper open/kill cycles passed; then the pytest process's own open logged `/dev/video0: Failed to queue buffer 0..5: Invalid argument`, `read()` timed out (`no frame within 5 s`), and closing hung in `Picamera2.stop()` → `dispatch_functions` → `job.get_result()` (no timeout), ~0 % CPU, camera and `camera.lock` held. Diagnosis runs: the test file alone fails the same way; test 3 alone passes (13.6 s); tests 2 + 3 together fail. So test 2's libcamera EBUSY in the same process is the trigger.

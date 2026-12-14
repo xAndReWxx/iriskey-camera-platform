@@ -6,11 +6,20 @@
    its PID; the OS frees the lock when the owner dies, even on SIGKILL);
 2. refuses to open while an ``rpicam-*``/``libcamera-*`` program runs (names it);
 3. starts the source; on SIGINT/SIGTERM/SIGHUP the main thread unwinds
-   (KeyboardInterrupt / SystemExit(128+n)), which stops the source and frees the lock;
+   (KeyboardInterrupt / SystemExit(128+n)), which stops the source and frees the lock.
+   Once cleanup has begun, a signal is deferred until the camera is closed (ISSUE-020);
 4. an ``atexit`` hook stops any source still open when the interpreter exits.
 
-A busy camera reported by libcamera itself (race with a program started after the
-check) is mapped to CameraBusyError by the adapter.
+If the camera does not close (CameraCloseError), the lock is **kept** until the process
+exits: a lock that is free always means a camera that is free. The process should then
+exit; recovery is a process restart (A8).
+
+The real Pi camera can be started only inside ``owned_camera`` (Picamera2Source checks
+the owner lock; AGENTS rule 7). Other Picamera2 programs (not ``rpicam-*``) are not in
+the process check; libcamera's own busy error covers them (mapped by the adapter).
+
+Signal handlers are process-wide: by default they are installed only when this runs on
+the main thread. The service entrypoint will own the signal policy (A7).
 """
 
 from __future__ import annotations
@@ -26,7 +35,7 @@ import threading
 from collections.abc import Iterator
 from pathlib import Path
 
-from iriskey.camera.source import CameraBusyError, CameraSource
+from iriskey.camera.source import CameraBusyError, CameraCloseError, CameraSource
 
 CAMERA_PROGRAMS = ("rpicam-", "libcamera-")
 PROC_ROOT = Path("/proc")
@@ -66,15 +75,23 @@ else:
 
 
 def default_lock_path() -> Path:
-    """``$XDG_RUNTIME_DIR/iriskey/camera.lock`` (per user, tmpfs), else a private temp dir."""
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if runtime:
-        return Path(runtime) / "iriskey" / "camera.lock"
-    user = str(os.getuid()) if hasattr(os, "getuid") else "user"
-    return Path(tempfile.gettempdir()) / f"iriskey-{user}" / "camera.lock"
+    """``<home of this uid>/.local/state/iriskey/camera.lock`` (A6).
+
+    The home directory comes from the user database, not from the environment, so an
+    SSH session, a CLI tool and a service of the same user always lock the same file
+    (ISSUE-020). Not in a shared directory such as /tmp, so other users cannot block it.
+    Windows (laptop unit tests only): a private temp directory.
+    """
+    if os.name == "posix":
+        import pwd
+
+        home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        return home / ".local" / "state" / "iriskey" / "camera.lock"
+    return Path(tempfile.gettempdir()) / "iriskey" / "camera.lock"
 
 
 def _private_dir(directory: Path) -> None:
+    directory.parent.mkdir(parents=True, exist_ok=True)
     directory.mkdir(mode=0o700, exist_ok=True)
     if os.name != "posix":
         return
@@ -157,26 +174,40 @@ def foreign_camera_processes(proc_root: Path = PROC_ROOT) -> list[tuple[int, str
     return sorted(found)
 
 
+class _SignalGuard:
+    """State shared by the signal handler and owned_camera()."""
+
+    def __init__(self) -> None:
+        self.fired = False  # a signal was handled (only the first one counts)
+        self.deferring = False  # cleanup has begun: hold the signal until it is done
+        self.pending: int | None = None
+
+
+def _signal_exit(signum: int) -> BaseException:
+    if signum == signal.SIGINT:
+        return KeyboardInterrupt()
+    return SystemExit(128 + signum)
+
+
 @contextlib.contextmanager
-def _signals_unwind() -> Iterator[None]:
+def _signals_unwind() -> Iterator[_SignalGuard]:
     """Turn SIGINT/SIGTERM/SIGHUP into exceptions in the main thread, so ``with`` cleanup runs.
 
-    Only the first signal raises; repeats are ignored so cleanup is not interrupted.
-    Signals that were ignored (SIG_IGN, e.g. SIGINT in a background job) stay ignored.
+    Only the first signal counts; repeats are ignored. A signal that arrives after
+    ``guard.deferring`` is set is held and raised once the block has exited cleanly,
+    so it cannot cut the camera close short. Signals that were ignored (SIG_IGN, e.g.
+    SIGINT in a background job) stay ignored. Main thread only.
     """
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-    fired = False
+    guard = _SignalGuard()
 
     def handler(signum: int, frame: object) -> None:
-        nonlocal fired
-        if fired:
+        if guard.fired:
             return
-        fired = True
-        if signum == signal.SIGINT:
-            raise KeyboardInterrupt
-        raise SystemExit(128 + signum)
+        guard.fired = True
+        if guard.deferring:
+            guard.pending = signum
+            return
+        raise _signal_exit(signum)
 
     previous = {}
     for sig in _SIGNALS:
@@ -186,15 +217,18 @@ def _signals_unwind() -> Iterator[None]:
         previous[sig] = current
         signal.signal(sig, handler)
     try:
-        yield
+        yield guard
     finally:
         for sig, old in previous.items():
             signal.signal(sig, old if old is not None else signal.SIG_DFL)
+    if guard.pending is not None:  # only reached when the block exited without an error
+        raise _signal_exit(guard.pending)
 
 
 _live: list[tuple[CameraSource, CameraLock]] = []
 _live_guard = threading.Lock()
 _atexit_registered = False
+_kept_locks: list[CameraLock] = []  # camera did not close: held until the process exits
 
 
 def _register(entry: tuple[CameraSource, CameraLock]) -> None:
@@ -216,8 +250,12 @@ def _cleanup_at_exit() -> None:
         entries = list(_live)
         _live.clear()
     for source, lock in entries:
-        with contextlib.suppress(Exception):
+        try:
             source.stop()
+        except CameraCloseError:
+            continue  # keep the lock: the OS frees it when the process ends
+        except Exception:  # noqa: BLE001, S110 - best effort at exit
+            pass
         with contextlib.suppress(Exception):
             lock.release()
 
@@ -228,13 +266,23 @@ def owned_camera(
     *,
     lock: CameraLock | None = None,
     check_processes: bool = True,
-    handle_signals: bool = True,
+    handle_signals: bool | None = None,
     proc_root: Path = PROC_ROOT,
 ) -> Iterator[CameraSource]:
-    """Own the camera for the ``with`` block: lock, check, start; always stop and unlock."""
+    """Own the camera for the ``with`` block: lock, check, start; always stop and unlock.
+
+    ``handle_signals``: None (default) installs the signal handlers only on the main
+    thread; True requires the main thread (RuntimeError otherwise); False never does.
+    Raises CameraCloseError, and keeps the lock, if the camera did not close.
+    """
+    on_main = threading.current_thread() is threading.main_thread()
+    if handle_signals and not on_main:
+        raise RuntimeError("handle_signals=True needs the main thread")
+    use_signals = on_main if handle_signals is None else handle_signals
     lock = lock if lock is not None else CameraLock()
     lock.acquire()
     entry = (source, lock)
+    keep_lock = False
     try:
         if check_processes:
             others = foreign_camera_processes(proc_root)
@@ -243,10 +291,24 @@ def owned_camera(
                 raise CameraBusyError(
                     f"camera is in use by {names}; stop it with: kill -TERM <pid>"
                 )
+        bind = getattr(source, "_bind_owner_lock", None)
+        if bind is not None:
+            bind(lock)  # Picamera2Source starts only while this lock is held
         _register(entry)
-        signals = _signals_unwind() if handle_signals else contextlib.nullcontext()
-        with signals, source:
-            yield source
+        signals = _signals_unwind() if use_signals else contextlib.nullcontext(_SignalGuard())
+        with signals as guard:
+            try:
+                with source:
+                    try:
+                        yield source
+                    finally:
+                        guard.deferring = True  # from here a signal waits for the close
+            except CameraCloseError:
+                keep_lock = True
+                raise
     finally:
         _unregister(entry)
-        lock.release()
+        if keep_lock:
+            _kept_locks.append(lock)
+        else:
+            lock.release()
