@@ -14,11 +14,14 @@ import argparse
 import ast
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import tomllib
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -535,31 +538,47 @@ def extra_preview_port(root: Path) -> Result:
     ss = shutil.which("ss")
     if ss is None:
         return Result(check, "FAIL", "ss not found")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("IRISKEY_")}  # shipped
     proc = subprocess.Popen(  # noqa: S603 - our own module, fixed arguments
         [sys.executable, "-m", "iriskey", "run", "--preview", "--seconds", "6"],
         cwd=root,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         text=True,
+        env=env,
     )
+    lines: queue.Queue[str] = queue.Queue()
+    reader = threading.Thread(target=lambda: [lines.put(x) for x in proc.stdout or []], daemon=True)
+    reader.start()
     listening: list[str] = []
     address = None
-    try:
-        assert proc.stdout is not None  # noqa: S101 - PIPE
-        for line in proc.stdout:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if event.get("event_type") == "preview_listening":
-                address = (event["payload"]["host"], int(event["payload"]["port"]))
-                out = _run([ss, "-tlnH"], Path("/"))
-                listening = preview_listeners(out.stdout, address[1])
+    deadline = time.monotonic() + 30
+    while address is None and time.monotonic() < deadline:
+        try:
+            line = lines.get(timeout=0.5)
+        except queue.Empty:
+            if proc.poll() is not None and lines.empty():
                 break
-    finally:
-        proc.communicate(timeout=60)  # drain stdout; the run ends by itself (--seconds)
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("event_type") == "preview_listening":
+            address = (event["payload"]["host"], int(event["payload"]["port"]))
+            out = _run([ss, "-tlnH"], Path("/"))
+            listening = preview_listeners(out.stdout, address[1])
+    try:
+        _out, err = proc.communicate(timeout=60)  # the run ends by itself (--seconds)
+    except subprocess.TimeoutExpired:
+        proc.terminate()  # the gate's own child (runtime code never signals: X1-kill)
+        _out, err = proc.communicate(timeout=15)
+        return Result(check, "FAIL", "preview run did not end within 60 s; stopped it")
     if address is None:
-        return Result(check, "FAIL", _short(f"preview did not start (exit {proc.returncode})"))
+        last = (err.strip().splitlines() or ["no output"])[-1]
+        return Result(
+            check, "FAIL", _short(f"preview did not start (exit {proc.returncode}): {last}")
+        )
     if listening != [address[0]]:
         return Result(check, "FAIL", f"port {address[1]} listens on {listening}, not {address[0]}")
     return Result(

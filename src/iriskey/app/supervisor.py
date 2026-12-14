@@ -13,8 +13,10 @@ A plain wrapper loop until systemd takes over (P10-T1; the same exit-code contra
 
 The supervisor never signals or kills its child (Sprint 1 gate: ownership code stops no
 process). On Ctrl+C the terminal sends SIGINT to both; the supervisor waits for the child
-to close the camera, at any point of its loop. If the supervisor itself is stopped, the
-child sees that its parent changed (``IRISKEY_SUPERVISOR_PID``) and ends cleanly.
+to close the camera, at any point of its loop. A second interrupt (e.g. SIGINT sent to
+the supervisor alone, so the child never got one) stops the waiting: the supervisor
+exits and the child sees that its parent changed (``IRISKEY_SUPERVISOR_PID``) and ends
+cleanly. The same happens when the supervisor is stopped with SIGTERM.
 """
 
 from __future__ import annotations
@@ -89,9 +91,9 @@ def supervise(
         return EXIT_SIGINT
 
 
-def _wait_through_interrupts(proc: Any) -> int:
-    while True:
-        try:
-            return from_wait_status(int(proc.wait()))
-        except KeyboardInterrupt:
-            continue
+def _wait_through_interrupts(proc: Any) -> int | None:
+    """Wait for the child after Ctrl+C; a second interrupt stops waiting (None)."""
+    try:
+        return from_wait_status(int(proc.wait()))
+    except KeyboardInterrupt:
+        return None

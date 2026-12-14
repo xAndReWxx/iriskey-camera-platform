@@ -44,7 +44,7 @@ from iriskey.camera.ownership import (
     default_lock_path,
     foreign_camera_processes,
 )
-from iriskey.camera.profiles import DEFAULT_PROFILES_DIR, load_profile
+from iriskey.camera.profiles import DEFAULT_PROFILES_DIR, ProfileError, load_profile
 from iriskey.camera.source import CameraSource
 from iriskey.core.events import EventWriter
 from iriskey.core.recording import error_text
@@ -179,6 +179,12 @@ def _request(args: argparse.Namespace, config: AppConfig) -> RunRequest:
 
 def _session(args: argparse.Namespace, config: AppConfig, events: EventWriter) -> int:
     request = _request(args, config)
+    for name in (config.profile, config.still_profile):
+        if name is not None:
+            try:
+                load_profile(name)  # a bad name is a config error, before the camera opens
+            except ProfileError as exc:
+                raise UsageError(str(exc)) from None
     if request.preview and not config.preview.enabled:
         # --preview turns it on for this run, still bound to the configured address only.
         from dataclasses import replace
@@ -203,16 +209,21 @@ def _session(args: argparse.Namespace, config: AppConfig, events: EventWriter) -
     )
     try:
         return runner.run(request)
-    except KeyboardInterrupt:  # SIGINT, raised by owned_camera after the camera closed
+    except KeyboardInterrupt as exc:  # SIGINT, raised by owned_camera after the close
+        _close_failure(exc, events)
         events.emit("process_stopped", reason="signal", exit_code=EXIT_SIGINT)
         return EXIT_SIGINT
     except SystemExit as exc:  # SIGTERM/SIGHUP from owned_camera, after the camera closed
-        cause = exc.__context__
-        if isinstance(cause, CameraCloseError):
-            # The deferred signal replaced a failed close (ISSUE-022): never lose it.
-            events.emit("camera_error", reason="close_failed", error=error_text(cause))
+        _close_failure(exc, events)
         events.emit("process_stopped", reason="signal", exit_code=_code(exc))
         raise
+
+
+def _close_failure(exc: BaseException, events: EventWriter) -> None:
+    """A deferred signal may have replaced a failed close (ISSUE-022): never lose it."""
+    cause = exc.__context__
+    if isinstance(cause, CameraCloseError):
+        events.emit("camera_error", reason="close_failed", error=error_text(cause))
 
 
 def _code(exc: SystemExit) -> int:
@@ -239,6 +250,10 @@ def main(argv: list[str] | None = None) -> int:
                 child = child[1:]
             if not child or child[0] not in CHILD_COMMANDS:
                 raise UsageError(f"supervise needs -- {'|'.join(CHILD_COMMANDS)} [options]")
+            if not 0 <= args.max_restarts <= 1000 or args.window <= 0:
+                raise UsageError("--max-restarts must be 0..1000 and --window > 0")
+            if not 0 <= args.backoff <= 30:
+                raise UsageError("--backoff must be 0..30 s")
             prefix = ["--config", str(path)] if path else []
             command = [sys.executable, "-m", "iriskey", *prefix, *child]
             return supervise(

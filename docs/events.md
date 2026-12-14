@@ -26,9 +26,9 @@ gate S9): arrays, bytes, lists and dicts are refused by the writer.
 | `event_type` | Payload | When |
 |---|---|---|
 | `camera_started` | `profile`, `camera`, `width`, `height`, `fps` | the camera is owned and the capture loop runs |
-| `camera_stopped` | `exit_code`, `frames` | end of every session that started (always the last event of a session) |
+| `camera_stopped` | `exit_code`, `frames` | end of every session that started. `exit_code` is the session's result; a signal held during cleanup is raised after the camera close and reported by `process_stopped`. Only a close failure (`camera_error: close_failed`) can follow it |
 | `camera_error` | `reason`, `error` | the process will exit 3 (restart). `reason`: `busy`, `start_failed`, `close_failed`, `failed` (source failure, incl. stall), `simulated` (fault injection), `unresponsive` (an encoder or still call failed or timed out) |
-| `storage_error` | `error` | exit 4 (no restart): data dir unsafe or missing, disk full at a start, output file failed, burst not written in time |
+| `storage_error` | `error` | exit 4 (no restart): data dir unsafe or missing, disk full at a start, output file failed. Exception: a burst not written in time at the end of a session is reported without changing the exit code |
 | `internal_error` | `error` | exit 1 (no restart): a bug, not the camera |
 | `recording_started` | `kind` (`video`, `burst`), `name` | a recording began (name only, no path) |
 | `recording_stopped` | `kind`, `name`, `seconds`, `size_bytes`, `segments`, `stopped_by`, `error` | video ended. `stopped_by`: `user`, `max_seconds`, `disk_space`, `write_error`, `capture_ended`, `resume_failed` |
@@ -36,7 +36,7 @@ gate S9): arrays, bytes, lists and dicts are refused by the writer.
 | `still_taken` | `name`, `width`, `height` | a still was written (PGM + JSON) |
 | `preview_listening` | `host`, `port`, `authenticated` (false) | the preview stream accepts viewers |
 | `preview_stopped` | `stopped_by`, `clients_total`, `clients_dropped_slow`, `encoder_errors` (and `error` for `bind_failed`) | `stopped_by`: `user`, `capture_ended`, `encoder_failed`, `bind_failed` |
-| `process_stopped` | `reason` (`signal`, `supervisor_gone`), `exit_code` | the process ends on a signal, or because its supervisor is gone |
+| `process_stopped` | `reason` (`signal`, `supervisor_gone`), `exit_code` | the process ends on a signal (128+n), or because its supervisor is gone (0) |
 | `process_restarted` | `attempt`, `exit_code`, `delay_s` | the supervisor starts the child again |
 | `supervisor_stopped` | `reason` (`child_exited`, `too_many_restarts`, `interrupted`), `exit_code`, (`restarts`, `window_s`) | the supervisor ends |
 

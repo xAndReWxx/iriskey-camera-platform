@@ -676,3 +676,75 @@ def test_a_close_failure_replaced_by_a_signal_is_still_reported(
     events = _lines(capsys.readouterr().out)
     assert [e["event"] for e in events] == ["camera_error", "process_stopped"]
     assert events[0]["reason"] == "close_failed" and events[1]["exit_code"] == 143
+
+
+def test_a_signal_while_the_runner_closes_the_video_waits_for_the_close(
+    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # ISSUE-030: the Runner itself must call begin_cleanup() before its cleanup.
+    import signal
+
+    from iriskey.sinks import video as video_module
+
+    original = video_module.VideoRecorder.stop
+    finished = []
+
+    def stop_with_signal(self):  # type: ignore[no-untyped-def]
+        signal.raise_signal(signal.SIGINT)  # arrives during the cleanup
+        result = original(self)
+        finished.append(result)
+        return result
+
+    monkeypatch.setattr(video_module.VideoRecorder, "stop", stop_with_signal)
+    out = io.StringIO()
+    runner = _runner(tmp_path, out, lambda _c: StreamingSource(), data_root)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run(RunRequest(seconds=0.3, video=True))
+    assert finished and finished[0].error is None  # the video file was closed first
+    names = _names(out)
+    assert names[-2:] == ["recording_stopped", "camera_stopped"]
+    # The held signal is raised after the close: camera_stopped has the session's result;
+    # the CLI then reports the signal (process_stopped, exit 130).
+    assert _events(out)[-1]["exit_code"] == 0
+
+
+@pytest.mark.skipif(not POSIX, reason="Windows does not re-parent orphans")
+def test_the_session_ends_when_the_supervisor_vanishes_mid_run(tmp_path: Path) -> None:
+    import threading
+
+    out = io.StringIO()
+    runner = _runner(tmp_path, out, _synthetic)
+    runner._supervisor_pid = os.getppid()  # the "supervisor" is our real parent
+
+    def vanish() -> None:
+        time.sleep(0.5)
+        runner._supervisor_pid = os.getppid() + 999_999  # now it is gone
+
+    threading.Thread(target=vanish, daemon=True).start()
+    t0 = time.monotonic()
+    assert runner.run(RunRequest(seconds=30)) == EXIT_OK
+    assert time.monotonic() - t0 < 5
+    assert "camera_started" in _names(out)
+    assert _find(out, "process_stopped")["reason"] == "supervisor_gone"
+
+
+def test_a_second_ctrl_c_stops_the_supervisor_waiting() -> None:
+    class AlwaysInterrupted:
+        def wait(self) -> int:
+            raise KeyboardInterrupt
+
+    out = io.StringIO()
+    code = supervise(
+        ["x"], EventWriter(out), popen=lambda cmd, env: AlwaysInterrupted(), sleep=lambda s: None
+    )
+    assert code == 130 and _events(out)[-1]["exit_code"] is None
+
+
+def test_bad_profile_and_supervisor_limits_are_usage_errors(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("profile: eye-999\n", encoding="utf-8")
+    lock = ["--source", "synthetic", "--lock-dir", str(tmp_path / "lock")]
+    result = _cli("--config", str(bad), "run", *lock, "--seconds", "1")
+    assert result.returncode == 2 and "internal_error" not in result.stdout
+    for args in (["--backoff", "60"], ["--max-restarts", "-1"], ["--window", "0"]):
+        assert _cli("supervise", *args, "--", "run", *lock).returncode == 2

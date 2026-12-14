@@ -136,19 +136,26 @@ class Runner:
 
     # --- checks before the camera opens -------------------------------------------------
 
-    def _check(self, source: CameraSource, request: RunRequest) -> None:
+    def _check(self, source: CameraSource, data: DataDir | None, request: RunRequest) -> None:
         if (request.video or request.preview) and not isinstance(source, EncoderCapable):
             raise UsageError(f"{source.info.name} has no hardware encoder (video, preview)")
         if request.stills:
             if not isinstance(source, StillCapable) or self._config.still_profile is None:
                 raise UsageError("stills need a camera with still_profile set in the config")
+        if request.burst_seconds is not None and data is not None:
+            # RAM check from the configured size and rate, before the camera opens.
+            planner = RawBurstRecorder(FrameBus(), data, source.info, profile=self._config.profile)
+            try:
+                planner.plan(request.burst_seconds)
+            except ValueError as exc:
+                raise UsageError(str(exc)) from None
 
     def _supervisor_gone(self) -> bool:
         return self._supervisor_pid is not None and os.getppid() != self._supervisor_pid
 
     def run(self, request: RunRequest) -> int:
         if self._supervisor_gone():  # the supervisor died while this process started
-            self._events.emit("process_stopped", reason="supervisor_gone")
+            self._events.emit("process_stopped", reason="supervisor_gone", exit_code=EXIT_OK)
             return EXIT_OK
         data: DataDir | None = None
         if request.needs_data:
@@ -160,7 +167,7 @@ class Runner:
                 self._events.emit("storage_error", error=error_text(exc))
                 return EXIT_STORAGE
         source = self._factory(self._config)
-        self._check(source, request)
+        self._check(source, data, request)
         try:
             with owned_camera(source, lock=self._lock, check_processes=self._check_processes):
                 return self._session(source, data, request)
@@ -169,6 +176,8 @@ class Runner:
             return EXIT_CAMERA_ERROR
         except CameraCloseError as exc:
             self._events.emit("camera_error", reason="close_failed", error=error_text(exc))
+            if isinstance(exc.__context__, KeyboardInterrupt | SystemExit):
+                raise exc.__context__ from exc  # the operator's stop wins: no restart
             return EXIT_CAMERA_ERROR
         except SourceError as exc:  # the camera did not start
             self._events.emit("camera_error", reason="start_failed", error=error_text(exc))
@@ -196,18 +205,18 @@ class Runner:
             source, FrameBus(), stall_timeout=cfg.stall_timeout_s, on_frame=self._fault(request)
         )
         manager.start()
-        info = manager.info
-        self._events.emit(
-            "camera_started",
-            profile=cfg.profile,
-            camera=info.name,
-            width=info.width,
-            height=info.height,
-            fps=info.fps,
-        )
         code = EXIT_OK
         stopped_by_signal: BaseException | None = None
         try:
+            info = manager.info
+            self._events.emit(
+                "camera_started",
+                profile=cfg.profile,
+                camera=info.name,
+                width=info.width,
+                height=info.height,
+                fps=info.fps,
+            )
             code = self._work(manager, data, request)
         except CapabilityIOError as exc:  # an output file failed: storage, not the camera
             code = self._storage(manager, exc)
@@ -226,7 +235,12 @@ class Runner:
             code = EXIT_SIGINT if isinstance(exc, KeyboardInterrupt) else _exit_code(exc)
         finally:
             begin_cleanup()  # a signal now waits until the camera is closed
-            self._finish(manager)
+            try:
+                self._finish(manager)
+            except Exception as exc:  # noqa: BLE001 - keep the first cause; always report
+                if code == EXIT_OK and manager.error is None:
+                    self._events.emit("internal_error", error=error_text(exc))
+                    code = EXIT_INTERNAL
         error = manager.error
         if error is not None and code in (EXIT_OK, EXIT_STORAGE) and stopped_by_signal is None:
             if isinstance(error, SourceError):
@@ -305,7 +319,7 @@ class Runner:
             if code != EXIT_OK:
                 break
             if self._supervisor_gone():
-                self._events.emit("process_stopped", reason="supervisor_gone")
+                self._events.emit("process_stopped", reason="supervisor_gone", exit_code=EXIT_OK)
                 break
         return code
 

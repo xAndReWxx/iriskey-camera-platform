@@ -20,6 +20,17 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-030 — Re-review of the ISSUE-029 fixes
+- Date: 2026-12-14 · Sprint/Task: S2/P1-T8 · Severity: medium · Status: fixed (1 low deferred)
+- Symptom: read-only `code-reviewer` re-review of commit d4d664f and the next: 0 critical/high, 1 medium, 12 low.
+  - **medium (caused by the fix)** — narrowing the CLI's `except ValueError` sent a bad profile name (`ProfileError`) and bad `supervise` limits to `internal_error`, exit 1, instead of a usage error (exit 2).
+  - **low** — a close failure replaced by a deferred SIGINT was not reported (only SIGTERM/SIGHUP); an operator's signal followed by a failed close exited 3 (restart) instead of the signal code; an error inside `_finish` escaped past `camera_stopped`; a signal between `manager.start()` and the `try` skipped the cleanup; the burst RAM check ran after the camera opened (custom profiles); the gate's live preview check had no time limit, inherited `IRISKEY_*` variables and hid stderr; no test called `begin_cleanup()` through the Runner, and the parent watch during a run was untested; SIGINT sent to the supervisor alone made it wait forever; `begin_cleanup()` marked other threads' guards; `process_stopped: supervisor_gone` had no `exit_code` and a burst-write timeout did not match the `storage_error` doc; A14's systemd mapping restarts after SIGKILL while the wrapper does not.
+- Root cause: the ISSUE-029 fixes were checked against their own findings only.
+- Fix: `cli.py`: profile names are loaded before the session (`ProfileError` → usage), `supervise` limits checked (usage); `_close_failure()` for SIGINT and SIGTERM. `app/runner.py`: `CameraCloseError` with a signal as context re-raises the signal after `camera_error: close_failed`; `_finish` errors become `internal_error` only if nothing else was reported, and `camera_stopped` is always emitted; the `try` starts right after `manager.start()`; the burst RAM check runs in `_check()` from the configured size and rate (usage error before the camera opens); `supervisor_gone` carries `exit_code` 0. `camera/ownership.py`: `begin_cleanup()` marks only the calling thread's blocks. `app/supervisor.py`: a second interrupt stops waiting (the parent watch ends the child). `scripts/sprint_gate.py`: 30 s deadline via a reader thread, clean environment, stderr shown, the gate stops its own child if it hangs. Docs: `docs/events.md` (`camera_stopped` reports the session result; a held signal is reported by `process_stopped`; burst-timeout exception), A14 notes the SIGKILL difference (P10-T1 decides).
+- Deferred: none of the code findings; the systemd restart policy for SIGKILL → **P10-T1**.
+- Regression test: `test_a_signal_while_the_runner_closes_the_video_waits_for_the_close` (fails without `begin_cleanup()` in the runner), `test_the_session_ends_when_the_supervisor_vanishes_mid_run` (POSIX), `test_a_second_ctrl_c_stops_the_supervisor_waiting`, `test_bad_profile_and_supervisor_limits_are_usage_errors`.
+- Evidence: synthetic (unit tests); physical camera (Pi gate and hw tests).
+
 ### ISSUE-029 — P1-T8 review findings (exit-code contract, signals during cleanup, event envelope)
 - Date: 2026-12-14 · Sprint/Task: S2/P1-T8 · Severity: medium · Status: fixed (deferred items named below)
 - Symptom: read-only reviews of `sprint2/p1-t8` (commit 979c852). `code-reviewer`: 0 critical/high, 4 medium, 10 low. `architecture-reviewer`: 0 critical/high, 10 medium, 14 low.
