@@ -35,21 +35,31 @@ Picamera2 internals and its English error texts are relied on for version
 
 Ownership: the real camera (default factory) starts only while an ``owned_camera()``
 lock is held (AGENTS rule 7); test factories are not checked.
+
+Capabilities (A11, P1-T6): ``EncoderCapable`` (hardware H.264 into an MP4 file) and
+``StillCapable`` (full-resolution still, needs ``still_profile``). The CaptureManager calls
+them on the reader thread between reads; they run inside the busy section, so stop() from
+another thread waits for them like for a read. A still is refused while encoding (the
+encoder is sized for the video stream). The close stops a running encoder first and then
+closes its file, so an MP4 is finished also when the camera is stopped by a signal.
 """
 
 from __future__ import annotations
 
 import gc
+import os
 import sys
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import CancelledError
 from importlib import metadata
-from typing import Any
+from pathlib import Path
+from typing import IO, Any
 
 import numpy as np
 
+from iriskey.camera.capabilities import CapabilityError, EncoderSettings
 from iriskey.camera.profiles import CameraProfile
 from iriskey.camera.source import (
     CameraBusyError,
@@ -61,6 +71,7 @@ from iriskey.camera.source import (
     SourceStoppedError,
 )
 from iriskey.core.frame import Frame
+from iriskey.core.recording import open_new_private
 
 REQUIRED_METADATA = ("SensorTimestamp", "ExposureTime", "AnalogueGain", "LensPosition")
 STOP_WAIT_S = 2.0  # longest stop() waits for a busy reader before closing anyway
@@ -72,6 +83,19 @@ def _default_factory() -> Any:
     from picamera2 import Picamera2  # lazy: only on the Pi
 
     return Picamera2()
+
+
+EncoderFactory = Callable[[EncoderSettings, IO[bytes]], tuple[Any, Any]]
+
+
+def _default_encoder(settings: EncoderSettings, stream: IO[bytes]) -> tuple[Any, Any]:
+    """Picamera2 hardware H.264 encoder and an MP4 output into ``stream``."""
+    from picamera2.encoders import H264Encoder  # lazy: only on the Pi
+    from picamera2.outputs import PyavOutput
+
+    encoder = H264Encoder(bitrate=settings.bitrate)
+    encoder.frame_skip_count = settings.frame_skip
+    return encoder, PyavOutput(stream, format="mp4")
 
 
 def _causes(exc: BaseException) -> list[BaseException]:
@@ -137,6 +161,12 @@ def _forget_camera_manager() -> None:
 
 def _close_steps(camera: Any) -> None:
     try:
+        stop_encoder = getattr(camera, "stop_encoder", None)
+        if stop_encoder is not None and getattr(camera, "encoders", None):
+            stop_encoder()  # finish the MP4 before the camera stops (P1-T6)
+    except Exception:  # noqa: BLE001, S110 - best effort; the camera still closes
+        pass
+    try:
         cancel = getattr(camera, "cancel_all_and_flush", None)
         if cancel is not None:
             cancel()  # a pending capture job would block Picamera2.stop() (ISSUE-019)
@@ -196,12 +226,21 @@ class Picamera2Source(CameraSource):
         camera_factory: Callable[[], Any] = _default_factory,
         poll_interval: float = 0.05,
         require_owner: bool | None = None,
+        still_profile: CameraProfile | None = None,
+        encoder_factory: EncoderFactory = _default_encoder,
     ) -> None:
         """``require_owner``: start only inside ``owned_camera()``. Default: True for the
-        real camera (default factory), False for test factories."""
+        real camera (default factory), False for test factories. ``still_profile``: the
+        mode for capture_still() (e.g. ``full-14``); None means no stills."""
         if not 0 < poll_interval <= STOP_WAIT_S / 4:
             raise ValueError(f"poll_interval must be in (0, {STOP_WAIT_S / 4}] s")
         self._profile = profile
+        self._still_profile = still_profile
+        self._still_config: Any = None
+        self._stills = 0
+        self._encoder_factory = encoder_factory
+        # (encoder, output, file) while encoding; the file is closed after the encoder.
+        self._encoding: tuple[Any, Any, IO[bytes]] | None = None
         self._factory = camera_factory
         self._poll = poll_interval
         self._require_owner = (
@@ -293,6 +332,14 @@ class Picamera2Source(CameraSource):
                 controls=p.libcamera_controls(),
             )
             camera.configure(config)
+            if self._still_profile is not None:
+                s = self._still_profile
+                self._still_config = camera.create_still_configuration(
+                    main={"size": (s.width, s.height), "format": "YUV420"},
+                    sensor={"output_size": (s.sensor_width, s.sensor_height), "bit_depth": 10},
+                    buffer_count=2,
+                    controls=s.libcamera_controls(),
+                )
             step = "start"
             camera.start()
         except Exception as exc:
@@ -358,6 +405,7 @@ class Picamera2Source(CameraSource):
             self._camera, self._close_on_exit, self._pending = None, None, None
         if done is not None:
             self._close_taken(taken, done)
+        self._close_encoder_file()
         deadline = time.monotonic() + CLOSE_WAIT_S
         for event in others:
             if not event.wait(max(0.0, deadline - time.monotonic())):
@@ -388,6 +436,7 @@ class Picamera2Source(CameraSource):
             self._cond.notify_all()
         if done is not None:
             self._close_taken(taken, done)
+            self._close_encoder_file()
 
     def _wait_for_request(self, camera: Any, timeout: float | None) -> Any:
         """Return a completed request. Runs inside the busy section."""
@@ -467,3 +516,141 @@ class Picamera2Source(CameraSource):
             self._info = SourceInfo(self._info.name, self._info.width, self._info.height, applied)
         self._delivered += 1
         return frame
+
+    # --- capabilities (A11; called by the CaptureManager on the reader thread) ---------
+
+    @property
+    def encoder_running(self) -> bool:
+        return self._encoding is not None
+
+    def _close_encoder_file(self) -> None:
+        """After the camera closed (its close stopped the encoder): close the MP4 file."""
+        with self._cond:
+            encoding, self._encoding = self._encoding, None
+        if encoding is not None:
+            try:
+                encoding[2].close()
+            except OSError:
+                pass  # disk full: the MP4 may be unfinished; nothing else to release
+
+    def start_encoder(self, path: Path, settings: EncoderSettings) -> None:
+        if not self._running:
+            raise SourceNotStartedError("call start() before start_encoder()")
+        try:
+            camera = self._enter_busy()
+            if self._encoding is not None:
+                raise CapabilityError("the encoder is already running")
+            stream = os.fdopen(open_new_private(Path(path)), "wb")
+            try:
+                encoder, output = self._encoder_factory(settings, stream)
+                camera.start_encoder(encoder, output)
+            except Exception as exc:
+                stream.close()
+                raise SourceFailedError(f"starting the H.264 encoder failed: {exc}") from exc
+            except BaseException:
+                stream.close()
+                raise
+            with self._cond:
+                self._encoding = (encoder, output, stream)
+        finally:
+            self._leave_busy()
+
+    def stop_encoder(self) -> None:
+        if self._encoding is None:
+            return
+        error: BaseException | None = None
+        try:
+            camera = self._enter_busy()
+            with self._cond:
+                encoding, self._encoding = self._encoding, None
+            if encoding is None:
+                return
+            encoder, _output, stream = encoding
+            try:
+                camera.stop_encoder(encoder)
+            except Exception as exc:  # noqa: BLE001 - the file is still closed below
+                error = SourceFailedError(f"stopping the H.264 encoder failed: {exc}")
+            try:
+                stream.close()
+            except OSError as exc:
+                error = error or SourceFailedError(f"closing the video file failed: {exc}")
+        finally:
+            self._leave_busy()
+        if error is not None:
+            raise error
+
+    def capture_still(self, timeout: float) -> Frame:
+        if not self._running:
+            raise SourceNotStartedError("call start() before capture_still()")
+        if self._still_config is None:
+            raise CapabilityError("no still_profile was given: stills are not configured")
+        if self._encoding is not None:
+            raise CapabilityError("stop the video before taking a still")
+        try:
+            camera = self._enter_busy()
+            if self._pending is not None:
+                # A capture job left by a timed-out read() would run first; drop it.
+                try:
+                    camera.cancel_all_and_flush()
+                except Exception as exc:
+                    raise SourceFailedError(f"cancelling a pending capture failed: {exc}") from exc
+                self._pending = None
+            try:
+                job = camera.switch_mode_and_capture_request(self._still_config, wait=False)
+            except Exception as exc:
+                raise SourceFailedError(f"still capture failed: {exc}") from exc
+            request = self._wait_for_job(camera, job, timeout)
+            pixels, meta = self._take_still(request)
+        finally:
+            self._leave_busy()
+        if "SensorTimestamp" not in meta:
+            raise SourceFailedError("still metadata has no SensorTimestamp")
+        pixels.setflags(write=False)
+        still = Frame(
+            index=self._stills,
+            sensor_ts_ns=int(meta["SensorTimestamp"]),
+            pixels=pixels,
+            metadata=meta,
+        )
+        self._stills += 1
+        return still
+
+    def _wait_for_job(self, camera: Any, job: Any, timeout: float) -> Any:
+        """Wait for a mode-switch job in slices. A job that does not finish leaves the
+        camera in an unknown mode: that is a camera failure (restart, A12)."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        while True:
+            if self._stopped.is_set():
+                raise SourceStoppedError("source stopped during a still capture")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SourceFailedError(f"still capture did not finish within {timeout} s")
+            try:
+                return camera.wait(job, timeout=min(self._poll, remaining))
+            except TimeoutError:
+                continue
+            except Exception as exc:
+                if self._stopped.is_set():
+                    raise SourceStoppedError("camera closed by stop()") from exc
+                raise SourceFailedError(f"still capture failed: {exc}") from exc
+
+    def _take_still(self, request: Any) -> tuple[np.ndarray, dict[str, Any]]:
+        assert self._still_profile is not None  # noqa: S101 - checked by capture_still
+        error: SourceFailedError | None = None
+        try:
+            array = request.make_array("main")
+            meta = request.get_metadata()
+            h, w = self._still_profile.height, self._still_profile.width
+            y_plane = np.array(array[:h, :w], dtype=np.uint8, copy=True)
+        except Exception as exc:
+            error = SourceFailedError(f"reading the still failed: {exc}")
+            error.__cause__ = exc
+        try:
+            request.release()
+        except Exception as exc:
+            if error is None:
+                error = SourceFailedError(f"releasing the still failed: {exc}")
+                error.__cause__ = exc
+        if error is not None:
+            raise error
+        return y_plane, meta

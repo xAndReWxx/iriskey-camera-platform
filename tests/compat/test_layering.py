@@ -2,6 +2,7 @@
 
 core/   may import nothing else from iriskey.
 camera/ may import only core/ (and itself); never modules/ or other layers.
+sinks/  may import core/ and camera/ (the CaptureManager, A11) and itself.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ PKG = Path(__file__).resolve().parents[2] / "src" / "iriskey"
 ALLOWED = {
     "core": {"core"},
     "camera": {"core", "camera"},
+    "sinks": {"core", "camera", "sinks"},
 }
 
 

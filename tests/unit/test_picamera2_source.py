@@ -8,16 +8,25 @@ another thread, stop() can cancel pending jobs, make_array() returns a copy.
 from __future__ import annotations
 
 import gc
+import os
+import stat
 import sys
 import threading
 import time
 import weakref
 from concurrent.futures import CancelledError
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pytest
 
+from iriskey.camera.capabilities import (
+    CapabilityError,
+    EncoderCapable,
+    EncoderSettings,
+    StillCapable,
+)
 from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.camera.source import (
@@ -30,6 +39,7 @@ from iriskey.camera.source import (
 )
 
 PROFILE = load_profile("eye-120")
+POSIX = os.name == "posix"
 
 
 class FakeRequest:
@@ -176,6 +186,65 @@ class FakePicamera2:
     def close(self) -> None:
         self.calls.append("close")
         self.closed = True
+
+    # --- P1-T6: encoder and still (Picamera2 0.3.39 API shape) ---------------------
+
+    @property
+    def encoders(self) -> set[Any]:
+        return self._encoders
+
+    _encoders: set[Any] = set()  # noqa: RUF012 - replaced per instance in start_encoder
+
+    def start_encoder(self, encoder: Any, output: Any) -> None:
+        self.check_open()
+        self.calls.append("start_encoder")
+        if self.fail_on == "encoder":
+            raise RuntimeError("encoder failed")
+        self._encoders = {encoder}
+        output.stream.write(b"mp4-header")
+
+    def stop_encoder(self, encoders: Any = None) -> None:
+        self.calls.append("stop_encoder")
+        for encoder in list(self._encoders):
+            encoder.output.stream.write(b"mp4-trailer")
+        self._encoders = set()
+
+    def create_still_configuration(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append("create_still")
+        self.still_config = kwargs
+        return {"still": kwargs}
+
+    def switch_mode_and_capture_request(self, config: dict[str, Any], wait: Any = None) -> FakeJob:
+        assert wait is False
+        self.check_open()
+        self.calls.append("switch_mode_and_capture_request")
+        if self.fail_on == "still":
+            raise RuntimeError("still failed")
+        job = FakeJob()
+        self.jobs.append(job)
+        if not self.stall:
+            w, h = config["still"]["main"]["size"]
+            ts = 1_000_000 + self.seq * 8_333_333 + 1
+            job.request = FakeRequest(self, w, h, 99, {"SensorTimestamp": ts, "ExposureTime": 1})
+            self.requests.append(job.request)
+            job.done.set()
+        return job
+
+
+class FakeEncoder:
+    def __init__(self, settings: Any, stream: Any) -> None:
+        self.settings = settings
+        self.output = FakeOutput(stream)
+
+
+class FakeOutput:
+    def __init__(self, stream: Any) -> None:
+        self.stream = stream
+
+
+def _fake_encoder(settings: Any, stream: Any) -> tuple[Any, Any]:
+    encoder = FakeEncoder(settings, stream)
+    return encoder, encoder.output
 
 
 def _source(fake: FakePicamera2, **kwargs: Any) -> Picamera2Source:
@@ -840,3 +909,133 @@ def test_interrupted_close_is_never_reported_as_closed(monkeypatch: pytest.Monke
         source.stop()
     with pytest.raises(CameraCloseError):
         source.stop()
+
+
+# --- capabilities (P1-T6, A11) ---------------------------------------------------------
+
+STILL = load_profile("full-14")
+
+
+def _cap_source(fake: FakePicamera2, **kwargs: Any) -> Picamera2Source:
+    return Picamera2Source(
+        PROFILE,
+        camera_factory=lambda: fake,
+        still_profile=STILL,
+        encoder_factory=_fake_encoder,
+        **kwargs,
+    )
+
+
+def test_source_implements_both_capabilities() -> None:
+    source = _cap_source(FakePicamera2())
+    assert isinstance(source, EncoderCapable)
+    assert isinstance(source, StillCapable)
+
+
+def test_encoder_writes_a_new_private_file_and_finishes_it(tmp_path: Path) -> None:
+    fake = FakePicamera2()
+    path = tmp_path / "v.mp4"
+    with _cap_source(fake) as source:
+        source.start_encoder(path, EncoderSettings(bitrate=1_000_000, frame_skip=3))
+        assert source.encoder_running
+        with pytest.raises(CapabilityError):
+            source.start_encoder(tmp_path / "w.mp4", EncoderSettings())
+        source.read(timeout=1)
+        source.stop_encoder()
+        assert not source.encoder_running
+        source.stop_encoder()  # no-op
+    assert path.read_bytes() == b"mp4-headermp4-trailer"
+    if POSIX:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_encoder_never_overwrites(tmp_path: Path) -> None:
+    path = tmp_path / "v.mp4"
+    path.write_bytes(b"old")
+    with _cap_source(FakePicamera2()) as source, pytest.raises(FileExistsError):
+        source.start_encoder(path, EncoderSettings())
+    assert path.read_bytes() == b"old"
+
+
+def test_encoder_failure_is_a_source_failure_and_closes_the_file(tmp_path: Path) -> None:
+    fake = FakePicamera2(fail_on="encoder")
+    with _cap_source(fake) as source:
+        with pytest.raises(SourceFailedError, match="encoder"):
+            source.start_encoder(tmp_path / "v.mp4", EncoderSettings())
+        assert not source.encoder_running
+
+
+def test_stop_finishes_a_running_video(tmp_path: Path) -> None:
+    """A signal or failure stops the camera: the MP4 trailer is still written."""
+    fake = FakePicamera2()
+    path = tmp_path / "v.mp4"
+    source = _cap_source(fake)
+    source.start()
+    source.start_encoder(path, EncoderSettings())
+    source.stop()
+    assert fake.calls.index("stop_encoder") < fake.calls.index("stop")
+    assert path.read_bytes() == b"mp4-headermp4-trailer"
+    assert not source.encoder_running
+
+
+def test_still_returns_the_full_y_plane_and_switches_back() -> None:
+    fake = FakePicamera2()
+    with _cap_source(fake) as source:
+        source.read(timeout=1)
+        still = source.capture_still(timeout=2)
+        assert (still.width, still.height) == (4608, 2592)
+        assert still.index == 0
+        assert int(still.pixels[0, 0]) == 99 and not still.pixels.flags.writeable
+        assert fake.requests[-1].released
+        assert source.capture_still(timeout=2).index == 1
+        source.read(timeout=1)  # video continues after the still
+    assert fake.still_config["main"]["size"] == (4608, 2592)
+
+
+def test_still_without_still_profile_or_while_encoding_is_refused(tmp_path: Path) -> None:
+    with _source(FakePicamera2()) as plain, pytest.raises(CapabilityError, match="still_profile"):
+        plain.capture_still(timeout=1)
+    with _cap_source(FakePicamera2()) as source:
+        source.start_encoder(tmp_path / "v.mp4", EncoderSettings())
+        with pytest.raises(CapabilityError, match="video"):
+            source.capture_still(timeout=1)
+
+
+def test_still_cancels_a_pending_capture_first() -> None:
+    fake = FakePicamera2(delay=0.5)
+    with _cap_source(fake) as source:
+        with pytest.raises(TimeoutError):
+            source.read(timeout=0.05)  # leaves a pending job
+        fake.delay = 0.0
+        source.capture_still(timeout=2)
+        assert "cancel_all_and_flush" in fake.calls
+
+
+def test_still_that_never_finishes_is_a_camera_failure() -> None:
+    fake = FakePicamera2()
+    with _cap_source(fake) as source:
+        fake.stall = True
+        with pytest.raises(SourceFailedError, match="did not finish"):
+            source.capture_still(timeout=0.2)
+
+
+def test_still_failure_is_a_source_failure() -> None:
+    with _cap_source(FakePicamera2(fail_on="still")) as source:
+        with pytest.raises(SourceFailedError, match="still capture failed"):
+            source.capture_still(timeout=1)
+
+
+def test_capabilities_need_a_started_source(tmp_path: Path) -> None:
+    source = _cap_source(FakePicamera2())
+    with pytest.raises(SourceNotStartedError):
+        source.capture_still(timeout=1)
+    with pytest.raises(SourceNotStartedError):
+        source.start_encoder(tmp_path / "v.mp4", EncoderSettings())
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"bitrate": 1}, {"bitrate": 10**9}, {"frame_skip": 0}, {"frame_skip": True}]
+)
+def test_encoder_settings_are_validated(kwargs: dict) -> None:
+    with pytest.raises(ValueError):
+        EncoderSettings(**kwargs)

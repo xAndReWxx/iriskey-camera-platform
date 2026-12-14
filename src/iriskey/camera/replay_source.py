@@ -1,25 +1,19 @@
 """FileReplaySource: replay recorded frames with their original timestamps (P1-T5).
 
-Recording format, version 1 (a directory; **no pickle**, nothing executable):
-
-- ``frames.y``: the Y planes, ``width * height`` bytes each, back to back, in order.
-  Frame k starts at byte ``k * width * height``: no offsets are stored, so a recording
-  cannot point outside its data.
-- ``frames.jsonl``: UTF-8 JSON lines. Line 1 is the header
-  ``{"format": "iriskey-replay", "version": 1, "pixel_format": "Y8", "width", "height",
-  "fps", "source", "profile"}``; then one line per frame
-  ``{"index", "sensor_ts_ns", "metadata"}`` plus ``"skipped": [keys]`` when metadata
-  values could not be stored. Never put paths, host or user names in a header (D10).
+The recording format and its writer live in ``core.recording`` (moved in P1-T6 so sinks
+need not import ``camera/``); ``ReplayWriter`` and the format constants are re-exported
+here. The reader treats a recording as untrusted input: size limits, strict types, no
+NaN/Infinity, strictly increasing index and timestamps, regular files only.
 
 Metadata is stored as JSON; Frame deep-freezes it, so lists come back as tuples (like
-live Picamera2 metadata) and numpy numbers as Python numbers. A value JSON cannot hold
-is skipped, not fatal: its key is listed as ``ReplaySkippedKeys`` in the replayed
+live Picamera2 metadata) and numpy numbers as Python numbers. A value JSON could not hold
+was skipped by the writer: its key is listed as ``ReplaySkippedKeys`` in the replayed
 metadata. Pixels, ``index`` and ``sensor_ts_ns`` come back identical.
 
-Recordings hold biometric images: write them only under ``data/`` (laptop) or
-``~/iriskey-data`` (Pi). The writer creates the directory 0700 and the files 0600 and
-never overwrites. The reader treats a recording as untrusted input: size limits, strict
-types, no NaN/Infinity, strictly increasing index and timestamps, regular files only.
+``salvage=True`` reads a recording that did not finish (a ``.partial`` directory after a
+crash or disk full): it ends at the last complete frame instead of raising
+ReplayFormatError for a torn last record or missing pixel data. Everything else is
+checked as strictly as without it.
 """
 
 from __future__ import annotations
@@ -32,8 +26,7 @@ import threading
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from types import TracebackType
-from typing import IO, Any, Self
+from typing import IO, Any
 
 import numpy as np
 
@@ -46,17 +39,32 @@ from iriskey.camera.source import (
     SourceStoppedError,
 )
 from iriskey.core.frame import Frame
+from iriskey.core.recording import (
+    FORMAT,
+    FRAMES_FILE,
+    INDEX_FILE,
+    MAX_INT,
+    MAX_LINE,
+    MAX_SIDE,
+    PARTIAL_SUFFIX,
+    PIXEL_FORMAT,
+    SKIPPED_KEY,
+    VERSION,
+    ReplayWriter,
+    clean_name,
+)
 
-FORMAT = "iriskey-replay"
-VERSION = 1
-FRAMES_FILE = "frames.y"
-INDEX_FILE = "frames.jsonl"
-PIXEL_FORMAT = "Y8"
-MAX_SIDE = 16384  # pixels; larger than any IMX708 mode
-MAX_LINE = 64 * 1024  # bytes per JSON line
-MAX_INT = 2**63 - 1  # index and sensor_ts_ns fit an int64 like the camera's
-MAX_NAME = 64  # characters kept from the header's source/profile names
-SKIPPED_KEY = "ReplaySkippedKeys"
+__all__ = [
+    "FORMAT",
+    "FRAMES_FILE",
+    "INDEX_FILE",
+    "PARTIAL_SUFFIX",
+    "FileReplaySource",
+    "ReplayFormatError",
+    "ReplayWriter",
+    "read_header",
+]
+
 _NS_PER_S = 10**9
 _WAIT_CHUNK_S = 1.0  # realtime waits in slices: stop() stays quick, no overflow
 
@@ -68,25 +76,6 @@ class ReplayFormatError(SourceFailedError):
 # --- JSON helpers ---------------------------------------------------------------------
 
 
-def _jsonable(value: Any) -> Any:
-    """``json.dumps`` default: numpy values to Python; anything else is refused."""
-    if isinstance(value, np.bool_):
-        return bool(value)
-    if isinstance(value, np.integer):
-        return int(value)
-    if isinstance(value, np.floating):
-        return float(value)
-    if isinstance(value, np.ndarray) and value.size <= 64:
-        return value.tolist()
-    if isinstance(value, Mapping):  # Frame metadata is deep-frozen (read-only mappings)
-        return dict(value)
-    raise TypeError(f"metadata value of type {type(value).__name__} is not JSON-safe")
-
-
-def _dumps(obj: Any) -> str:
-    return json.dumps(obj, default=_jsonable, allow_nan=False, separators=(",", ":"))
-
-
 def _no_constant(name: str) -> Any:
     raise ValueError(f"{name} is not allowed")
 
@@ -96,28 +85,6 @@ def _finite_float(text: str) -> float:
     if not math.isfinite(value):
         raise ValueError(f"number {text[:20]} is not finite")
     return value
-
-
-def _safe_metadata(metadata: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """Split metadata into JSON-safe values and the keys that had to be skipped."""
-    kept: dict[str, Any] = {}
-    skipped: list[str] = []
-    for key, value in metadata.items():
-        if not isinstance(key, str):
-            continue
-        try:
-            json.dumps(value, default=_jsonable, allow_nan=False)
-        except (TypeError, ValueError, RecursionError):
-            skipped.append(key)
-            continue
-        kept[key] = value
-    return kept, skipped
-
-
-def _clean_name(value: object) -> str:
-    """Header names are untrusted: printable characters only, at most MAX_NAME."""
-    text = value if isinstance(value, str) else ""
-    return "".join(ch for ch in text if ch.isprintable())[:MAX_NAME]
 
 
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -153,127 +120,6 @@ def _int(obj: Mapping[str, Any], key: str, what: str, low: int = 0, high: int | 
     return value
 
 
-# --- writing --------------------------------------------------------------------------
-
-
-def _open_new(path: Path) -> int:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    return os.open(path, flags | getattr(os, "O_BINARY", 0), 0o600)
-
-
-class ReplayWriter:
-    """Write frames to a new recording directory (used by tests now, the recorder later).
-
-    The directory must not exist; its parent must. Use as a context manager.
-    """
-
-    def __init__(
-        self,
-        directory: Path,
-        *,
-        width: int,
-        height: int,
-        fps: float,
-        source: str = "",
-        profile: str = "",
-    ) -> None:
-        for name, side in (("width", width), ("height", height)):
-            if isinstance(side, bool) or not isinstance(side, int) or not 0 < side <= MAX_SIDE:
-                raise ValueError(f"{name} must be an int in 1..{MAX_SIDE}, got {side!r}")
-        if isinstance(fps, bool) or not isinstance(fps, int | float) or not 0 < fps < math.inf:
-            raise ValueError(f"fps must be > 0, got {fps!r}")
-        self.directory = Path(directory)
-        self.width, self.height, self.fps = width, height, float(fps)
-        self._header = {
-            "format": FORMAT,
-            "version": VERSION,
-            "pixel_format": PIXEL_FORMAT,
-            "width": width,
-            "height": height,
-            "fps": self.fps,
-            "source": _clean_name(source),
-            "profile": _clean_name(profile),
-        }
-        self._frames: IO[bytes] | None = None
-        self._index: IO[bytes] | None = None
-        self._last: tuple[int, int] | None = None
-        self.count = 0
-        self.skipped = 0  # metadata values that could not be stored
-
-    def open(self) -> None:
-        if self._frames is not None:
-            raise RuntimeError("ReplayWriter is already open")
-        self.directory.mkdir(mode=0o700)  # FileExistsError: never overwrite a recording
-        if os.name == "posix":
-            self.directory.chmod(0o700)
-        self._frames = os.fdopen(_open_new(self.directory / FRAMES_FILE), "wb")
-        self._index = os.fdopen(_open_new(self.directory / INDEX_FILE), "wb")
-        self._index.write((_dumps(self._header) + "\n").encode("utf-8"))
-
-    def write(self, frame: Frame) -> None:
-        if self._frames is None or self._index is None:
-            raise RuntimeError("open() the ReplayWriter first")
-        if frame.pixels.shape != (self.height, self.width):
-            raise ValueError(
-                f"frame is {frame.width}x{frame.height}, recording is {self.width}x{self.height}"
-            )
-        if self._last is not None and (
-            frame.index <= self._last[0] or frame.sensor_ts_ns <= self._last[1]
-        ):
-            raise ValueError("index and sensor_ts_ns must strictly increase")
-        if frame.index > MAX_INT or frame.sensor_ts_ns > MAX_INT:
-            raise ValueError("index and sensor_ts_ns must fit in 63 bits")
-        metadata, skipped = _safe_metadata(frame.metadata)
-        entry: dict[str, Any] = {
-            "index": frame.index,
-            "sensor_ts_ns": frame.sensor_ts_ns,
-            "metadata": metadata,
-        }
-        if skipped:
-            entry["skipped"] = skipped
-        record = _dumps(entry)
-        line = (record + "\n").encode("utf-8")
-        if len(line) > MAX_LINE:
-            raise ValueError(f"frame metadata too large ({len(line)} bytes)")
-        self._frames.write(np.ascontiguousarray(frame.pixels).tobytes())
-        self._index.write(line)
-        self._last = (frame.index, frame.sensor_ts_ns)
-        self.count += 1
-        self.skipped += len(skipped)
-
-    def close(self) -> None:
-        """Flush, sync and close both files; each is closed even if the other fails
-        (e.g. disk full); the first error is raised afterwards."""
-        streams, self._frames, self._index = (self._frames, self._index), None, None
-        error: BaseException | None = None
-        for stream in streams:
-            if stream is None:
-                continue
-            try:
-                stream.flush()
-                os.fsync(stream.fileno())
-            except BaseException as exc:  # noqa: BLE001 - close the other file first
-                error = error or exc
-            try:
-                stream.close()  # may flush again and fail again (disk full)
-            except BaseException as exc:  # noqa: BLE001 - still close the other file
-                error = error or exc
-        if error is not None:
-            raise error
-
-    def __enter__(self) -> Self:
-        self.open()
-        return self
-
-    def __exit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        self.close()
-
-
 # --- reading --------------------------------------------------------------------------
 
 
@@ -293,9 +139,13 @@ def _open_regular(path: Path) -> IO[bytes]:
     return os.fdopen(fd, "rb")
 
 
-def _read_line(stream: IO[bytes], what: str) -> bytes | None:
+def _read_line(stream: IO[bytes], what: str, *, torn_is_end: bool = False) -> bytes | None:
+    """Next line, or None at the end. ``torn_is_end``: an unterminated last line (a
+    record cut by a crash) also counts as the end (salvage)."""
     line = stream.readline(MAX_LINE + 1)
     if not line:
+        return None
+    if torn_is_end and len(line) <= MAX_LINE and not line.endswith(b"\n"):
         return None
     if len(line) > MAX_LINE or not line.endswith(b"\n"):
         raise ReplayFormatError(f"{what}: line too long or not terminated")
@@ -336,9 +186,18 @@ class FileReplaySource(CameraSource):
         realtime: if True, read() waits so frames come at the recorded timestamp gaps
             divided by ``speed``; stop() from another thread interrupts the wait.
         speed: playback speed for ``realtime`` (> 0; 2.0 = twice as fast).
+        salvage: read a recording that did not finish (``.partial``): end at the last
+            complete frame instead of raising for a torn tail (see module docstring).
     """
 
-    def __init__(self, directory: Path, *, realtime: bool = False, speed: float = 1.0) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        *,
+        realtime: bool = False,
+        speed: float = 1.0,
+        salvage: bool = False,
+    ) -> None:
         if (
             isinstance(speed, bool)
             or not isinstance(speed, int | float)
@@ -347,12 +206,13 @@ class FileReplaySource(CameraSource):
             raise ValueError(f"speed must be in 1e-6..1e6, got {speed!r}")
         self.directory = Path(directory)
         self._realtime = realtime
+        self._salvage = salvage
         self._speed = float(speed)
         header = read_header(self.directory)
         self._width, self._height = header["width"], header["height"]
         self._frame_bytes = self._width * self._height
         self._info = SourceInfo(
-            name=f"replay:{_clean_name(header.get('source')) or 'recording'}",
+            name=f"replay:{clean_name(header.get('source')) or 'recording'}",
             width=self._width,
             height=self._height,
             fps=float(header["fps"]),
@@ -396,7 +256,7 @@ class FileReplaySource(CameraSource):
                 if (header["width"], header["height"]) != (self._width, self._height):
                     raise ReplayFormatError("header changed after the source was created")
                 size = os.fstat(frames.fileno()).st_size
-                if size % self._frame_bytes:
+                if size % self._frame_bytes and not self._salvage:
                     raise ReplayFormatError(f"{FRAMES_FILE}: size is not a whole number of frames")
             except BaseException:
                 index.close()
@@ -418,7 +278,7 @@ class FileReplaySource(CameraSource):
 
     def _next_record(self, stream: IO[bytes]) -> tuple[int, int, dict[str, Any]] | None:
         what = f"frame record {self._delivered + 1}"
-        line = _read_line(stream, what)
+        line = _read_line(stream, what, torn_is_end=self._salvage)
         if line is None:
             return None
         record = _loads(line, what)
@@ -477,12 +337,14 @@ class FileReplaySource(CameraSource):
         """Read the next record and its pixels. Caller holds the lock."""
         record = self._next_record(index_stream)
         if record is None:
-            if self._delivered != self._total:
+            if self._delivered != self._total and not self._salvage:
                 raise ReplayFormatError(
                     f"{INDEX_FILE} has {self._delivered} frames, {FRAMES_FILE} has {self._total}"
                 )
             raise EndOfStream
         if self._delivered >= self._total:
+            if self._salvage:  # the crash came after the index line was buffered
+                raise EndOfStream
             raise ReplayFormatError(f"{FRAMES_FILE} ends before {INDEX_FILE}")
         data = frames.read(self._frame_bytes)
         if len(data) != self._frame_bytes:

@@ -1,0 +1,183 @@
+"""CaptureManager: capture loop, single owner of capability calls (P1-T6, A10, A11).
+
+Evidence: synthetic.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from iriskey.camera.capabilities import CapabilityError, EncoderCapable, EncoderSettings
+from iriskey.camera.capture import CaptureManager, CaptureStoppedError
+from iriskey.camera.source import SourceFailedError
+from iriskey.camera.synthetic_source import SyntheticSource
+from iriskey.core.bus import BusClosedError, FrameBus
+from iriskey.core.frame import Frame
+
+W, H = 32, 16
+
+
+class CapableSource(SyntheticSource):
+    """Synthetic source with fake encoder and still capabilities; records the threads."""
+
+    def __init__(self, **kwargs: object) -> None:
+        super().__init__(W, H, 120.0, realtime=True, **kwargs)  # type: ignore[arg-type]
+        self.threads: list[str] = []
+        self._encoding: Path | None = None
+        self.still_error: BaseException | None = None
+
+    @property
+    def encoder_running(self) -> bool:
+        return self._encoding is not None
+
+    def start_encoder(self, path: Path, settings: EncoderSettings) -> None:
+        self.threads.append(threading.current_thread().name)
+        if self._encoding is not None:
+            raise CapabilityError("already encoding")
+        path.write_bytes(b"video")
+        self._encoding = path
+
+    def stop_encoder(self) -> None:
+        self.threads.append(threading.current_thread().name)
+        self._encoding = None
+
+    def capture_still(self, timeout: float) -> Frame:
+        self.threads.append(threading.current_thread().name)
+        if self.still_error is not None:
+            raise self.still_error
+        return Frame(index=0, sensor_ts_ns=1, pixels=np.zeros((4, 6), np.uint8))
+
+
+def _wait_until(predicate, timeout: float = 3.0) -> None:  # type: ignore[no-untyped-def]
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "condition not reached"
+        time.sleep(0.01)
+
+
+def test_frames_are_published_in_order() -> None:
+    bus = FrameBus()
+    sub = bus.subscribe("t", "fifo", maxsize=100)
+    with SyntheticSource(W, H, 120.0, max_frames=20) as source:
+        manager = CaptureManager(source, bus)
+        manager.start()
+        frames = list(sub)  # ends when the source ends and the bus closes
+    assert [f.index for f in frames] == list(range(20))
+    assert manager.stats().frames == 20 and manager.error is None
+    assert not manager.running
+
+
+def test_capability_calls_run_on_the_capture_thread(tmp_path: Path) -> None:
+    source = CapableSource()
+    with source, CaptureManager(source, FrameBus()) as manager:
+        assert manager.supports(EncoderCapable)
+        manager.start_video(tmp_path / "v.mp4", EncoderSettings())
+        assert manager.video_running
+        manager.stop_video()
+        manager.capture_still()
+    assert source.threads == ["iriskey-capture"] * 3
+    assert manager.stats().stills == 1
+
+
+def test_plain_source_has_no_capabilities(tmp_path: Path) -> None:
+    with SyntheticSource(W, H, 120.0, realtime=True) as source:
+        with CaptureManager(source, FrameBus()) as manager:
+            with pytest.raises(CapabilityError):
+                manager.capture_still()
+            with pytest.raises(CapabilityError):
+                manager.start_video(tmp_path / "v.mp4", EncoderSettings())
+
+
+def test_capability_error_keeps_the_loop_running() -> None:
+    source = CapableSource()
+    source.still_error = CapabilityError("not now")
+    with source, CaptureManager(source, FrameBus()) as manager:
+        with pytest.raises(CapabilityError):
+            manager.capture_still()
+        assert manager.running
+
+
+def test_camera_failure_in_a_call_ends_the_loop_and_closes_the_bus() -> None:
+    source = CapableSource()
+    source.still_error = SourceFailedError("mode switch broke")
+    bus = FrameBus()
+    sub = bus.subscribe("t", "latest")
+    with source, CaptureManager(source, bus) as manager:
+        with pytest.raises(SourceFailedError):
+            manager.capture_still()
+        _wait_until(lambda: not manager.running)
+        assert isinstance(manager.error, SourceFailedError)
+        with pytest.raises(CaptureStoppedError):
+            manager.capture_still()
+    with pytest.raises(BusClosedError):
+        while True:
+            sub.get(timeout=1)
+
+
+def test_a_stalled_camera_is_a_failure() -> None:
+    class Stalled(SyntheticSource):
+        def read(self, timeout: float | None = None) -> Frame:
+            time.sleep(timeout or 0)
+            raise TimeoutError
+
+    with Stalled(W, H, 120.0) as source:
+        manager = CaptureManager(source, FrameBus(), read_timeout=0.05, stall_timeout=0.3)
+        manager.start()
+        _wait_until(lambda: not manager.running)
+    assert isinstance(manager.error, SourceFailedError)
+    assert "stalled" in str(manager.error)
+
+
+def test_stop_ends_the_loop_quickly() -> None:
+    with SyntheticSource(W, H, 120.0, realtime=True) as source:
+        manager = CaptureManager(source, FrameBus())
+        manager.start()
+        _wait_until(lambda: manager.stats().frames > 3)
+        t0 = time.monotonic()
+        manager.stop()
+        assert time.monotonic() - t0 < 1.0
+    assert not manager.running and manager.error is None
+
+
+def test_sensor_gaps_are_counted() -> None:
+    with SyntheticSource(W, H, 120.0, max_frames=30, drop_every=5) as source:
+        manager = CaptureManager(source, FrameBus())
+        manager.start()
+        _wait_until(lambda: not manager.running)
+    stats = manager.stats()
+    assert stats.frames == 30
+    assert stats.sensor_gaps >= 5
+
+
+def test_manager_needs_a_started_source_and_is_single_use() -> None:
+    source = SyntheticSource(W, H, 120.0)
+    with pytest.raises(Exception, match="start the source"):
+        CaptureManager(source, FrameBus()).start()
+    with source:
+        manager = CaptureManager(source, FrameBus())
+        manager.start()
+        with pytest.raises(RuntimeError):
+            manager.start()
+        manager.stop()
+
+
+def test_call_timeout_does_not_run_the_call_later() -> None:
+    source = CapableSource()
+    with source, CaptureManager(source, FrameBus()) as manager:
+        gate = threading.Event()
+        ran: list[int] = []
+        # Block the capture thread with a slow first call, then time out a second one.
+        blocker = threading.Thread(target=lambda: manager.call(lambda: gate.wait(2), 3))
+        blocker.start()
+        time.sleep(0.05)
+        with pytest.raises(TimeoutError):
+            manager.call(lambda: ran.append(1), 0.1)
+        gate.set()
+        blocker.join()
+        time.sleep(0.1)
+    assert ran == []
