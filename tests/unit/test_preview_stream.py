@@ -163,7 +163,7 @@ def test_start_refuses_when_disabled(capture) -> None:  # type: ignore[no-untype
         "::",
         "",
         "localhost",
-        "ras.local",
+        "camera.local",
         "224.0.0.1",
         "::ffff:0.0.0.0",  # binds every IPv4 interface on Linux (ISSUE-027)
         "::ffff:127.0.0.1",

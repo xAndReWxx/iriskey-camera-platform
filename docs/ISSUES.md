@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-031 — The Pi's host name was committed in a test (public repo)
+- Date: 2026-12-14 · Sprint/Task: S2/P1-T7 · Severity: low · Status: workaround (history needs user decision)
+- Symptom: `tests/unit/test_preview_stream.py` used the Pi's real mDNS host name as an example of a host name the preview must refuse. Found by a scan of tracked files before the Sprint 2 gate commit. It is in pushed commit `5f4b700` (branch `sprint2/p1-t7`) and later commits of the stack.
+- Root cause: a "realistic" test value copied from the working environment (rule 6: never commit host names).
+- Fix / workaround: replaced with `camera.local` on `sprint2/p1-t8`. Not removed from history: that needs a history rewrite and force-push (user approval). Impact is small (a local `.local` name, not reachable from the internet; no user name, address or secret). Pre-commit scan to repeat before each gate: `git grep -n -E "<values from LOCAL.md>"`.
+- Regression test: n/a (procedure); the S3 secret scan does not catch host names.
+- Evidence: n/a (repository content).
+
 ### ISSUE-030 — Re-review of the ISSUE-029 fixes
 - Date: 2026-12-14 · Sprint/Task: S2/P1-T8 · Severity: medium · Status: fixed (1 low deferred)
 - Symptom: read-only `code-reviewer` re-review of commit d4d664f and the next: 0 critical/high, 1 medium, 12 low.
