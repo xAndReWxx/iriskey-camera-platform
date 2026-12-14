@@ -21,7 +21,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 ---
 
 ### ISSUE-020 — P1-T3 review findings (lock released while camera open, lock path, double close, ownership not enforced)
-- Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: medium · Status: open
+- Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: medium · Status: fixed
 - Symptom: read-only `code-reviewer` (3 medium, 4 low) and `architecture-reviewer` (5 medium, 5 low) passes on P1-T3 (commit b8d340d). No critical/high.
   - **medium** — the lock can be released while the camera is still open: (a) a signal during `source.stop()` interrupts the bounded close and `finally` releases the lock; (b) when `stop()` reports "did not close within 5 s" the lock is released anyway.
   - **medium** — lock path depends on `XDG_RUNTIME_DIR`: an SSH session and a service without it lock different files, so the second owner only fails at libcamera EBUSY (the ISSUE-019 path).
@@ -29,10 +29,10 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
   - **medium** — `Picamera2Source.start()` works without `owned_camera()`, skipping the lock and the `rpicam` check (AGENTS rule 7).
   - **medium** — signal handlers are process-wide policy set inside the camera layer; off the main thread they are silently skipped; Python joins non-daemon threads before atexit (constraint for the capture thread).
   - **low** — Picamera2 0.3.39 internals and English libcamera texts not pinned; ignored `_close_camera` results (failed open, stop during start, deferred close); `/tmp` fallback can be pre-created by another user (refused, but a denial of service); docstrings; test gaps (signal during cleanup, SIGHUP, concurrent stop, lock path).
-- Root cause: —
-- Fix / workaround: —
-- Regression test: —
-- Evidence: synthetic (code review).
+- Root cause: P1-T3 cleanup assumed the close always finishes and nothing interrupts it; the lock path came from the session environment; the deferred-close object was cleared only after closing; ownership was a convention, not a check.
+- Fix (commit abd1b0f): `ownership.py`: lock path from the user database (`~/.local/state/iriskey/camera.lock`, A6); a signal after cleanup has begun is deferred and raised once the camera is closed; `CameraCloseError` keeps the lock until the process exits (A8); `handle_signals=None` = main thread only, `True` off the main thread raises (A7). `picamera2_source.py`: whoever takes a camera object under the lock closes it, a concurrent `stop()` waits for that close; failed open / stop during start report `CameraCloseError`; `require_owner` (default for the real camera) refuses to start outside `owned_camera()`; `_forget_camera_manager` only for `PICAMERA2_TESTED` = 0.3.39 (A9). Capture-thread rule recorded (A10). Docstrings point to `owned_camera`.
+- Regression test: unit: `test_default_lock_path_does_not_depend_on_the_environment`, `test_signal_during_cleanup_waits_until_the_camera_is_closed`, `test_camera_that_does_not_close_keeps_the_lock`, `test_signal_handling_on_request_needs_the_main_thread`, `test_owned_camera_binds_its_lock_to_the_source`, SIGHUP case of `test_signal_stops_camera_releases_lock_and_restores_handlers`, `test_real_camera_starts_only_inside_owned_camera`, `test_owner_check_passes_inside_owned_camera`, `test_deferred_close_and_concurrent_stop_close_the_camera_once`, `test_failed_open_whose_camera_does_not_close_is_a_close_error`, `test_untested_picamera2_version_is_left_alone`; hw: `test_picamera2_is_the_tested_version`; P1-T2 hw test now opens through `owned_camera`. Pi: all 11 hw tests pass.
+- Evidence: synthetic (unit) and physical camera (hw).
 
 ### ISSUE-019 — `Picamera2.stop()` hangs; a libcamera "busy" leaves the process unable to get frames
 - Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: high · Status: fixed
