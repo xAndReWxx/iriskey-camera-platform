@@ -4,7 +4,7 @@
 - Branch / commit: `sprint1/p1-t5` @ `8bf49ee` (code; this report and status docs are committed after it) (stack: P1-T1 → P1-T2 → P1-T3 → P1-T4 → P1-T5; nothing merged into `main`)
 - Gate command: `scripts/sprint_gate.sh --sprint 1`
 - **Result: PASS** on laptop and Pi. No open Critical/High finding. No biometric data outside `data/` / `~/iriskey-data`.
-- **Waiting for user approval.** Decisions A6–A12 are *proposed* (the user delegated Sprint 1 choices on 2026-12-14) and need confirmation.
+- **Approved by the user on 2026-12-14.** Sprint 2 may start. Decisions A6–A12 stay *proposed* until the user confirms them.
 
 ## Tasks
 
