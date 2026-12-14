@@ -17,6 +17,7 @@ Sensor gaps (frames the sensor delivered late or dropped, ISSUE-015) are counted
 
 from __future__ import annotations
 
+import contextlib
 import queue
 import threading
 import time
@@ -90,6 +91,8 @@ class CaptureManager:
         self._gaps = 0
         self._stills = 0
         self._last_ts: int | None = None
+        self._still_lock = threading.Lock()
+        self._still_hooks: list[tuple[Callable[[], None], Callable[[], None]]] = []
 
     # --- lifecycle --------------------------------------------------------------------
 
@@ -273,7 +276,27 @@ class CaptureManager:
     def video_running(self) -> bool:
         return isinstance(self._source, EncoderCapable) and self._source.encoders_running > 0
 
+    def add_still_hooks(
+        self, pause: Callable[[], None], resume: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Register a sink that must pause for a still (D17: a running video). Returns a
+        function that removes the hooks. Hooks run on the thread that asked for the
+        still, never on the capture thread; ``pause`` must stop the sink's encoder."""
+        entry = (pause, resume)
+        with self._lock:
+            self._still_hooks.append(entry)
+
+        def remove() -> None:
+            with self._lock:
+                if entry in self._still_hooks:
+                    self._still_hooks.remove(entry)
+
+        return remove
+
     def capture_still(self, timeout: float = 5.0) -> Frame:
+        """A full-resolution still (D17): pause every registered sink (the video stops
+        its encoder and closes its segment), switch mode, capture, switch back, then let
+        the sinks resume (a video continues in a new segment). One still at a time."""
         if not isinstance(self._source, StillCapable):
             raise CapabilityError(f"{self._source.info.name} cannot take stills")
         still_source = self._source
@@ -284,4 +307,17 @@ class CaptureManager:
             self._last_ts = None  # the mode switch is not a sensor gap
             return still
 
-        return self.call(take, timeout + 1.0)
+        with self._still_lock:
+            with self._lock:
+                hooks = list(self._still_hooks)
+            resumes: list[Callable[[], None]] = []
+            try:
+                for pause, resume in hooks:
+                    pause()
+                    resumes.append(resume)
+                return self.call(take, timeout + 1.0)
+            finally:
+                for resume in resumes:
+                    # A sink reports its own resume failure (e.g. its video ends).
+                    with contextlib.suppress(Exception):
+                        resume()

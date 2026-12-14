@@ -403,3 +403,66 @@ def test_video_stop_after_the_capture_ended(data: DataDir) -> None:
     assert video.result is not None and video.result.stopped_by == "capture_ended"
     assert video.result.error is None
     assert source.encoders_running == 0
+
+
+def test_still_pauses_the_video_and_it_continues_in_a_new_segment(data: DataDir) -> None:
+    """D17: video -> still -> video again, in a second file."""
+    source, manager = _capable()
+    try:
+        video = VideoRecorder(manager, data, check_interval=0.05)
+        first = video.start(name="vid")
+        still = StillWriter(manager, data).capture(name="st")
+        assert manager.video_running  # resumed
+        assert video.segments == (first, data.root / "vid-s1.ts")
+        StillWriter(manager, data).capture(name="st2")
+        result = video.stop()
+    finally:
+        manager.stop()
+        source.stop()
+    assert still.image.exists()
+    assert result is not None and result.error is None and result.stopped_by == "user"
+    assert [p.name for p in result.segments] == ["vid.ts", "vid-s1.ts", "vid-s2.ts"]
+    assert all(p.read_bytes() == b"video" for p in result.segments)
+    assert result.size_bytes == 15
+    assert source.encoders_running == 0
+
+
+def test_failed_resume_ends_the_video_cleanly(
+    data: DataDir, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, manager = _capable()
+    try:
+        video = VideoRecorder(manager, data, check_interval=0.05)
+        video.start(name="vid")
+        monkeypatch.setattr(data, "free_bytes", lambda: 0)  # no room for a new segment
+        manager.capture_still()
+        assert not manager.video_running
+        assert video.result is not None and video.result.stopped_by == "resume_failed"
+        assert video.result.error is not None and "DiskSpaceError" in video.result.error
+        assert video.stop() is video.result
+    finally:
+        manager.stop()
+        source.stop()
+
+
+def test_stopped_video_no_longer_pauses_for_stills(data: DataDir) -> None:
+    source, manager = _capable()
+    try:
+        video = VideoRecorder(manager, data)
+        video.start(name="vid")
+        video.stop()
+        manager.capture_still()
+        assert video.segments == (data.root / "vid.ts",)
+    finally:
+        manager.stop()
+        source.stop()
+
+
+def test_video_name_leaves_room_for_segments(data: DataDir) -> None:
+    source, manager = _capable()
+    try:
+        with pytest.raises(DataDirError):
+            VideoRecorder(manager, data).start(name="v" * 73)
+    finally:
+        manager.stop()
+        source.stop()

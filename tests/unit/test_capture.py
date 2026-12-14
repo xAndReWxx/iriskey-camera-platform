@@ -52,6 +52,8 @@ class CapableSource(SyntheticSource):
 
     def capture_still(self, timeout: float) -> Frame:
         self.threads.append(threading.current_thread().name)
+        if self._outputs:  # like Picamera2Source: no still while encoding
+            raise CapabilityError("stop the video before taking a still")
         time.sleep(self.still_delay)
         if self.still_error is not None:
             raise self.still_error
@@ -244,3 +246,29 @@ def test_the_source_is_private() -> None:
         manager = CaptureManager(source, FrameBus())
         assert not hasattr(manager, "source")
         assert manager.info == source.info
+
+
+def test_still_runs_pause_and_resume_hooks_around_the_still() -> None:
+    """D17: registered sinks pause before the still and resume after it."""
+    source = CapableSource()
+    events: list[str] = []
+    with source, CaptureManager(source, FrameBus()) as manager:
+        remove = manager.add_still_hooks(
+            lambda: events.append(f"pause:{threading.current_thread().name}"),
+            lambda: events.append("resume"),
+        )
+        manager.capture_still()
+        remove()
+        manager.capture_still()
+    assert events == [f"pause:{threading.current_thread().name}", "resume"]
+
+
+def test_resume_runs_even_when_the_still_fails() -> None:
+    source = CapableSource()
+    source.still_error = CapabilityError("not now")
+    events: list[str] = []
+    with source, CaptureManager(source, FrameBus()) as manager:
+        manager.add_still_hooks(lambda: events.append("pause"), lambda: events.append("resume"))
+        with pytest.raises(CapabilityError):
+            manager.capture_still()
+    assert events == ["pause", "resume"]

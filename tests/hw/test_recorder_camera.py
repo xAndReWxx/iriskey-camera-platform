@@ -16,7 +16,6 @@ from pathlib import Path
 
 import pytest
 
-from iriskey.camera.capabilities import CapabilityError
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import owned_camera
 from iriskey.camera.picamera2_source import Picamera2Source
@@ -127,13 +126,26 @@ def test_still_then_video_continues(capture) -> None:  # type: ignore[no-untyped
 
 
 @pytest.mark.hw
-def test_still_is_refused_while_video_runs(capture) -> None:  # type: ignore[no-untyped-def]
+def test_still_pauses_the_video_and_it_continues(capture) -> None:  # type: ignore[no-untyped-def]
+    """D17: video -> still -> video continues in a new segment."""
     _source, manager, data = capture
     video = VideoRecorder(manager, data)
     video.start()
-    try:
-        with pytest.raises(CapabilityError):
-            StillWriter(manager, data).capture(timeout=5)
-        assert manager.running
-    finally:
-        video.stop()
+    time.sleep(2.0)
+    t0 = time.monotonic()
+    still = StillWriter(manager, data).capture(timeout=5)
+    paused_s = time.monotonic() - t0
+    assert manager.video_running
+    time.sleep(2.0)
+    result = video.stop()
+    assert result is not None and result.error is None and result.stopped_by == "user"
+    assert len(result.segments) == 2
+    assert read_pgm(still.image).shape == (2592, 4608)
+    counts = [_video_frames(path) for path in result.segments]
+    for count in counts:
+        assert count is None or count > 0
+    print(
+        f"\n[physical camera] still during video: video paused {paused_s:.2f} s; "
+        f"segments {[round(p.stat().st_size / 1e6, 1) for p in result.segments]} MB, "
+        f"frames {counts}"
+    )

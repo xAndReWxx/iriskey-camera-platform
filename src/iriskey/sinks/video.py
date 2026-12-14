@@ -1,9 +1,14 @@
 """VideoRecorder: continuous hardware H.264 video for viewing (D16 option A, P1-T6).
 
 The encoder runs on the owned camera (``EncoderCapable``) through the CaptureManager;
-this sink only chooses a safe path inside the data root, checks free space and watches
-it while recording. The file is MPEG-TS (``.ts``, plays in VLC; still playable if the
+this sink only chooses safe paths inside the data root, checks free space and watches
+it while recording. Files are MPEG-TS (``.ts``, play in VLC; still playable if the
 process dies), created 0600 and written by a background thread (ISSUE-023).
+
+**Segments (D17):** a still pauses the video. The CaptureManager calls this sink's pause
+hook (the encoder stops, the segment file is closed), takes the still, then the resume
+hook starts a new segment: ``<name>.ts``, ``<name>-s1.ts``, ``<name>-s2.ts`` ... The video
+has a gap of about the still time plus encoder stop/start (~2 s on the Pi).
 
 ``max_seconds`` and a free-space watch (every ``check_interval`` seconds) stop the video
 cleanly before the card fills up (gate: disk-full ends in a clean stop). At 8 Mbit/s the
@@ -15,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,19 +28,21 @@ from iriskey.camera.capabilities import EncoderSettings
 from iriskey.camera.capture import CaptureManager
 from iriskey.core.background_file import BackgroundFile
 from iriskey.core.recording import error_text, open_new_private
-from iriskey.sinks.datadir import DataDir, DiskSpaceError
+from iriskey.sinks.datadir import DataDir, DataDirError, DiskSpaceError
 
 DEFAULT_MAX_SECONDS = 30 * 60.0
 VIDEO_SUFFIX = ".ts"
+MAX_BASE_NAME = 72  # leaves room for "-s<n>" within DataDir's 80-character names
 
 
 @dataclass(frozen=True)
 class VideoResult:
-    path: Path
-    seconds: float  # wall-clock time the encoder ran
-    size_bytes: int
-    stopped_by: str  # "user", "max_seconds", "disk_space", "capture_ended", "write_error"
+    path: Path  # the first segment
+    seconds: float  # wall-clock time from start to stop (pauses included)
+    size_bytes: int  # all segments
+    stopped_by: str  # user, max_seconds, disk_space, capture_ended, write_error, resume_failed
     error: str | None = None  # type and reason only, never a path
+    segments: tuple[Path, ...] = ()  # every file, in order (more than one after stills)
 
 
 class VideoRecorder:
@@ -56,10 +64,14 @@ class VideoRecorder:
         self._settings = settings or EncoderSettings()
         self._max_seconds = float(max_seconds)
         self._interval = float(check_interval)
-        self._lock = threading.Lock()
-        self._path: Path | None = None
-        self._stream: BackgroundFile | None = None
+        self._lock = threading.RLock()
+        self._active = False
+        self._base = ""
+        self._segments: list[Path] = []
+        self._stream: BackgroundFile | None = None  # current segment; None while paused
         self._handle: int | None = None
+        self._error: BaseException | None = None
+        self._remove_hooks: Callable[[], None] | None = None
         self._t0 = 0.0
         self._stop = threading.Event()
         self._watch: threading.Thread | None = None
@@ -71,29 +83,85 @@ class VideoRecorder:
         """Upper bound for ``max_seconds`` of video at the configured bitrate."""
         return int(self._max_seconds * self._settings.bitrate / 8)
 
+    @property
+    def segments(self) -> tuple[Path, ...]:
+        with self._lock:
+            return tuple(self._segments)
+
     def start(self, name: str | None = None) -> Path:
         with self._lock:
-            if self._path is not None:
+            if self._active:
                 raise RuntimeError("video is already recording")
-            path = self._data.path(name or self._data.new_name("video"), VIDEO_SUFFIX)
-            # Room for one check interval of video, plus the reserve.
-            self._data.require_free(int(self._interval * self._settings.bitrate / 8) + 1)
-            stream = BackgroundFile(open_new_private(path))  # this sink owns the file
-            try:
-                handle = self._manager.start_video(self._settings, stream)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    stream.close()
-                raise
-            self._path, self._stream, self._handle = path, stream, handle
+            base = name or self._data.new_name("video")
+            if len(base) > MAX_BASE_NAME:
+                raise DataDirError(f"a video name has at most {MAX_BASE_NAME} characters")
+            self._base, self._segments, self._error = base, [], None
+            self.result = None
+            path = self._open_segment()
+            self._active = True
             self._t0 = time.monotonic()
             self._stop.clear()
             self._stopped_by = "user"
+            self._remove_hooks = self._manager.add_still_hooks(self._pause, self._resume)
             self._watch = threading.Thread(
                 target=self._watcher, name="iriskey-video-watch", daemon=True
             )
             self._watch.start()
             return path
+
+    # --- segments (caller holds the lock) ---------------------------------------------
+
+    def _open_segment(self) -> Path:
+        n = len(self._segments)
+        path = self._data.path(self._base if n == 0 else f"{self._base}-s{n}", VIDEO_SUFFIX)
+        # Room for one check interval of video, plus the reserve.
+        self._data.require_free(int(self._interval * self._settings.bitrate / 8) + 1)
+        stream = BackgroundFile(open_new_private(path))  # this sink owns the file
+        try:
+            handle = self._manager.start_video(self._settings, stream)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                stream.close()
+            raise
+        self._segments.append(path)
+        self._stream, self._handle = stream, handle
+        return path
+
+    def _close_segment(self) -> None:
+        """Stop the encoder (on the capture thread), then drain and close the file here,
+        off the capture thread (ISSUE-024). Errors are kept for the result."""
+        stream, handle = self._stream, self._handle
+        self._stream, self._handle = None, None
+        if stream is None or handle is None:
+            return
+        try:
+            self._manager.stop_video(handle)
+        except Exception as exc:  # noqa: BLE001 - reported in the result
+            self._error = self._error or exc
+        try:
+            stream.close()
+        except OSError as exc:
+            self._error = self._error or exc
+
+    # --- still hooks (D17; called by the CaptureManager on the still caller's thread) ---
+
+    def _pause(self) -> None:
+        with self._lock:
+            if self._active:
+                self._close_segment()
+
+    def _resume(self) -> None:
+        with self._lock:
+            if not self._active or self._stream is not None:
+                return
+            try:
+                self._open_segment()
+            except Exception as exc:  # noqa: BLE001 - the video ends; the result says why
+                self._error = self._error or exc
+                self._stopped_by = "resume_failed"
+                self._end()
+
+    # --- watch and stop ---------------------------------------------------------------
 
     def _watcher(self) -> None:
         while not self._stop.wait(self._interval):
@@ -111,8 +179,10 @@ class VideoRecorder:
                 except DiskSpaceError:
                     reason = "disk_space"
             if reason is not None:
-                self._stopped_by = reason
-                self._finish()
+                with self._lock:
+                    if self._active:
+                        self._stopped_by = reason
+                        self._end()
                 return
 
     def stop(self) -> VideoResult | None:
@@ -121,28 +191,25 @@ class VideoRecorder:
         watch = self._watch
         if watch is not None and watch is not threading.current_thread():
             watch.join(self._interval + 10)
-        self._finish()
+        with self._lock:
+            if self._active:
+                self._end()
         return self.result
 
-    def _finish(self) -> None:
-        """Stop the encoder (on the capture thread), then drain and close the file here,
-        off the capture thread (ISSUE-024). Errors go into the result."""
-        with self._lock:
-            path, stream, handle = self._path, self._stream, self._handle
-            self._path, self._stream, self._handle = None, None, None
-            if path is None or stream is None or handle is None:
-                return
-            seconds = time.monotonic() - self._t0
-            error: BaseException | None = None
-            try:
-                self._manager.stop_video(handle)
-            except Exception as exc:  # noqa: BLE001 - reported in the result
-                error = exc
-            try:
-                stream.close()
-            except OSError as exc:
-                error = error or exc
-            size = path.stat().st_size if path.exists() else 0
-            self.result = VideoResult(
-                path, seconds, size, self._stopped_by, None if error is None else error_text(error)
-            )
+    def _end(self) -> None:
+        """Caller holds the lock: close the current segment and build the result."""
+        self._active = False
+        self._stop.set()
+        if self._remove_hooks is not None:
+            self._remove_hooks()
+            self._remove_hooks = None
+        self._close_segment()
+        size = sum(p.stat().st_size for p in self._segments if p.exists())
+        self.result = VideoResult(
+            path=self._segments[0],
+            seconds=time.monotonic() - self._t0,
+            size_bytes=size,
+            stopped_by=self._stopped_by,
+            error=None if self._error is None else error_text(self._error),
+            segments=tuple(self._segments),
+        )
