@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-028 — A manual test's `pgrep -f` matched its own SSH shell
+- Date: 2026-12-14 · Sprint/Task: S2/P1-T8 (manual test) · Severity: low · Status: fixed (procedure)
+- Symptom: a one-off check over SSH ran `pgrep -f "iriskey supervise"` and then `kill -TERM` on the result, to stop the supervisor. The pattern also matched the `bash -c` command line of the SSH session itself, so the kill ended that shell (exit 255) and the supervisor and its child kept running.
+- Root cause: `pgrep -f` matches the full command line of every process, including the shell whose command contains the pattern.
+- Fix / workaround: list with `ps -eo pid,ppid,args | grep -E "[i]riskey ..."` (the bracket trick does not match itself), check the PIDs are the ones this session started, then signal those exact PIDs. Both leftover processes (supervisor and child, started by the test) were found this way and the test was repeated correctly. Runtime code never signals processes (gate X1-kill).
+- Regression test: n/a: manual procedure (same family as ISSUE-009, ISSUE-017).
+- Evidence: physical camera.
+
 ### ISSUE-027 — P1-T7 review findings (IPv4-mapped wildcard, stop retry hid a stall, orphan encoder after a late start)
 - Date: 2026-12-14 · Sprint/Task: S2/P1-T7 · Severity: medium · Status: fixed (2 items deferred, below)
 - Symptom: read-only reviews of `sprint2/p1-t7`. `code-reviewer`: 0 critical/high, 3 medium, 10 low. `architecture-reviewer`: 0 critical/high, 4 medium, 6 low.
