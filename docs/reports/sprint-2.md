@@ -87,9 +87,8 @@ layer rule (P4-T1).
 
 ## Issues in this sprint
 ISSUE-023 … ISSUE-031 (P1-T6: 023–025; P1-T7: 026, 027, 031; P1-T8: 028–030). Open: **ISSUE-026**
-(the preview encoder costs a few fps; decide in P2-T1 with ISSUE-015); **ISSUE-031** (the Pi's
-host name is in pushed history of `sprint2/p1-t7`; fixed in the tree, removing it from history
-needs your decision).
+(the preview encoder costs a few fps; decide in P2-T1 with ISSUE-015); **ISSUE-031** closed
+(fixed in the tree; the user decided on 2026-12-15 to keep the old commits as they are).
 
 ## Notes
 - No `sudo`, `apt`, boot or system change on the Pi. No force-push, no history rewrite, nothing merged into `main`.
@@ -98,6 +97,6 @@ needs your decision).
 
 ## Open items for the user
 - Sprint 2, A13 and A14 approved 2026-12-15.
-- ISSUE-031: keep the Pi's host name in the branch history, or rewrite and force-push the stack.
+- ISSUE-031: closed 2026-12-15, history kept (user decision).
 - ISSUE-015 / ISSUE-026: decide after P2-T1 (frame rate; preview encoder cost).
 - Sprint 0 leftovers: apt audit (ISSUE-013), SSH password login, the old laptop's key, D12.
