@@ -24,8 +24,7 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, BinaryIO, TypeVar
 
 from iriskey.camera.capabilities import (
     CapabilityError,
@@ -38,6 +37,7 @@ from iriskey.camera.source import (
     EndOfStream,
     SourceError,
     SourceFailedError,
+    SourceInfo,
     SourceNotStartedError,
     SourceStoppedError,
 )
@@ -74,7 +74,7 @@ class CaptureManager:
     ) -> None:
         if not 0 < read_timeout <= 1:
             raise ValueError("read_timeout must be in (0, 1] s")
-        self.source = source
+        self._source = source  # private: sinks never touch the source (A11, ISSUE-024)
         self.bus = bus
         self._read_timeout = read_timeout
         self._stall_timeout = (
@@ -94,7 +94,7 @@ class CaptureManager:
     # --- lifecycle --------------------------------------------------------------------
 
     def start(self) -> None:
-        if not self.source.is_running:
+        if not self._source.is_running:
             raise SourceNotStartedError("start the source (owned_camera) before the manager")
         with self._lock:
             if self._thread is not None:
@@ -111,13 +111,30 @@ class CaptureManager:
             return
         thread.join(timeout)
         if thread.is_alive():
-            self.source.stop()
+            self._source.stop()
             thread.join(timeout)
+
+    def wait(self, timeout: float | None = None) -> BaseException | None:
+        """Wait until the loop ends (stop, end of stream or failure); return the error
+        or None. For the owner (P1-T8): on an error emit ``camera_error`` and exit (A12).
+        Raises TimeoutError if the loop is still running after ``timeout``."""
+        thread = self._thread
+        if thread is None:
+            raise RuntimeError("the manager was never started")
+        thread.join(timeout)
+        if thread.is_alive():
+            raise TimeoutError("capture loop is still running")
+        return self._error
 
     @property
     def running(self) -> bool:
         thread = self._thread
         return thread is not None and thread.is_alive() and not self._stop.is_set()
+
+    @property
+    def info(self) -> SourceInfo:
+        """The source's output (size, applied frame rate, name)."""
+        return self._source.info
 
     @property
     def error(self) -> BaseException | None:
@@ -137,13 +154,14 @@ class CaptureManager:
     # --- the loop ---------------------------------------------------------------------
 
     def _run(self) -> None:
-        fps = self.source.info.fps
         last_frame = time.monotonic()
         try:
             while not self._stop.is_set():
-                self._serve_calls()
+                if self._serve_calls():
+                    # A still or encoder start may take seconds: not a stall (ISSUE-024).
+                    last_frame = time.monotonic()
                 try:
-                    frame = self.source.read(timeout=self._read_timeout)
+                    frame = self._source.read(timeout=self._read_timeout)
                 except TimeoutError:
                     if time.monotonic() - last_frame > self._stall_timeout:
                         raise SourceFailedError(  # noqa: B904 - the timeout is the cause
@@ -151,7 +169,7 @@ class CaptureManager:
                         )
                     continue
                 last_frame = time.monotonic()
-                self._count(frame, fps)
+                self._count(frame)
                 if self._on_frame is not None:
                     self._on_frame(frame)
                 self.bus.publish(frame)
@@ -164,21 +182,25 @@ class CaptureManager:
             self._fail_calls(self._error or CaptureStoppedError("capture stopped"))
             self.bus.close()
 
-    def _count(self, frame: Frame, fps: float) -> None:
+    def _count(self, frame: Frame) -> None:
+        fps = self._source.info.fps  # the applied rate is known after the first frame
         if self._last_ts is not None and fps > 0:
             if frame.sensor_ts_ns - self._last_ts > GAP_FACTOR * 1e9 / fps:
                 self._gaps += 1
         self._last_ts = frame.sensor_ts_ns
         self._frames += 1
 
-    def _serve_calls(self) -> None:
+    def _serve_calls(self) -> bool:
+        """Run queued calls; True if at least one ran."""
+        ran = False
         while True:
             try:
                 fn, future = self._calls.get_nowait()
             except queue.Empty:
-                return
+                return ran
             if not future.set_running_or_notify_cancel():
                 continue
+            ran = True
             try:
                 future.set_result(fn())
             except BaseException as exc:  # noqa: BLE001 - handed to the caller
@@ -214,31 +236,36 @@ class CaptureManager:
             raise TimeoutError(f"capture thread did not run the call within {timeout} s") from None
 
     def supports(self, capability: type) -> bool:
-        return isinstance(self.source, capability)
+        return isinstance(self._source, capability)
 
     def _encoder(self) -> EncoderCapable:
-        if not isinstance(self.source, EncoderCapable):
-            raise CapabilityError(f"{self.source.info.name} has no hardware encoder")
-        return self.source
+        if not isinstance(self._source, EncoderCapable):
+            raise CapabilityError(f"{self._source.info.name} has no hardware encoder")
+        return self._source
 
-    def start_video(self, path: Path, settings: EncoderSettings, timeout: float = 5.0) -> None:
+    def start_video(self, settings: EncoderSettings, output: BinaryIO, timeout: float = 5.0) -> int:
+        """Start a hardware encoder into ``output`` (owned by the caller); return its handle."""
         encoder = self._encoder()
-        self.call(lambda: encoder.start_encoder(path, settings), timeout)
+        return self.call(lambda: encoder.start_encoder(settings, output), timeout)
 
-    def stop_video(self, timeout: float = 5.0) -> None:
+    def stop_video(self, handle: int, timeout: float = 5.0) -> None:
+        """Stop that encoder. The caller then closes its output (not on this thread)."""
         encoder = self._encoder()
-        if not self.running:
-            return  # the source's close stopped the encoder and closed the file
-        self.call(encoder.stop_encoder, timeout)
+        thread = self._thread
+        if thread is None or not thread.is_alive():
+            # No reader left, so nothing races the source: stop it directly (ISSUE-024).
+            encoder.stop_encoder(handle)
+            return
+        self.call(lambda: encoder.stop_encoder(handle), timeout)
 
     @property
     def video_running(self) -> bool:
-        return isinstance(self.source, EncoderCapable) and self.source.encoder_running
+        return isinstance(self._source, EncoderCapable) and self._source.encoders_running > 0
 
     def capture_still(self, timeout: float = 5.0) -> Frame:
-        if not isinstance(self.source, StillCapable):
-            raise CapabilityError(f"{self.source.info.name} cannot take stills")
-        still_source = self.source
+        if not isinstance(self._source, StillCapable):
+            raise CapabilityError(f"{self._source.info.name} cannot take stills")
+        still_source = self._source
 
         def take() -> Frame:
             still = still_source.capture_still(timeout)

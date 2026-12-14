@@ -87,7 +87,7 @@ class StillWriter:
         meta = self._data.path(name, ".json")
         if image.exists() or meta.exists():
             raise FileExistsError(f"still {name} already exists")
-        info = self._manager.source.info
+        info = self._manager.info
         # The still mode is larger than the video mode: plan for the largest IMX708 mode.
         self._data.require_free(max(info.width * info.height, 4608 * 2592) + META_BYTES)
         still = self._manager.capture_still(timeout)

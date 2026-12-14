@@ -12,8 +12,7 @@ call never races ``read()``. Sinks ask the CaptureManager, never the source.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import BinaryIO, Protocol, runtime_checkable
 
 from iriskey.camera.source import SourceError
 from iriskey.core.frame import Frame
@@ -54,26 +53,29 @@ class EncoderSettings:
 
 @runtime_checkable
 class EncoderCapable(Protocol):
-    """Hardware H.264 video of the source's own stream, written as MPEG-TS.
+    """Hardware H.264 of the source's own stream into a caller-owned output stream.
 
-    MPEG-TS needs no index at the end, so a file cut by a crash or power loss still
-    plays. The file is written by a background thread (``core.background_file``): the
-    camera never waits for the SD card (ISSUE-023)."""
+    The caller (a sink) opens the output: a file inside the data root (recorder video,
+    via ``core.background_file`` so the camera never waits for the SD card, ISSUE-023)
+    or later a network stream (P1-T7 preview). The camera layer never chooses a path.
+    The container is MPEG-TS: no index at the end, so a file cut by a crash still plays.
+    Each start returns a handle; several encoders may run if the source allows it.
+    """
 
     @property
-    def encoder_running(self) -> bool:
-        """True between start_encoder() and stop_encoder()."""
+    def encoders_running(self) -> int:
+        """How many encoders run now."""
         ...
 
-    def start_encoder(self, path: Path, settings: EncoderSettings) -> None:
-        """Create ``path`` (new file, 0600, never overwritten) and start encoding into it.
-        The caller checks that ``path`` is inside the data root. Raises CapabilityError if
-        already encoding, SourceFailedError if the encoder fails."""
+    def start_encoder(self, settings: EncoderSettings, output: BinaryIO) -> int:
+        """Start encoding into ``output``; return a handle for stop_encoder(). Raises
+        CapabilityError if no encoder is free or it fails to start (the camera is fine)."""
         ...
 
-    def stop_encoder(self) -> None:
-        """Stop encoding, drain and close the file. No-op if not encoding. Raises
-        CapabilityIOError if the file could not be written completely."""
+    def stop_encoder(self, handle: int) -> None:
+        """Stop that encoder. Does **not** close ``output``: the caller closes it, off the
+        capture thread (closing drains the queue to the card, ISSUE-024). No-op for an
+        unknown handle or a closed camera (its close stopped every encoder)."""
         ...
 
 

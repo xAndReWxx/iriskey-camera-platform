@@ -26,7 +26,7 @@ from pathlib import Path
 
 from iriskey.camera.source import SourceInfo
 from iriskey.core.bus import FrameBus, Subscription
-from iriskey.core.recording import ReplayWriter
+from iriskey.core.recording import ReplayWriter, error_text
 from iriskey.sinks.datadir import DataDir
 
 DEFAULT_MAX_SECONDS = 5.0  # D16
@@ -211,6 +211,6 @@ class RawBurstRecorder:
             else (last_ts - first_ts) / 1e9,
             ended_early=ended_early,
             max_queued_bytes=stats.max_depth * self._info.width * self._info.height,
-            error=None if error is None else f"{type(error).__name__}: {error}",
+            error=None if error is None else error_text(error),
         )
         burst._done.set()

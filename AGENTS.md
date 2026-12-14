@@ -12,9 +12,9 @@ The platform **reports** events; it never controls a door or lock.
 ## Current status
 | | |
 |---|---|
-| Phase | Sprint 1 (camera core) **approved 2026-12-14**; Sprint 2 next |
-| Current sprint / task | Sprint 1: P1-T1, P1-T2 approved; P1-T3 (ownership), P1-T4 (FrameBus), P1-T5 (replay) done, reviewed, gate PASS on laptop and Pi, **approved 2026-12-14** (`docs/reports/sprint-1.md`, branch `sprint1/p1-t5`, stacked). Decisions A6–A12 approved 2026-12-14. Open: 120 fps mode delivers ~78 fps (ISSUE-015, decide after P2-T1). Next: Sprint 2 starts with P1-T6 (recorder; uses A11) |
-| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py`; `core.Frame`, `camera.CameraSource` port (contract in `camera/source.py`), `camera.SyntheticSource`; `camera.Picamera2Source` + validated YAML profiles in `config/profiles/` (eye-120, wide-56, full-14); `camera.ownership.owned_camera` (lock, busy check, signal/atexit cleanup; the real camera starts only inside it); `core.bus.FrameBus`; `camera.replay_source` (FileReplaySource + ReplayWriter) |
+| Phase | Sprint 1 (camera core) **approved 2026-12-14**; **Sprint 2 in progress** |
+| Current sprint / task | Sprint 2: **P1-T6** (recorder, H.264 video, stills) built on branch `sprint2/p1-t6` (stacked on `sprint1/p1-t5`); target **D16** (H.264 always + raw Y bursts ≤ 5 s in RAM); 5-min acceptance PASS on the Pi (0 recorder drops, `docs/reports/p1-t6.md`); ISSUE-023 (camera stall from SD writes) fixed. Open: 120 fps mode delivers ~78 fps (ISSUE-015, decide after P2-T1). Next: P1-T7 (preview stream) |
+| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py`; `core.Frame`, `camera.CameraSource` port (contract in `camera/source.py`), `camera.SyntheticSource`; `camera.Picamera2Source` + validated YAML profiles in `config/profiles/` (eye-120, wide-56, full-14); `camera.ownership.owned_camera` (lock, busy check, signal/atexit cleanup; the real camera starts only inside it); `core.bus.FrameBus`; `camera.replay_source` (FileReplaySource + ReplayWriter); `camera.capabilities` (EncoderCapable, StillCapable, A11), `camera.capture.CaptureManager` (single owner), `core.recording` (format + writer, `.partial`, data-root check), `core.background_file`, `sinks/` (DataDir, RawBurstRecorder, VideoRecorder MPEG-TS, StillWriter PGM) |
 | Last updated | 2026-12-14 |
 
 ## Where things are
@@ -67,3 +67,4 @@ The platform **reports** events; it never controls a door or lock.
 | Dependency audit (S2) | `.venv/bin/pip-audit -r requirements.lock` |
 | Sprint gate (S1–S9 + tests) | `scripts/sprint_gate.sh --sprint <n> [--markdown docs/reports/sprint-<n>-gate.md]` (laptop: run with `sh`; S5/S6 and extras only on the Pi; allowed ports in `pyproject.toml` `[tool.iriskey.gate]`) |
 | Camera check | `ssh <pi-user>@<pi-host> rpicam-hello --list-cameras` |
+| Recorder acceptance (Pi, D16) | `.venv/bin/python scripts/recorder_acceptance.py --minutes 5 --burst-seconds 5` (prints JSON; deletes its recordings) |

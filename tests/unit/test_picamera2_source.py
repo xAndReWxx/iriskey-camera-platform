@@ -8,14 +8,13 @@ another thread, stop() can cancel pending jobs, make_array() returns a copy.
 from __future__ import annotations
 
 import gc
+import io
 import os
-import stat
 import sys
 import threading
 import time
 import weakref
 from concurrent.futures import CancelledError
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -200,14 +199,15 @@ class FakePicamera2:
         self.calls.append("start_encoder")
         if self.fail_on == "encoder":
             raise RuntimeError("encoder failed")
-        self._encoders = {encoder}
-        output.stream.write(b"mp4-header")
+        self._encoders = self._encoders | {encoder}
+        output.stream.write(b"ts-start;")
 
     def stop_encoder(self, encoders: Any = None) -> None:
         self.calls.append("stop_encoder")
-        for encoder in list(self._encoders):
-            encoder.output.stream.write(b"mp4-trailer")
-        self._encoders = set()
+        stopping = set(self._encoders) if encoders is None else {encoders}
+        for encoder in stopping:
+            encoder.output.stream.write(b"ts-end;")
+        self._encoders = self._encoders - stopping
 
     def create_still_configuration(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append("create_still")
@@ -932,50 +932,62 @@ def test_source_implements_both_capabilities() -> None:
     assert isinstance(source, StillCapable)
 
 
-def test_encoder_writes_a_new_private_file_and_finishes_it(tmp_path: Path) -> None:
+def test_encoder_writes_into_the_callers_stream_and_stops_by_handle() -> None:
     fake = FakePicamera2()
-    path = tmp_path / "v.mp4"
+    out = io.BytesIO()
     with _cap_source(fake) as source:
-        source.start_encoder(path, EncoderSettings(bitrate=1_000_000, frame_skip=3))
-        assert source.encoder_running
-        with pytest.raises(CapabilityError):
-            source.start_encoder(tmp_path / "w.mp4", EncoderSettings())
+        handle = source.start_encoder(EncoderSettings(bitrate=1_000_000, frame_skip=3), out)
+        assert source.encoders_running == 1
+        with pytest.raises(CapabilityError, match="at most 1"):
+            source.start_encoder(EncoderSettings(), io.BytesIO())
         source.read(timeout=1)
-        source.stop_encoder()
-        assert not source.encoder_running
-        source.stop_encoder()  # no-op
-    assert path.read_bytes() == b"mp4-headermp4-trailer"
-    if POSIX:
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        source.stop_encoder(handle)
+        assert source.encoders_running == 0
+        source.stop_encoder(handle)  # no-op
+    assert out.getvalue() == b"ts-start;ts-end;"
+    assert not out.closed  # the caller owns and closes the stream
 
 
-def test_encoder_never_overwrites(tmp_path: Path) -> None:
-    path = tmp_path / "v.mp4"
-    path.write_bytes(b"old")
-    with _cap_source(FakePicamera2()) as source, pytest.raises(FileExistsError):
-        source.start_encoder(path, EncoderSettings())
-    assert path.read_bytes() == b"old"
+def test_two_encoders_when_allowed() -> None:
+    fake = FakePicamera2()
+    a, b = io.BytesIO(), io.BytesIO()
+    with _cap_source(fake, max_encoders=2) as source:
+        ha = source.start_encoder(EncoderSettings(), a)
+        hb = source.start_encoder(EncoderSettings(), b)
+        assert ha != hb and source.encoders_running == 2
+        source.stop_encoder(ha)
+        assert source.encoders_running == 1
+    assert a.getvalue() == b"ts-start;ts-end;"
+    assert b.getvalue() == b"ts-start;ts-end;"  # the close stopped the second one
 
 
-def test_encoder_failure_is_a_source_failure_and_closes_the_file(tmp_path: Path) -> None:
+def test_encoder_start_failure_is_a_capability_error() -> None:
+    """The camera is fine: the capture loop must not end (ISSUE-024)."""
     fake = FakePicamera2(fail_on="encoder")
     with _cap_source(fake) as source:
-        with pytest.raises(SourceFailedError, match="encoder"):
-            source.start_encoder(tmp_path / "v.mp4", EncoderSettings())
-        assert not source.encoder_running
+        with pytest.raises(CapabilityError, match="encoder"):
+            source.start_encoder(EncoderSettings(), io.BytesIO())
+        assert source.encoders_running == 0
+        source.read(timeout=1)
 
 
-def test_stop_finishes_a_running_video(tmp_path: Path) -> None:
-    """A signal or failure stops the camera: the MP4 trailer is still written."""
+def test_stop_finishes_a_running_video() -> None:
+    """A signal or failure stops the camera: the encoders are stopped first."""
     fake = FakePicamera2()
-    path = tmp_path / "v.mp4"
+    out = io.BytesIO()
     source = _cap_source(fake)
     source.start()
-    source.start_encoder(path, EncoderSettings())
+    handle = source.start_encoder(EncoderSettings(), out)
     source.stop()
     assert fake.calls.index("stop_encoder") < fake.calls.index("stop")
-    assert path.read_bytes() == b"mp4-headermp4-trailer"
-    assert not source.encoder_running
+    assert out.getvalue() == b"ts-start;ts-end;"
+    assert source.encoders_running == 0
+    source.stop_encoder(handle)  # after the close: no-op
+
+
+def test_max_encoders_is_validated() -> None:
+    with pytest.raises(ValueError):
+        _cap_source(FakePicamera2(), max_encoders=0)
 
 
 def test_still_returns_the_full_y_plane_and_switches_back() -> None:
@@ -992,11 +1004,11 @@ def test_still_returns_the_full_y_plane_and_switches_back() -> None:
     assert fake.still_config["main"]["size"] == (4608, 2592)
 
 
-def test_still_without_still_profile_or_while_encoding_is_refused(tmp_path: Path) -> None:
+def test_still_without_still_profile_or_while_encoding_is_refused() -> None:
     with _source(FakePicamera2()) as plain, pytest.raises(CapabilityError, match="still_profile"):
         plain.capture_still(timeout=1)
     with _cap_source(FakePicamera2()) as source:
-        source.start_encoder(tmp_path / "v.mp4", EncoderSettings())
+        source.start_encoder(EncoderSettings(), io.BytesIO())
         with pytest.raises(CapabilityError, match="video"):
             source.capture_still(timeout=1)
 
@@ -1025,12 +1037,12 @@ def test_still_failure_is_a_source_failure() -> None:
             source.capture_still(timeout=1)
 
 
-def test_capabilities_need_a_started_source(tmp_path: Path) -> None:
+def test_capabilities_need_a_started_source() -> None:
     source = _cap_source(FakePicamera2())
     with pytest.raises(SourceNotStartedError):
         source.capture_still(timeout=1)
     with pytest.raises(SourceNotStartedError):
-        source.start_encoder(tmp_path / "v.mp4", EncoderSettings())
+        source.start_encoder(EncoderSettings(), io.BytesIO())
 
 
 @pytest.mark.parametrize(

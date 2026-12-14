@@ -146,3 +146,20 @@ def test_salvage_still_rejects_bad_records(tmp_path: Path) -> None:
         f.write(b'{"index":0,"sensor_ts_ns":1,"metadata":{}}\n')  # goes backwards
     with FileReplaySource(partial, salvage=True) as source, pytest.raises(ReplayFormatError):
         list(source)
+
+
+def test_error_inside_with_keeps_the_recording_partial(tmp_path: Path) -> None:
+    """ISSUE-024: a failed body must not give a torn recording its final name."""
+    with pytest.raises(RuntimeError), _writer(tmp_path / "rec") as writer:
+        writer.write(_frame(0))
+        raise RuntimeError("boom")
+    assert (tmp_path / "rec.partial").is_dir()
+    assert not (tmp_path / "rec").exists()
+
+
+def test_error_text_never_contains_a_path(tmp_path: Path) -> None:
+    from iriskey.core.recording import error_text
+
+    exc = OSError(2, "No such file or directory", str(tmp_path / "secret"))
+    assert error_text(exc) == "FileNotFoundError: [Errno 2] No such file or directory"
+    assert error_text(ValueError("bad\nvalue")) == "ValueError: badvalue"

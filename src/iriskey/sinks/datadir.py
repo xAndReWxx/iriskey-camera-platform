@@ -14,6 +14,7 @@ from __future__ import annotations
 import itertools
 import os
 import re
+import secrets
 import shutil
 import stat
 import threading
@@ -22,7 +23,7 @@ from pathlib import Path
 
 from iriskey.core.recording import inside_data_root
 
-NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 DEFAULT_RESERVE = 1024**3  # bytes always left free on the card
 
 
@@ -64,7 +65,7 @@ class DataDir:
     def path(self, name: str, suffix: str = "") -> Path:
         """``<root>/<name><suffix>`` after checking the name; never outside the root."""
         if not isinstance(name, str) or not NAME_RE.fullmatch(name):
-            raise DataDirError("names may use only letters, digits, '_' and '-' (max 64)")
+            raise DataDirError("names may use only letters, digits, '_' and '-' (max 80)")
         if suffix and not re.fullmatch(r"\.[a-z0-9]{1,8}", suffix):
             raise DataDirError(f"bad suffix {suffix!r}")
         candidate = self.root / f"{name}{suffix}"
@@ -72,12 +73,15 @@ class DataDir:
         return candidate
 
     def new_name(self, kind: str) -> str:
-        """A unique, sortable name: ``<kind>-YYYYmmddTHHMMSSZ-<n>`` (no host or user)."""
+        """A unique, sortable name: ``<kind>-YYYYmmddTHHMMSSZ-<n>-<random>`` (no host or
+        user). The random part keeps names unique across DataDir objects and restarts
+        within the same second (ISSUE-024)."""
         if not NAME_RE.fullmatch(kind):
             raise DataDirError(f"bad kind {kind!r}")
         with self._lock:
             n = next(self._counter)
-        return f"{kind}-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{n}"
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        return f"{kind}-{stamp}-{n}-{secrets.token_hex(3)}"
 
     def free_bytes(self) -> int:
         return shutil.disk_usage(self.root).free

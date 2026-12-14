@@ -108,6 +108,17 @@ def safe_metadata(metadata: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
     return kept, skipped
 
 
+def error_text(exc: BaseException) -> str:
+    """Type and reason of an error for results and events: never a path or user name
+    (an ``OSError`` message names its files; only errno and strerror are kept)."""
+    if isinstance(exc, OSError) and exc.strerror:
+        return f"{type(exc).__name__}: [Errno {exc.errno}] {exc.strerror}"
+    if isinstance(exc, OSError):
+        return type(exc).__name__
+    text = "".join(ch for ch in str(exc) if ch.isprintable())[:200]
+    return f"{type(exc).__name__}: {text}"
+
+
 def clean_name(value: object) -> str:
     """Names from headers or config are untrusted: printable characters, at most MAX_NAME."""
     text = value if isinstance(value, str) else ""
@@ -312,4 +323,7 @@ class ReplayWriter:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        self.close()
+        if exc_type is not None:
+            self.abort()  # the body failed: the recording may be torn, keep it .partial
+        else:
+            self.close()

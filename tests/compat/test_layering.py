@@ -80,3 +80,27 @@ def test_checker_resolves_every_import_form(source: str, expected: set[str]) -> 
     assert expected <= found
     if expected <= {"core", "camera"}:
         assert found <= {"core", "camera"}
+
+
+def test_every_package_has_a_layer_rule() -> None:
+    """ISSUE-024: a new package (cli/, modules/, events/) must get a rule here first."""
+    packages = {p.name for p in PKG.iterdir() if p.is_dir() and (p / "__init__.py").exists()}
+    missing = packages - set(ALLOWED)
+    assert not missing, f"no layer rule for iriskey.{sorted(missing)}"
+
+
+def test_picamera2_is_imported_only_by_its_adapter() -> None:
+    """A11: nothing but the adapter touches Picamera2 (the single owner)."""
+    adapter = PKG / "camera" / "picamera2_source.py"
+    for path in sorted(PKG.rglob("*.py")):
+        if path == adapter:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module]
+            assert not any(n.split(".")[0] == "picamera2" for n in names), (
+                f"{path.relative_to(PKG)} imports picamera2"
+            )

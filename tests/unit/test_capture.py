@@ -5,9 +5,11 @@ Evidence: synthetic.
 
 from __future__ import annotations
 
+import io
 import threading
 import time
 from pathlib import Path
+from typing import BinaryIO
 
 import numpy as np
 import pytest
@@ -28,26 +30,29 @@ class CapableSource(SyntheticSource):
     def __init__(self, **kwargs: object) -> None:
         super().__init__(W, H, 120.0, realtime=True, **kwargs)  # type: ignore[arg-type]
         self.threads: list[str] = []
-        self._encoding: Path | None = None
+        self._outputs: dict[int, BinaryIO] = {}
         self.still_error: BaseException | None = None
+        self.still_delay = 0.0
 
     @property
-    def encoder_running(self) -> bool:
-        return self._encoding is not None
+    def encoders_running(self) -> int:
+        return len(self._outputs)
 
-    def start_encoder(self, path: Path, settings: EncoderSettings) -> None:
+    def start_encoder(self, settings: EncoderSettings, output: BinaryIO) -> int:
         self.threads.append(threading.current_thread().name)
-        if self._encoding is not None:
+        if self._outputs:
             raise CapabilityError("already encoding")
-        path.write_bytes(b"video")
-        self._encoding = path
+        output.write(b"video")
+        self._outputs[1] = output
+        return 1
 
-    def stop_encoder(self) -> None:
+    def stop_encoder(self, handle: int) -> None:
         self.threads.append(threading.current_thread().name)
-        self._encoding = None
+        self._outputs.pop(handle, None)
 
     def capture_still(self, timeout: float) -> Frame:
         self.threads.append(threading.current_thread().name)
+        time.sleep(self.still_delay)
         if self.still_error is not None:
             raise self.still_error
         return Frame(index=0, sensor_ts_ns=1, pixels=np.zeros((4, 6), np.uint8))
@@ -76,9 +81,9 @@ def test_capability_calls_run_on_the_capture_thread(tmp_path: Path) -> None:
     source = CapableSource()
     with source, CaptureManager(source, FrameBus()) as manager:
         assert manager.supports(EncoderCapable)
-        manager.start_video(tmp_path / "v.mp4", EncoderSettings())
+        handle = manager.start_video(EncoderSettings(), io.BytesIO())
         assert manager.video_running
-        manager.stop_video()
+        manager.stop_video(handle)
         manager.capture_still()
     assert source.threads == ["iriskey-capture"] * 3
     assert manager.stats().stills == 1
@@ -90,7 +95,7 @@ def test_plain_source_has_no_capabilities(tmp_path: Path) -> None:
             with pytest.raises(CapabilityError):
                 manager.capture_still()
             with pytest.raises(CapabilityError):
-                manager.start_video(tmp_path / "v.mp4", EncoderSettings())
+                manager.start_video(EncoderSettings(), io.BytesIO())
 
 
 def test_capability_error_keeps_the_loop_running() -> None:
@@ -181,3 +186,61 @@ def test_call_timeout_does_not_run_the_call_later() -> None:
         blocker.join()
         time.sleep(0.1)
     assert ran == []
+
+
+def test_a_slow_still_is_not_a_stall() -> None:
+    """ISSUE-024: a still longer than stall_timeout, then late frames: still running."""
+
+    class LateAfterStill(CapableSource):
+        late_once = False
+
+        def read(self, timeout: float | None = None) -> Frame:
+            if self.late_once:
+                self.late_once = False
+                time.sleep(timeout or 0)
+                raise TimeoutError
+            return super().read(timeout)
+
+    source = LateAfterStill()
+    source.still_delay = 0.5
+    with source:
+        manager = CaptureManager(source, FrameBus(), read_timeout=0.05, stall_timeout=0.3)
+        manager.start()
+        try:
+            source.late_once = True
+            manager.capture_still(timeout=2)
+            time.sleep(0.2)
+            assert manager.running and manager.error is None
+        finally:
+            manager.stop()
+
+
+def test_stop_video_works_after_the_loop_ended() -> None:
+    source = CapableSource()
+    with source:
+        manager = CaptureManager(source, FrameBus())
+        manager.start()
+        handle = manager.start_video(EncoderSettings(), io.BytesIO())
+        manager.stop()
+        manager.stop_video(handle)  # no reader left: stopped directly
+        assert source.encoders_running == 0
+
+
+def test_wait_returns_the_error_that_ended_the_loop() -> None:
+    source = CapableSource()
+    source.still_error = SourceFailedError("broken")
+    with source, CaptureManager(source, FrameBus()) as manager:
+        with pytest.raises(SourceFailedError):
+            manager.capture_still()
+        assert isinstance(manager.wait(2), SourceFailedError)
+    fresh = CaptureManager(SyntheticSource(W, H, 120.0), FrameBus())
+    with pytest.raises(RuntimeError):
+        fresh.wait(0)
+
+
+def test_the_source_is_private() -> None:
+    """A11: sinks reach capabilities only through the manager (ISSUE-024)."""
+    with SyntheticSource(W, H, 120.0) as source:
+        manager = CaptureManager(source, FrameBus())
+        assert not hasattr(manager, "source")
+        assert manager.info == source.info

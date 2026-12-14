@@ -9,6 +9,7 @@ import json
 import os
 import re
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -70,7 +71,7 @@ def test_data_root_must_not_be_a_symlink(tmp_path: Path) -> None:
         DataDir(tmp_path / "link")
 
 
-@pytest.mark.parametrize("name", ["../x", "a/b", "", ".hidden", "x" * 65, "a\\b", "a b", "é"])
+@pytest.mark.parametrize("name", ["../x", "a/b", "", ".hidden", "x" * 81, "a\\b", "a b", "é"])
 def test_names_are_strict(data: DataDir, name: str) -> None:
     with pytest.raises(DataDirError):
         data.path(name)
@@ -79,7 +80,7 @@ def test_names_are_strict(data: DataDir, name: str) -> None:
 def test_generated_names_are_unique_and_inside(data: DataDir) -> None:
     a, b = data.new_name("burst"), data.new_name("burst")
     assert a != b
-    assert re.fullmatch(r"burst-\d{8}T\d{6}Z-\d+", a)
+    assert re.fullmatch(r"burst-\d{8}T\d{6}Z-\d+-[0-9a-f]{6}", a)
     assert data.path(a, ".mp4").parent == data.root
 
 
@@ -256,7 +257,7 @@ def test_video_starts_inside_the_data_root_and_stops(data: DataDir) -> None:
         manager.stop()
         source.stop()
     assert result is not None and result.stopped_by == "user" and result.size_bytes == 5
-    assert not source.encoder_running
+    assert source.encoders_running == 0
 
 
 def test_video_stops_at_max_seconds(data: DataDir) -> None:
@@ -271,7 +272,7 @@ def test_video_stops_at_max_seconds(data: DataDir) -> None:
         manager.stop()
         source.stop()
     assert video.result is not None and video.result.stopped_by == "max_seconds"
-    assert not source.encoder_running
+    assert source.encoders_running == 0
 
 
 def test_video_stops_before_the_card_is_full(
@@ -289,7 +290,7 @@ def test_video_stops_before_the_card_is_full(
         manager.stop()
         source.stop()
     assert video.result is not None and video.result.stopped_by == "disk_space"
-    assert not source.encoder_running
+    assert source.encoders_running == 0
 
 
 def test_video_refuses_a_bad_name(data: DataDir) -> None:
@@ -324,3 +325,47 @@ def test_still_is_written_as_pgm_and_json(data: DataDir) -> None:
     if POSIX:
         for path in (result.image, result.meta):
             assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_video_file_is_private_and_closed_off_the_capture_thread(
+    data: DataDir, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-024: the sink owns the file; draining it never runs on the capture thread."""
+    from iriskey.core import background_file
+
+    closers: list[str] = []
+    real_close = background_file.BackgroundFile.close
+
+    def close(self: background_file.BackgroundFile) -> None:
+        closers.append(threading.current_thread().name)
+        real_close(self)
+
+    monkeypatch.setattr(background_file.BackgroundFile, "close", close)
+    source, manager = _capable()
+    try:
+        video = VideoRecorder(manager, data)
+        path = video.start(name="v2")
+        result = video.stop()
+    finally:
+        manager.stop()
+        source.stop()
+    assert result is not None and result.error is None
+    assert path.read_bytes() == b"video"
+    assert closers and "iriskey-capture" not in closers
+    if POSIX:
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_burst_error_text_has_no_path(data: DataDir, monkeypatch: pytest.MonkeyPatch) -> None:
+    def write(self: ReplayWriter, frame) -> None:  # type: ignore[no-untyped-def]
+        raise OSError(28, "No space left on device", str(self.partial_directory))
+
+    monkeypatch.setattr(ReplayWriter, "write", write)
+    source, bus, manager = _capture()
+    try:
+        result = RawBurstRecorder(bus, data, source.info).start(0.2).wait(10)
+    finally:
+        manager.stop()
+        source.stop()
+    assert result.error == "OSError: [Errno 28] No space left on device"
+    assert str(data.root) not in result.error
