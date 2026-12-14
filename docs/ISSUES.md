@@ -119,6 +119,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
   - **native `rpicam-vid --codec yuv420 -o /dev/null` at the same settings: 88.7 fps, 171 gaps > 12.5 ms.**
 - Root cause: mainly the Pi 4 camera pipeline (ISP producing YUV420 at 1536×864×120 ≈ 159 Mpixel/s), not Python: the C++ app shows the same limit. The adapter plus the test loop cost a further ~20 fps (79 vs ~98) through Picamera2's request round trip per frame.
 - Fix / workaround: none yet; outside P1-T2 acceptance (open, configure, metadata, controls). Candidates for P2-T1 (measure) and G1 (decide): (a) take frames from Picamera2's `post_callback` into a bounded queue (removes the per-frame round trip; fits FrameBus P1-T4); (b) bypass the ISP with the raw Bayer stream (unicam only) and build the grey image ourselves; (c) smaller output or lower frame rate; (d) a native capture path (G1 option C/D). Needs a user decision after P2-T1 numbers.
+- Sprint 1 gate runs (2026-12-14, same test, after the ownership hw tests in the same pytest run, Pi 45–52 °C, `throttled=0x0`): eye-120 77.4–78.4 fps (~35 % drops), wide-56 37.1–37.3 fps (~33.5 %), full-14 14.00 fps (0 %): 2–7 % below the P1-T2 numbers. The per-frame read path did not change in Sprint 1; not investigated (temperature, test order, noise). P2-T1 must measure with the `camera-benchmarking` method before any conclusion.
 - Regression test: `tests/hw/test_picamera2_camera.py` prints measured fps and drop % per mode; P2-T1 adds pass/fail thresholds.
 - Evidence: physical camera.
 

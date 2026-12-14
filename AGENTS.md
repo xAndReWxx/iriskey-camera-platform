@@ -12,10 +12,10 @@ The platform **reports** events; it never controls a door or lock.
 ## Current status
 | | |
 |---|---|
-| Phase | Sprint 1 (camera core) in progress |
-| Current sprint / task | Sprint 1 / P1-T1 approved. P1-T2 approved (branch `sprint1/p1-t2`). Open: 120 fps mode delivers ~80–100 fps (ISSUE-015, decide after P2-T1). Next: P1-T3 (camera ownership, cleanup) |
-| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py`; `core.Frame`, `camera.CameraSource` port (contract in `camera/source.py`), `camera.SyntheticSource`; `camera.Picamera2Source` + validated YAML profiles in `config/profiles/` (eye-120, wide-56, full-14) |
-| Last updated | 2026-12-12 |
+| Phase | Sprint 1 (camera core) **implemented; gate passed, waiting for user approval** |
+| Current sprint / task | Sprint 1: P1-T1, P1-T2 approved; P1-T3 (ownership), P1-T4 (FrameBus), P1-T5 (replay) done, reviewed, gate PASS on laptop and Pi (`docs/reports/sprint-1.md`, branch `sprint1/p1-t5`, stacked). User to confirm decisions A6–A12. Open: 120 fps mode delivers ~78 fps (ISSUE-015, decide after P2-T1). Next: Sprint 2 starts with P1-T6 (recorder; uses A11) |
+| Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py`; `core.Frame`, `camera.CameraSource` port (contract in `camera/source.py`), `camera.SyntheticSource`; `camera.Picamera2Source` + validated YAML profiles in `config/profiles/` (eye-120, wide-56, full-14); `camera.ownership.owned_camera` (lock, busy check, signal/atexit cleanup; the real camera starts only inside it); `core.bus.FrameBus`; `camera.replay_source` (FileReplaySource + ReplayWriter) |
+| Last updated | 2026-12-14 |
 
 ## Where things are
 | Need | Location |
@@ -39,7 +39,7 @@ The platform **reports** events; it never controls a door or lock.
 - Camera: Camera Module 3 **NoIR** (`imx708_noir`). Modes: 1536×864 @ 120 fps (crop) · 2304×1296 @ 56 · 4608×2592 @ 14. `LensPosition` 0–32.
 - Stack: `picamera2 0.3.39`, `libcamera 0.8.0+rpt`, `rpicam-apps 1.15.0`.
 - Pi 4 has **one** CSI port. A second camera (doorway) is planned separately.
-- Laptop: Windows 11 (project path in `LOCAL.md`). Python: laptop 3.11, Pi 3.13; code must support `>=3.11` (D13).
+- Laptop: Windows 11 (project path in `LOCAL.md`). Python: laptop 3.13 (since 2026-12-14), Pi 3.13; code must support `>=3.11` (D13).
 
 ## Key decisions (full list in docs/DECISIONS.md)
 - This camera = close-range eye camera only (~10–20 cm rig).
@@ -54,7 +54,7 @@ The platform **reports** events; it never controls a door or lock.
 4. Ask the user when anything is unclear. Do not guess requirements.
 5. Never without explicit approval: `sudo`, `apt`, system/boot config changes, disk formatting, firmware updates.
 6. Never commit or transmit biometric data; never put images/templates in events or logs. The repo is **public**: never commit hostnames, usernames, local paths or secrets (use `LOCAL.md`).
-7. Only one process may own the camera. Before opening it, check for leftover `rpicam-*` processes.
+7. Only one process may own the camera: open it only through `owned_camera()` (lock file `~/.local/state/iriskey/camera.lock`). Before manual camera commands, check for leftover `rpicam-*` processes.
 8. A CSI camera is detected only at boot: reseat the cable with power **off**, then boot.
 9. Use English only: conversation, code, docs and commit messages.
 
