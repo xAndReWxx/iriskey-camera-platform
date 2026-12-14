@@ -58,7 +58,8 @@ def _video_packets(path: Path) -> int | None:
             str(path),
         ]
     )
-    return int(text) if text.isdigit() else None
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    return int(first) if first.strip().isdigit() else None  # MPEG-TS: printed per program
 
 
 def _rss_mb() -> float:

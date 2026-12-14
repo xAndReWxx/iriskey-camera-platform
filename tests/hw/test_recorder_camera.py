@@ -53,10 +53,8 @@ def _video_frames(path: Path) -> int | None:
         text=True,
         check=False,
     )
-    try:
-        return int(out.stdout.strip())
-    except ValueError:
-        return None
+    first = next((line for line in out.stdout.splitlines() if line.strip()), "")
+    return int(first) if first.strip().isdigit() else None  # MPEG-TS: printed per program
 
 
 @pytest.fixture
