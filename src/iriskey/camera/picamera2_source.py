@@ -14,10 +14,24 @@ Threading (contract in camera/source.py; review findings in ISSUE-016):
   called on the reader's own thread (e.g. a signal handler), the reader closes the
   camera itself when it leaves the busy section.
 - camera.stop()/close() run outside the lock (no deadlock with Picamera2's own thread).
+
+Closing and failed opens (ISSUE-019, physical camera):
+- Picamera2.stop() waits, with no time limit, for its event loop, and only wakes the loop
+  when the stop is its only job. A capture job left by a timed-out read() then blocks
+  stop() until a frame arrives, which may be never. So the close cancels pending jobs
+  first (``cancel_all_and_flush``) and runs in a helper thread with a time limit
+  (CLOSE_WAIT_S); stop() raises SourceFailedError if the camera did not close.
+- A failed Picamera2() (e.g. libcamera busy) never registers with Picamera2's
+  CameraManager, so the libcamera manager created while the sensor was busy stays cached
+  and later opens in this process get no frames. After a failed open the cached manager
+  is dropped (when no camera is open in this process), and the open error is not chained
+  to the Picamera2 exception, so no reference keeps the broken manager alive.
 """
 
 from __future__ import annotations
 
+import gc
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -39,6 +53,7 @@ from iriskey.core.frame import Frame
 
 REQUIRED_METADATA = ("SensorTimestamp", "ExposureTime", "AnalogueGain", "LensPosition")
 STOP_WAIT_S = 2.0  # longest stop() waits for a busy reader before closing anyway
+CLOSE_WAIT_S = 5.0  # longest a camera stop+close may take before stop() reports failure
 
 
 def _default_factory() -> Any:
@@ -47,20 +62,55 @@ def _default_factory() -> Any:
     return Picamera2()
 
 
+def _causes(exc: BaseException) -> list[BaseException]:
+    """The exception and its cause chain (at most 10 deep)."""
+    chain: list[BaseException] = []
+    current: BaseException | None = exc
+    while current is not None and len(chain) < 10:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
 def _is_busy(exc: BaseException) -> bool:
     """libcamera reports a camera held by another process as EBUSY in the cause chain."""
-    seen = 0
-    current: BaseException | None = exc
-    while current is not None and seen < 10:
+    for current in _causes(exc):
         text = str(current).lower()
         if "resource busy" in text or "failed to acquire camera" in text:
             return True
-        current = current.__cause__ or current.__context__
-        seen += 1
     return False
 
 
-def _close_camera(camera: Any) -> None:
+def _describe(exc: BaseException) -> str:
+    """The cause chain as text (the exception objects themselves are not kept)."""
+    return " <- ".join(str(e) or type(e).__name__ for e in _causes(exc))
+
+
+def _forget_camera_manager() -> None:
+    """Drop Picamera2's cached libcamera manager after a failed open (ISSUE-019).
+
+    Only when picamera2 is already imported and no camera is open in this process.
+    Uses Picamera2 0.3.39 internals (``Picamera2._cm._cms``); any other shape: no-op.
+    """
+    module = sys.modules.get("picamera2")
+    manager = getattr(getattr(module, "Picamera2", None), "_cm", None)
+    lock = getattr(manager, "_lock", None)
+    if manager is None or lock is None or not hasattr(manager, "_cms"):
+        return
+    with lock:
+        if getattr(manager, "cameras", None):
+            return
+        manager._cms = None
+    gc.collect()  # the failed Picamera2 object is in a reference cycle; free it now
+
+
+def _close_steps(camera: Any) -> None:
+    try:
+        cancel = getattr(camera, "cancel_all_and_flush", None)
+        if cancel is not None:
+            cancel()  # a pending capture job would block Picamera2.stop() (ISSUE-019)
+    except Exception:  # noqa: BLE001, S110 - best effort; stop() still runs
+        pass
     try:
         camera.stop()
     except Exception:  # noqa: BLE001, S110 - best effort; close() still runs
@@ -69,6 +119,30 @@ def _close_camera(camera: Any) -> None:
         camera.close()
     except Exception:  # noqa: BLE001, S110 - nothing more to release
         pass
+
+
+def _close_camera(camera: Any) -> bool:
+    """Stop and close the camera in a helper thread; False if it took over CLOSE_WAIT_S."""
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            _close_steps(camera)
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name="iriskey-camera-close", daemon=True).start()
+    return done.wait(CLOSE_WAIT_S)
+
+
+def _open_error(exc: Exception, step: str) -> SourceFailedError:
+    if _is_busy(exc):
+        return CameraBusyError(
+            "camera is busy: another process holds it (libcamera: resource busy)"
+        )
+    if isinstance(exc, ImportError):
+        return SourceFailedError(f"picamera2 is not available: {exc}")
+    return SourceFailedError(f"camera {step} failed: {_describe(exc)}")
 
 
 class Picamera2Source(CameraSource):
@@ -128,6 +202,7 @@ class Picamera2Source(CameraSource):
         p = self._profile
         step = "open"
         camera: Any = None
+        error: SourceFailedError | None = None
         try:
             camera = self._factory()
             step = "configure"
@@ -140,18 +215,20 @@ class Picamera2Source(CameraSource):
             camera.configure(config)
             step = "start"
             camera.start()
-        except BaseException as exc:
+        except Exception as exc:
             if camera is not None:
                 _close_camera(camera)
-            if isinstance(exc, Exception) and _is_busy(exc):
-                raise CameraBusyError(
-                    "camera is busy: another process holds it (libcamera: resource busy)"
-                ) from exc
-            if isinstance(exc, ImportError):
-                raise SourceFailedError(f"picamera2 is not available: {exc}") from exc
-            if isinstance(exc, Exception):
-                raise SourceFailedError(f"camera {step} failed: {exc}") from exc
+                camera = None
+            error = _open_error(exc, step)
+        except BaseException:
+            if camera is not None:
+                _close_camera(camera)
             raise
+        if error is not None:
+            # Outside the except block: the error does not chain to (and keep alive) the
+            # failed Picamera2 object, so its libcamera manager can be dropped (ISSUE-019).
+            _forget_camera_manager()
+            raise error
         with self._cond:
             if not self._stopped.is_set():
                 self._camera = camera
@@ -165,9 +242,10 @@ class Picamera2Source(CameraSource):
         """Stop and release the camera; safe from any thread, idempotent.
 
         From another thread this returns once the camera is closed (it waits at most
-        STOP_WAIT_S for a busy reader). On the reader's own thread (a signal handler),
-        the close happens when the interrupted read() unwinds: wait for the reader to
-        exit before opening the camera again (P1-T3).
+        STOP_WAIT_S for a busy reader, then at most CLOSE_WAIT_S for the close itself,
+        and raises SourceFailedError if the camera did not close in time). On the
+        reader's own thread (a signal handler), the close happens when the interrupted
+        read() unwinds: wait for the reader to exit before opening the camera again (P1-T3).
         """
         self._stopped.set()
         with self._cond:
@@ -185,9 +263,9 @@ class Picamera2Source(CameraSource):
                 self._cond.wait(remaining)
             camera, self._camera, self._pending = self._camera, None, None
             deferred, self._close_on_exit = self._close_on_exit, None
-        for cam in (camera, deferred):
-            if cam is not None:
-                _close_camera(cam)
+        stuck = [cam for cam in (camera, deferred) if cam is not None and not _close_camera(cam)]
+        if stuck:
+            raise SourceFailedError(f"camera did not close within {CLOSE_WAIT_S} s")
 
     # --- reading --------------------------------------------------------------------
 

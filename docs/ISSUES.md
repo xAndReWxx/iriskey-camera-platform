@@ -20,6 +20,16 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-019 — `Picamera2.stop()` hangs when the 10-cycle hw test closes the camera
+- Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: high · Status: investigating
+- Symptom: full `pytest` on the Pi (commit a5fad52) hung in `tests/hw/test_camera_ownership.py::test_ten_open_read_kill_cycles_never_report_busy`. All 10 helper open/kill cycles passed; the hang came after, when the pytest process itself opened the camera, read one frame and closed it: `owned_camera` → `Picamera2Source.stop()` → `_close_camera()` → `Picamera2.stop()` (`picamera2_source.py:65`). Main thread waiting on a futex, ~0 % CPU for 10 min, libcamera threads alive, camera devices and `camera.lock` still held. Stopped with `kill -ABRT` (pytest faulthandler stack, exit 134); camera free afterwards.
+- Rerun of `tests/hw/test_camera_ownership.py` alone (`-o faulthandler_timeout=120`, `timeout 600`): tests 1–2 pass (busy reported in 7 ms; `rpicam-hello` named in 54 ms, libcamera busy mapped in 317 ms). Test 3 again: all 10 helper cycles pass, then the pytest process's own open logs `/dev/video0: Failed to queue buffer 0..5: Invalid argument` / `Failed to queue buffer for Unicam Image`, `read()` times out (`no frame within 5 s`), and `Picamera2.stop()` blocks in `dispatch_functions` → `job.get_result()` (no timeout) while Picamera2's event-loop thread sits in `select`. `timeout`'s SIGTERM then unwound it through `owned_camera` (`SystemExit: 143`), so the signal cleanup path worked; Pi clean afterwards.
+- Root cause: unknown yet. Two parts: (a) the pytest process gets no frames: buffers cannot be queued. Every fresh helper process got frames in all 10 cycles, so suspect per-process libcamera state: the same pytest process earlier got "Pipeline handler in use by another process" (test 2). (b) our `_close_camera()` calls `Picamera2.stop()` with no time limit; when no frames arrive it never returns, so the camera stays held.
+- Test 3 alone (`-k ten_open`, fresh pytest process): **passes** in 13.6 s; 10 cycles ready 0.78–0.83 s, exit 0.61 s (SIGINT/SIGTERM) / 0.03 s (SIGKILL), rc 130/143/-9; the final open in the pytest process gets frames and closes. So killing helpers does not break the camera; the failure needs an earlier test in the same process (suspect test 2's libcamera "busy").
+- Fix / workaround: —
+- Regression test: —
+- Evidence: physical camera.
+
 ### ISSUE-018 — P1-T3 lock test fails on Windows: killing the venv launcher leaves the real Python holding the lock
 - Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: low · Status: fixed
 - Symptom: on the Windows laptop (Python 3.13.17), `tests/unit/test_ownership.py::test_lock_held_by_another_process_and_freed_when_it_dies` fails: after `child.kill()`, `CameraLock(lock_path).acquire()` raises `CameraBusyError: camera is held by IrisKey process <pid> (lock camera.lock)`. Passes on Linux (cloud sandbox, 3.11 and 3.13).

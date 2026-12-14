@@ -128,6 +128,38 @@ def test_rpicam_program_is_named_and_libcamera_busy_is_mapped(
 
 
 @pytest.mark.hw
+def test_same_process_gets_frames_after_a_libcamera_busy_error(
+    started: list[subprocess.Popen[str]],
+) -> None:
+    """ISSUE-019: a libcamera EBUSY must not leave this process unable to use the camera."""
+    program = shutil.which("rpicam-hello")
+    if program is None:
+        pytest.skip("rpicam-hello not installed")
+    rpicam = subprocess.Popen(  # noqa: S603 - resolved fixed program, no shell
+        [program, "-t", "0", "-n"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    started.append(rpicam)  # type: ignore[arg-type]
+    time.sleep(3.0)  # let it acquire the camera
+    with (
+        pytest.raises(CameraBusyError, match="another process"),
+        owned_camera(Picamera2Source(load_profile(PROFILE)), check_processes=False),
+    ):
+        pytest.fail("must not open")
+    _stop(rpicam)  # type: ignore[arg-type]
+    assert not foreign_camera_processes()
+
+    t0 = time.monotonic()
+    with owned_camera(Picamera2Source(load_profile(PROFILE))) as camera:
+        for _ in range(10):
+            camera.read(timeout=5)
+    elapsed = time.monotonic() - t0
+    print(f"\n[physical camera] after libcamera busy: 10 frames + close in {elapsed:.2f} s")
+    assert elapsed < 10.0
+
+
+@pytest.mark.hw
 def test_ten_open_read_kill_cycles_never_report_busy(
     started: list[subprocess.Popen[str]],
 ) -> None:

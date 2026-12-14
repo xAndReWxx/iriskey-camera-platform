@@ -7,8 +7,11 @@ another thread, stop() can cancel pending jobs, make_array() returns a copy.
 
 from __future__ import annotations
 
+import gc
+import sys
 import threading
 import time
+import weakref
 from concurrent.futures import CancelledError
 from typing import Any
 
@@ -65,12 +68,17 @@ class FakePicamera2:
         stall: bool = False,
         delay: float = 0.0,
         cancel_on_stop: bool = False,
+        stop_waits_for_jobs: bool = False,
         timestamps: list[int] | None = None,
     ) -> None:
         self.fail_on = fail_on
         self.stall = stall
         self.delay = delay
         self.cancel_on_stop = cancel_on_stop
+        # Real Picamera2 0.3.39: stop() waits (no limit) while another job is queued and
+        # no frame arrives (ISSUE-019). Here: it blocks until pending jobs are cancelled.
+        self.stop_waits_for_jobs = stop_waits_for_jobs
+        self.stop_hang = threading.Event()  # set() to let a waiting stop() return
         self.timestamps = timestamps
         self.calls: list[str] = []
         self.config: dict[str, Any] = {}
@@ -147,8 +155,17 @@ class FakePicamera2:
         self.delivered.append(job.request)
         return job.request
 
+    def cancel_all_and_flush(self) -> None:
+        self.calls.append("cancel_all_and_flush")
+        for job in self.jobs:
+            if not job.done.is_set():
+                job.cancelled = True
+                job.done.set()
+
     def stop(self) -> None:
         self.calls.append("stop")
+        if self.stop_waits_for_jobs and any(not job.done.is_set() for job in self.jobs):
+            self.stop_hang.wait(30)
         if self.cancel_on_stop:
             for job in self.jobs:
                 if not job.done.is_set():
@@ -501,3 +518,94 @@ def test_other_open_errors_are_not_busy() -> None:
     with pytest.raises(SourceFailedError) as info:
         Picamera2Source(PROFILE, camera_factory=broken).start()
     assert not isinstance(info.value, CameraBusyError)
+    assert "did not complete" in str(info.value)
+
+
+# --- ISSUE-019: closing never hangs; a failed open does not poison the process -------
+
+
+def test_close_cancels_a_pending_capture_so_stop_does_not_wait_for_a_frame() -> None:
+    fake = FakePicamera2(stall=True, stop_waits_for_jobs=True)
+    source = _source(fake, poll_interval=0.01)
+    source.start()
+    with pytest.raises(TimeoutError):
+        source.read(timeout=0.05)  # leaves the capture job pending, like the Pi run
+    t0 = time.monotonic()
+    source.stop()
+    assert time.monotonic() - t0 < 1.0
+    assert fake.closed
+    assert fake.calls.index("cancel_all_and_flush") < fake.calls.index("stop")
+
+
+def test_stop_reports_a_camera_that_does_not_close_in_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import iriskey.camera.picamera2_source as module
+
+    monkeypatch.setattr(module, "CLOSE_WAIT_S", 0.2)
+    fake = FakePicamera2(stall=True, stop_waits_for_jobs=True)
+    fake.cancel_all_and_flush = lambda: None  # type: ignore[method-assign]  # cancel fails
+    source = _source(fake, poll_interval=0.01)
+    source.start()
+    try:
+        with pytest.raises(TimeoutError):
+            source.read(timeout=0.05)
+        t0 = time.monotonic()
+        with pytest.raises(SourceFailedError, match="did not close within"):
+            source.stop()
+        assert time.monotonic() - t0 < 2.0
+        source.stop()  # idempotent: nothing left to close, no error
+    finally:
+        fake.stop_hang.set()
+
+
+class _FakeManager:
+    def __init__(self, cameras: dict[int, Any]) -> None:
+        self._lock = threading.Lock()
+        self.cameras = cameras
+        self._cms: Any = object()
+
+
+def _fake_picamera2_module(manager: _FakeManager) -> Any:
+    module = type(sys)("picamera2")
+    module.Picamera2 = type("Picamera2", (), {"_cm": manager})  # type: ignore[attr-defined]
+    return module
+
+
+def test_failed_open_drops_the_cached_camera_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _FakeManager(cameras={})
+    monkeypatch.setitem(sys.modules, "picamera2", _fake_picamera2_module(manager))
+    with pytest.raises(CameraBusyError):
+        Picamera2Source(PROFILE, camera_factory=_busy_factory).start()
+    assert manager._cms is None
+
+
+def test_failed_open_keeps_the_manager_while_another_camera_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _FakeManager(cameras={0: object()})
+    kept = manager._cms
+    monkeypatch.setitem(sys.modules, "picamera2", _fake_picamera2_module(manager))
+    with pytest.raises(CameraBusyError):
+        Picamera2Source(PROFILE, camera_factory=_busy_factory).start()
+    assert manager._cms is kept
+
+
+def test_open_error_does_not_keep_the_failed_camera_alive() -> None:
+    alive: list[weakref.ref[Any]] = []
+
+    class FailingCamera:
+        def __init__(self) -> None:
+            self.me = self  # a reference cycle, like Picamera2.helpers
+            alive.append(weakref.ref(self))
+            try:
+                raise RuntimeError("Failed to acquire camera: Device or resource busy")
+            except RuntimeError as cause:
+                raise RuntimeError("Camera __init__ sequence did not complete.") from cause
+
+    with pytest.raises(CameraBusyError) as info:
+        Picamera2Source(PROFILE, camera_factory=FailingCamera).start()
+    assert info.value.__cause__ is None
+    assert info.value.__context__ is None
+    gc.collect()
+    assert alive[0]() is None
