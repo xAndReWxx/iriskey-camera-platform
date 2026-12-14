@@ -4,7 +4,7 @@
 - Branch / commit: `sprint2/p1-t8` @ `3abd988` (code; this report and status docs are committed after it) (stack: `sprint1/p1-t5` → `sprint2/p1-t6` → `sprint2/p1-t7` → `sprint2/p1-t8`; nothing merged into `main`)
 - Gate command: `scripts/sprint_gate.sh --sprint 2`
 - **Result: PASS** on laptop and Pi. No open Critical/High finding. No biometric data outside `data/` / `~/iriskey-data`.
-- **Approved by the user 2026-12-15.** Decisions **A13** (preview stream) and **A14** (exit codes and restart policy) stay provisional until the user approves them separately.
+- **Approved by the user 2026-12-15.** Decisions **A13** (preview stream) and **A14** (exit codes and restart policy) approved 2026-12-15.
 
 ## Tasks
 
@@ -97,7 +97,7 @@ needs your decision).
 - The preview acceptance used an in-memory MPEG-TS checker instead of VLC so no camera image was shown or stored on the laptop. A quick visual check in VLC by the user is optional.
 
 ## Open items for the user
-- Sprint 2 approved 2026-12-15. Still open: approve decisions **A13** and **A14**.
+- Sprint 2, A13 and A14 approved 2026-12-15.
 - ISSUE-031: keep the Pi's host name in the branch history, or rewrite and force-push the stack.
 - ISSUE-015 / ISSUE-026: decide after P2-T1 (frame rate; preview encoder cost).
 - Sprint 0 leftovers: apt audit (ISSUE-013), SSH password login, the old laptop's key, D12.
