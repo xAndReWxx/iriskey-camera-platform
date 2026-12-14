@@ -7,7 +7,9 @@ and written to the card in the background:
    burst (at most ``max_ram_bytes``, default 1 GiB), and checks free disk space first.
 2. A timer closes the subscription after ``seconds``: the queue then holds the rest.
 3. A writer thread drains the queue into a recording (``core.recording`` format,
-   ``.partial`` until it is complete) while frames still arrive.
+   ``.partial`` until it is complete) while frames still arrive. It syncs every 16 MB:
+   a large dirty cache made every other SD writer (the video) wait seconds at the final
+   flush, which stopped the camera pipeline (ISSUE-023).
 
 **Recorder drops** are frames the queue refused (bus ``dropped_new``); the target is 0.
 **Sensor gaps** (late or skipped sensor frames, ISSUE-015) are counted separately from
@@ -32,6 +34,7 @@ DEFAULT_MAX_RAM = 1024**3  # bytes; Pi 4 has 4 GB
 INDEX_BYTES_PER_FRAME = 2048  # generous estimate of one metadata line
 SIZING_MARGIN = 1.1  # frames planned above seconds * fps
 GAP_FACTOR = 1.5
+SYNC_EVERY = 16 * 1024 * 1024  # keep the kernel's dirty cache small (ISSUE-023)
 
 
 class BurstBusyError(RuntimeError):
@@ -142,6 +145,7 @@ class RawBurstRecorder:
                 source=self._info.name,
                 profile=self._profile,
                 data_root=self._data.root,
+                sync_every_bytes=SYNC_EVERY,
             )
             writer.open()  # fails here (exists, permissions) before any frame is queued
             self._count += 1

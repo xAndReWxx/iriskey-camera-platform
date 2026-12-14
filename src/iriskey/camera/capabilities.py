@@ -27,6 +27,11 @@ class CapabilityError(SourceError):
     video is recording). The camera itself is fine."""
 
 
+class CapabilityIOError(CapabilityError):
+    """A capability's output file failed (e.g. disk full, writer fell behind). The camera
+    itself is fine; the file may be incomplete."""
+
+
 @dataclass(frozen=True)
 class EncoderSettings:
     """Hardware H.264 settings.
@@ -49,7 +54,11 @@ class EncoderSettings:
 
 @runtime_checkable
 class EncoderCapable(Protocol):
-    """Hardware H.264 video of the source's own stream, written as MP4."""
+    """Hardware H.264 video of the source's own stream, written as MPEG-TS.
+
+    MPEG-TS needs no index at the end, so a file cut by a crash or power loss still
+    plays. The file is written by a background thread (``core.background_file``): the
+    camera never waits for the SD card (ISSUE-023)."""
 
     @property
     def encoder_running(self) -> bool:
@@ -63,7 +72,8 @@ class EncoderCapable(Protocol):
         ...
 
     def stop_encoder(self) -> None:
-        """Stop encoding and close the file (MP4 trailer written). No-op if not encoding."""
+        """Stop encoding, drain and close the file. No-op if not encoding. Raises
+        CapabilityIOError if the file could not be written completely."""
         ...
 
 

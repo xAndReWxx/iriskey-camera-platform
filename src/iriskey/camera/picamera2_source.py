@@ -41,13 +41,14 @@ Capabilities (A11, P1-T6): ``EncoderCapable`` (hardware H.264 into an MP4 file) 
 them on the reader thread between reads; they run inside the busy section, so stop() from
 another thread waits for them like for a read. A still is refused while encoding (the
 encoder is sized for the video stream). The close stops a running encoder first and then
-closes its file, so an MP4 is finished also when the camera is stopped by a signal.
+closes its file, so a video is finished also when the camera is stopped by a signal. The
+video file is written by a background thread (ISSUE-023: SD writes must never block the
+encoder thread).
 """
 
 from __future__ import annotations
 
 import gc
-import os
 import sys
 import threading
 import time
@@ -55,11 +56,11 @@ from collections.abc import Callable
 from concurrent.futures import CancelledError
 from importlib import metadata
 from pathlib import Path
-from typing import IO, Any
+from typing import Any
 
 import numpy as np
 
-from iriskey.camera.capabilities import CapabilityError, EncoderSettings
+from iriskey.camera.capabilities import CapabilityError, CapabilityIOError, EncoderSettings
 from iriskey.camera.profiles import CameraProfile
 from iriskey.camera.source import (
     CameraBusyError,
@@ -70,6 +71,7 @@ from iriskey.camera.source import (
     SourceNotStartedError,
     SourceStoppedError,
 )
+from iriskey.core.background_file import BackgroundFile
 from iriskey.core.frame import Frame
 from iriskey.core.recording import open_new_private
 
@@ -85,17 +87,17 @@ def _default_factory() -> Any:
     return Picamera2()
 
 
-EncoderFactory = Callable[[EncoderSettings, IO[bytes]], tuple[Any, Any]]
+EncoderFactory = Callable[[EncoderSettings, Any], tuple[Any, Any]]
 
 
-def _default_encoder(settings: EncoderSettings, stream: IO[bytes]) -> tuple[Any, Any]:
-    """Picamera2 hardware H.264 encoder and an MP4 output into ``stream``."""
+def _default_encoder(settings: EncoderSettings, stream: Any) -> tuple[Any, Any]:
+    """Picamera2 hardware H.264 encoder and an MPEG-TS output into ``stream``."""
     from picamera2.encoders import H264Encoder  # lazy: only on the Pi
     from picamera2.outputs import PyavOutput
 
     encoder = H264Encoder(bitrate=settings.bitrate)
     encoder.frame_skip_count = settings.frame_skip
-    return encoder, PyavOutput(stream, format="mp4")
+    return encoder, PyavOutput(stream, format="mpegts")
 
 
 def _causes(exc: BaseException) -> list[BaseException]:
@@ -240,7 +242,7 @@ class Picamera2Source(CameraSource):
         self._stills = 0
         self._encoder_factory = encoder_factory
         # (encoder, output, file) while encoding; the file is closed after the encoder.
-        self._encoding: tuple[Any, Any, IO[bytes]] | None = None
+        self._encoding: tuple[Any, Any, BackgroundFile] | None = None
         self._factory = camera_factory
         self._poll = poll_interval
         self._require_owner = (
@@ -531,7 +533,7 @@ class Picamera2Source(CameraSource):
             try:
                 encoding[2].close()
             except OSError:
-                pass  # disk full: the MP4 may be unfinished; nothing else to release
+                pass  # disk full: the video may be cut short; nothing else to release
 
     def start_encoder(self, path: Path, settings: EncoderSettings) -> None:
         if not self._running:
@@ -540,7 +542,7 @@ class Picamera2Source(CameraSource):
             camera = self._enter_busy()
             if self._encoding is not None:
                 raise CapabilityError("the encoder is already running")
-            stream = os.fdopen(open_new_private(Path(path)), "wb")
+            stream = BackgroundFile(open_new_private(Path(path)))
             try:
                 encoder, output = self._encoder_factory(settings, stream)
                 camera.start_encoder(encoder, output)
@@ -573,7 +575,8 @@ class Picamera2Source(CameraSource):
             try:
                 stream.close()
             except OSError as exc:
-                error = error or SourceFailedError(f"closing the video file failed: {exc}")
+                # The camera is fine: a file error must not end the capture loop.
+                error = error or CapabilityIOError(f"writing the video file failed: {exc}")
         finally:
             self._leave_busy()
         if error is not None:

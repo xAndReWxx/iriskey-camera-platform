@@ -248,7 +248,7 @@ def test_video_starts_inside_the_data_root_and_stops(data: DataDir) -> None:
     try:
         video = VideoRecorder(manager, data, check_interval=0.05)
         path = video.start(name="v1")
-        assert path == data.root / "v1.mp4" and manager.video_running
+        assert path == data.root / "v1.ts" and manager.video_running
         with pytest.raises(RuntimeError):
             video.start()
         result = video.stop()

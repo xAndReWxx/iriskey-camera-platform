@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-023 — Camera stalls for seconds while a raw burst and H.264 video are written together
+- Date: 2026-12-14 · Sprint/Task: S2/P1-T6 · Severity: high · Status: investigating
+- Symptom: hw test `test_video_and_raw_burst_together` failed: `SourceFailedError: no frame for 2.0 s: camera stalled`. Experiment (physical camera, 3 s burst): burst alone: no gap over 0.5 s; burst + video: one **5.0 s** gap that ended exactly when the burst finished writing (16.8 s after start).
+- Root cause: the burst wrote ~400 MB into the kernel page cache much faster than the SD card (~19 MB/s) takes it; the final `fsync` (and the kernel's dirty-page throttling) then made every other writer on the card wait. The H.264 output file is written from Picamera2's encoder thread; when that write blocks, the encoder's buffers are not returned and Picamera2's event loop stops delivering frames.
+- Fix: (1) `core/background_file.py`: the video file is written by its own thread from a bounded RAM queue (64 MB); the encoder thread never waits for the disk; overflow drops data and marks the file broken (`CapabilityIOError` at stop, the capture keeps running). (2) `ReplayWriter(sync_every_bytes=…)`: the burst syncs every 16 MB, so the dirty cache stays small. (3) The video container is MPEG-TS (no seek-back, playable after a crash) instead of MP4.
+- Regression test: `tests/hw/test_recorder_camera.py::test_video_and_raw_burst_together` (physical camera); unit: `test_write_never_waits_for_a_slow_disk`, `test_overflow_drops_data_and_reports_it`, `test_writer_syncs_every_n_bytes`.
+- Evidence: physical camera.
+
 ### ISSUE-022 — Re-review of the ISSUE-021 fixes: stop() waits on its own close; nested metadata not recordable
 - Date: 2026-12-14 · Sprint/Task: S1/gate · Severity: medium · Status: fixed (1 low deferred to P1-T8)
 - Symptom: read-only `code-reviewer` re-review of commit 0ab94c6: 2 medium, 5 low, no critical/high.

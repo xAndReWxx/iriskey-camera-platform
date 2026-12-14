@@ -2,11 +2,12 @@
 
 The encoder runs on the owned camera (``EncoderCapable``) through the CaptureManager;
 this sink only chooses a safe path inside the data root, checks free space and watches
-it while recording. The file is an MP4, created 0600.
+it while recording. The file is MPEG-TS (``.ts``, plays in VLC; still playable if the
+process dies), created 0600 and written by a background thread (ISSUE-023).
 
 ``max_seconds`` and a free-space watch (every ``check_interval`` seconds) stop the video
-cleanly before the card fills up (gate: disk-full ends in a clean stop). At 8 Mbit/s an
-MP4 grows by at most ~1 MB/s; real files are smaller (static scenes).
+cleanly before the card fills up (gate: disk-full ends in a clean stop). At 8 Mbit/s the
+file grows by at most ~1 MB/s; real files are smaller (static scenes).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from iriskey.camera.capture import CaptureManager
 from iriskey.sinks.datadir import DataDir, DiskSpaceError
 
 DEFAULT_MAX_SECONDS = 30 * 60.0
+VIDEO_SUFFIX = ".ts"
 
 
 @dataclass(frozen=True)
@@ -67,7 +69,7 @@ class VideoRecorder:
         with self._lock:
             if self._path is not None:
                 raise RuntimeError("video is already recording")
-            path = self._data.path(name or self._data.new_name("video"), ".mp4")
+            path = self._data.path(name or self._data.new_name("video"), VIDEO_SUFFIX)
             # Room for one check interval of video, plus the reserve.
             self._data.require_free(int(self._interval * self._settings.bitrate / 8) + 1)
             self._manager.start_video(path, self._settings)

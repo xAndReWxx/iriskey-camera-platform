@@ -120,6 +120,11 @@ def open_new_private(path: Path) -> int:
     return os.open(path, flags | getattr(os, "O_BINARY", 0), 0o600)
 
 
+def _datasync(fd: int) -> None:
+    sync = getattr(os, "fdatasync", os.fsync)  # Windows has no fdatasync
+    sync(fd)
+
+
 def _sync_dir(directory: Path) -> None:
     """Make a rename durable (POSIX only; Windows cannot open a directory)."""
     if os.name != "posix":
@@ -153,6 +158,7 @@ class ReplayWriter:
         source: str = "",
         profile: str = "",
         data_root: Path | None = None,
+        sync_every_bytes: int | None = None,
     ) -> None:
         for name, side in (("width", width), ("height", height)):
             if isinstance(side, bool) or not isinstance(side, int) or not 0 < side <= MAX_SIDE:
@@ -179,6 +185,14 @@ class ReplayWriter:
         self._frames: IO[bytes] | None = None
         self._index: IO[bytes] | None = None
         self._last: tuple[int, int] | None = None
+        if sync_every_bytes is not None and (
+            isinstance(sync_every_bytes, bool)
+            or not isinstance(sync_every_bytes, int)
+            or sync_every_bytes < 1
+        ):
+            raise ValueError("sync_every_bytes must be None or an int >= 1")
+        self._sync_every = sync_every_bytes
+        self._unsynced = 0
         self._finished = False
         self.count = 0
         self.skipped = 0  # metadata values that could not be stored
@@ -230,6 +244,20 @@ class ReplayWriter:
         self.count += 1
         self.skipped += len(skipped)
         self.bytes_written += frame.pixels.nbytes + len(line)
+        self._unsynced += frame.pixels.nbytes + len(line)
+        if self._sync_every is not None and self._unsynced >= self._sync_every:
+            self.sync()
+
+    def sync(self) -> None:
+        """Push both files to the disk now. With ``sync_every_bytes`` this keeps the kernel's
+        dirty cache small, so other writers on a slow SD card never wait seconds for a
+        huge flush (ISSUE-023)."""
+        if self._frames is None or self._index is None:
+            raise RuntimeError("open() the ReplayWriter first")
+        for stream in (self._frames, self._index):
+            stream.flush()
+            _datasync(stream.fileno())
+        self._unsynced = 0
 
     def close(self) -> None:
         """Flush, sync and close both files; each is closed even if the other fails
