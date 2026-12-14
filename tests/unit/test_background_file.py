@@ -81,11 +81,15 @@ def test_disk_error_is_raised_at_close(tmp_path: Path, monkeypatch: pytest.Monke
         f.close()
 
 
-def test_write_after_close_is_refused(tmp_path: Path) -> None:
-    f = _file(tmp_path / "f")
+def test_write_after_close_never_raises_into_the_encoder(tmp_path: Path) -> None:
+    """ISSUE-024: a late encoder write is dropped and marked, never raised."""
+    path = tmp_path / "f"
+    f = _file(path)
+    f.write(b"ok")
     f.close()
-    with pytest.raises(ValueError):
-        f.write(b"x")
+    assert f.write(b"late") == 4
+    assert isinstance(f.error, BackgroundFileError)
+    assert path.read_bytes() == b"ok"
 
 
 def test_writer_syncs_every_n_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

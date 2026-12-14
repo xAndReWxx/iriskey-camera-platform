@@ -252,11 +252,22 @@ class CaptureManager:
         """Stop that encoder. The caller then closes its output (not on this thread)."""
         encoder = self._encoder()
         thread = self._thread
+        if thread is not None and not self.running:
+            thread.join(timeout)  # the loop is ending: let the reader leave first
+            if thread.is_alive():
+                raise CaptureStoppedError("capture thread did not end; encoder not stopped")
         if thread is None or not thread.is_alive():
             # No reader left, so nothing races the source: stop it directly (ISSUE-024).
             encoder.stop_encoder(handle)
             return
-        self.call(lambda: encoder.stop_encoder(handle), timeout)
+        try:
+            self.call(lambda: encoder.stop_encoder(handle), timeout)
+        except CaptureStoppedError:
+            # The loop ended while the call waited: stop directly once the reader is gone.
+            thread.join(timeout)
+            if thread.is_alive():
+                raise
+            encoder.stop_encoder(handle)
 
     @property
     def video_running(self) -> bool:

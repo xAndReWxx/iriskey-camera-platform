@@ -36,7 +36,7 @@ Picamera2 internals and its English error texts are relied on for version
 Ownership: the real camera (default factory) starts only while an ``owned_camera()``
 lock is held (AGENTS rule 7); test factories are not checked.
 
-Capabilities (A11, P1-T6): ``EncoderCapable`` (hardware H.264 into an MP4 file) and
+Capabilities (A11, P1-T6): ``EncoderCapable`` (hardware H.264 into a caller-owned stream) and
 ``StillCapable`` (full-resolution still, needs ``still_profile``). The CaptureManager calls
 them on the reader thread between reads; they run inside the busy section, so stop() from
 another thread waits for them like for a read. A still is refused while encoding (the
@@ -161,7 +161,7 @@ def _close_steps(camera: Any) -> None:
     try:
         stop_encoder = getattr(camera, "stop_encoder", None)
         if stop_encoder is not None and getattr(camera, "encoders", None):
-            stop_encoder()  # finish the MP4 before the camera stops (P1-T6)
+            stop_encoder()  # finish the video before the camera stops (P1-T6)
     except Exception:  # noqa: BLE001, S110 - best effort; the camera still closes
         pass
     try:
@@ -558,13 +558,16 @@ class Picamera2Source(CameraSource):
         try:
             camera = self._enter_busy()
             with self._cond:
-                encoder = self._encoders.pop(handle, None)
+                encoder = self._encoders.get(handle)
             if encoder is None:
                 return
             try:
                 camera.stop_encoder(encoder)
             except Exception as exc:
+                # Keep the handle: the encoder may still run, so the count stays honest.
                 raise CapabilityError(f"stopping the H.264 encoder failed: {exc}") from exc
+            with self._cond:
+                self._encoders.pop(handle, None)
         except SourceStoppedError:
             return  # the camera close already stopped every encoder
         finally:

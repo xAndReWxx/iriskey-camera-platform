@@ -1051,3 +1051,24 @@ def test_capabilities_need_a_started_source() -> None:
 def test_encoder_settings_are_validated(kwargs: dict) -> None:
     with pytest.raises(ValueError):
         EncoderSettings(**kwargs)
+
+
+def test_failed_encoder_stop_keeps_the_handle() -> None:
+    """ISSUE-024: the count stays honest, so no second encoder or still is allowed."""
+    fake = FakePicamera2()
+    with _cap_source(fake) as source:
+        handle = source.start_encoder(EncoderSettings(), io.BytesIO())
+        real_stop = fake.stop_encoder
+
+        def failing_stop(encoders: Any = None) -> None:
+            raise RuntimeError("v4l2 says no")
+
+        fake.stop_encoder = failing_stop  # type: ignore[method-assign]
+        with pytest.raises(CapabilityError, match="stopping"):
+            source.stop_encoder(handle)
+        assert source.encoders_running == 1
+        with pytest.raises(CapabilityError):
+            source.capture_still(timeout=1)
+        fake.stop_encoder = real_stop  # type: ignore[method-assign]
+        source.stop_encoder(handle)
+        assert source.encoders_running == 0

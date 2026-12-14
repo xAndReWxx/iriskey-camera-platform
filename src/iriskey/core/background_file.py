@@ -57,7 +57,10 @@ class BackgroundFile:
         chunk = bytes(data)
         with self._cond:
             if self._closing:
-                raise ValueError("write to a closed BackgroundFile")
+                # Never raise into the encoder thread (ISSUE-024): drop and mark broken.
+                if self.error is None:
+                    self.error = BackgroundFileError("write after close: data dropped")
+                return len(chunk)
             if self.error is None and self._queued + len(chunk) > self._max:
                 self.error = BackgroundFileError("video writer fell behind: data dropped")
             if self.error is None:

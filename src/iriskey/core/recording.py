@@ -65,7 +65,7 @@ def inside_data_root(path: Path, data_root: Path) -> Path:
     root = Path(data_root).resolve(strict=True)
     resolved = Path(path).resolve(strict=False)
     if resolved == root or root not in resolved.parents:
-        raise DataRootError(f"{path} is not inside the data root")
+        raise DataRootError(f"{Path(path).name!r} is not inside the data root")  # no full path
     return resolved
 
 

@@ -369,3 +369,37 @@ def test_burst_error_text_has_no_path(data: DataDir, monkeypatch: pytest.MonkeyP
         source.stop()
     assert result.error == "OSError: [Errno 28] No space left on device"
     assert str(data.root) not in result.error
+
+
+def test_video_stops_on_a_write_error(data: DataDir) -> None:
+    source, manager = _capable()
+    try:
+        video = VideoRecorder(manager, data, check_interval=0.05)
+        video.start()
+        assert video._stream is not None
+        video._stream.error = OSError(28, "No space left on device")
+        deadline = time.monotonic() + 3
+        while video.result is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        manager.stop()
+        source.stop()
+    assert video.result is not None and video.result.stopped_by == "write_error"
+    assert video.result.error == "OSError: [Errno 28] No space left on device"
+    assert source.encoders_running == 0
+
+
+def test_video_stop_after_the_capture_ended(data: DataDir) -> None:
+    source, manager = _capable()
+    try:
+        video = VideoRecorder(manager, data, check_interval=0.05)
+        video.start()
+        manager.stop()  # e.g. camera failure: the loop ends first
+        deadline = time.monotonic() + 3
+        while video.result is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+    finally:
+        source.stop()
+    assert video.result is not None and video.result.stopped_by == "capture_ended"
+    assert video.result.error is None
+    assert source.encoders_running == 0
