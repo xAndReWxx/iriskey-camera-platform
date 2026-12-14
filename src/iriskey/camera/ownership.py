@@ -228,6 +228,18 @@ def _signals_unwind() -> Iterator[_SignalGuard]:
             raise _signal_exit(guard.pending)  # noqa: B012
 
 
+_guards: list[_SignalGuard] = []  # guards of the owned_camera() blocks now open
+
+
+def begin_cleanup() -> None:
+    """Call when the owner starts its own cleanup inside ``owned_camera()`` (stopping
+    sinks, closing files): from now on a SIGINT/SIGTERM/SIGHUP is held until the camera
+    is closed, then raised (ISSUE-029), so it cannot cut a file close short. No-op
+    outside ``owned_camera()`` or when it handles no signals."""
+    for guard in _guards:
+        guard.deferring = True
+
+
 _live: list[tuple[CameraSource, CameraLock]] = []
 _live_guard = threading.Lock()
 _atexit_registered = False
@@ -300,6 +312,7 @@ def owned_camera(
         _register(entry)
         signals = _signals_unwind() if use_signals else contextlib.nullcontext(_SignalGuard())
         with signals as guard:
+            _guards.append(guard)
             try:
                 with source:
                     try:
@@ -309,6 +322,8 @@ def owned_camera(
             except CameraCloseError:
                 keep_lock = True
                 raise
+            finally:
+                _guards.remove(guard)
     finally:
         _unregister(entry)
         if keep_lock:

@@ -106,3 +106,15 @@ def test_picamera2_is_imported_only_by_its_adapter() -> None:
             assert not any(n.split(".")[0] == "picamera2" for n in names), (
                 f"{path.relative_to(PKG)} imports picamera2"
             )
+
+
+def test_only_the_cli_imports_the_app_layer() -> None:
+    """P1-T8 review: app/ (runner, supervisor) is the top layer; besides app/ itself
+    only the command-line entry points may import it."""
+    entry_points = {PKG / "cli.py", PKG / "__main__.py"}
+    for path in sorted(PKG.rglob("*.py")):
+        if path in entry_points or (PKG / "app") in path.parents:
+            continue
+        package = path.parent.relative_to(PKG.parent).parts
+        found = _imports_from_source(path.read_text(encoding="utf-8"), package)
+        assert "app" not in found, f"{path.relative_to(PKG)} imports iriskey.app"

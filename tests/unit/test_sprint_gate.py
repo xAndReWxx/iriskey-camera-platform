@@ -343,3 +343,13 @@ def test_sprint2_extras_name_existing_tests() -> None:
 def test_stdout_writes_are_found() -> None:
     src = "import sys\nsys.stdout.write('x')\nsys.stderr.write('y')\nf.write('z')\n"
     assert len(gate.log_calls(src, "x.py")) == 2
+
+
+def test_preview_listeners_are_read_from_ss() -> None:
+    out = (
+        "LISTEN 0 4 127.0.0.1:8090 0.0.0.0:*\n"
+        "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n"
+        "LISTEN 0 4 [::]:8090 [::]:*\n"
+    )
+    assert gate.preview_listeners(out, 8090) == ["127.0.0.1", "::"]
+    assert gate.preview_listeners(out, 9999) == []

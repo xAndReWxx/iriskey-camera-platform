@@ -6,14 +6,19 @@
     python -m iriskey still [--count 1]
     python -m iriskey supervise -- run --video        # restart after camera_error (A12)
 
-Events (``core.events``, one JSON line each) go to stdout; ``info`` prints one JSON
-object. Output holds names and numbers only, never frame data (gate S9). Exit codes:
-0 done, 2 usage, 3 camera error (the supervisor restarts), 4 storage (disk full or data
-dir unsafe; no restart), 128+n stopped by signal n.
+Events (``core.events``, one JSON line each, ``docs/events.md``) go to stdout; ``info``
+prints one JSON object. Output holds names and numbers only, never frame data (gate S9).
+Exit codes: ``app.exit_codes`` (A14): 0 done, 1 internal, 2 usage, 3 camera error (the
+supervisor restarts), 4 storage (no restart), 128+n stopped by signal n.
+
+Config: ``--config FILE``, else ``$IRISKEY_CONFIG``, else ``config/iriskey.yaml`` of the
+checkout (defaults if that file is missing). ``info`` shows which one was used.
 
 ``--source synthetic`` runs without a camera (tests, laptop); it needs ``--lock-dir``
 and has no encoder or stills. ``--simulate-camera-loss-after N`` is fault injection for
-the P1-T8 acceptance: it applies only to the first attempt under the supervisor.
+tests: it needs ``IRISKEY_FAULT_INJECTION=1`` and applies only to the first attempt
+under the supervisor (never in a service). ``info`` briefly takes the camera lock to see
+whether it is free; do not run it while a supervised restart is due.
 """
 
 from __future__ import annotations
@@ -28,11 +33,13 @@ from pathlib import Path
 from typing import Any
 
 from iriskey import __version__
-from iriskey.app.config import AppConfig, ConfigError, load_config
-from iriskey.app.runner import EXIT_USAGE, Runner, RunRequest, UsageError
+from iriskey.app.config import DEFAULT_CONFIG, AppConfig, ConfigError, load_config
+from iriskey.app.exit_codes import EXIT_INTERNAL, EXIT_OK, EXIT_SIGINT, EXIT_USAGE
+from iriskey.app.runner import Runner, RunRequest, UsageError
 from iriskey.app.supervisor import ATTEMPT_ENV, SUPERVISOR_ENV, supervise
 from iriskey.camera.ownership import (
     CameraBusyError,
+    CameraCloseError,
     CameraLock,
     default_lock_path,
     foreign_camera_processes,
@@ -40,8 +47,11 @@ from iriskey.camera.ownership import (
 from iriskey.camera.profiles import DEFAULT_PROFILES_DIR, load_profile
 from iriskey.camera.source import CameraSource
 from iriskey.core.events import EventWriter
+from iriskey.core.recording import error_text
 
 CHILD_COMMANDS = ("run", "record", "still")
+CONFIG_ENV = "IRISKEY_CONFIG"
+FAULT_ENV = "IRISKEY_FAULT_INJECTION"
 
 
 def camera_source(config: AppConfig) -> CameraSource:
@@ -92,7 +102,14 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _info(config: AppConfig) -> dict[str, Any]:
+def _config_path(arg: Path | None) -> Path | None:
+    if arg is not None:
+        return arg
+    env = os.environ.get(CONFIG_ENV)
+    return Path(env) if env else None
+
+
+def _info(config: AppConfig, path: Path | None) -> dict[str, Any]:
     lock_state = "free"
     lock = CameraLock()
     try:
@@ -110,6 +127,9 @@ def _info(config: AppConfig) -> dict[str, Any]:
         picamera2_version = None
     return {
         "iriskey": __version__,
+        "config_file": (path or DEFAULT_CONFIG).name
+        if (path or DEFAULT_CONFIG).is_file()
+        else "defaults",
         "python": platform.python_version(),
         "machine": platform.machine(),
         "picamera2": picamera2_version,
@@ -127,8 +147,14 @@ def _info(config: AppConfig) -> dict[str, Any]:
 
 
 def _request(args: argparse.Namespace, config: AppConfig) -> RunRequest:
-    attempt = os.environ.get(ATTEMPT_ENV, "0")
-    fault = args.simulate_camera_loss_after if attempt == "0" else None
+    fault = args.simulate_camera_loss_after
+    if fault is not None:
+        if os.environ.get(FAULT_ENV) != "1":
+            raise UsageError(f"--simulate-camera-loss-after needs {FAULT_ENV}=1 (tests only)")
+        if args.command == "still":
+            raise UsageError("--simulate-camera-loss-after is not for still")
+        if os.environ.get(ATTEMPT_ENV, "0") != "0":
+            fault = None  # only the first attempt fails: the restart must succeed
     if args.command == "run":
         return RunRequest(
             seconds=args.seconds,
@@ -146,6 +172,8 @@ def _request(args: argparse.Namespace, config: AppConfig) -> RunRequest:
             burst_seconds=args.burst,
             simulate_loss_after=fault,
         )
+    if not 1 <= args.count <= 100:
+        raise UsageError("still --count must be in 1..100")
     return RunRequest(seconds=args.seconds, stills=args.count, preview=args.preview)
 
 
@@ -164,20 +192,25 @@ def _session(args: argparse.Namespace, config: AppConfig, events: EventWriter) -
         if args.lock_dir is not None:
             raise UsageError("--lock-dir is only for --source synthetic (A6: one lock path)")
         factory, lock, check = camera_source, None, True
+    parent = os.environ.get(SUPERVISOR_ENV, "")
     runner = Runner(
         config,
         events,
         factory,
         lock=lock,
         check_processes=check,
-        watch_parent=SUPERVISOR_ENV in os.environ,
+        supervisor_pid=int(parent) if parent.isdigit() else None,
     )
     try:
         return runner.run(request)
-    except KeyboardInterrupt:
-        events.emit("process_stopped", reason="signal", signal="SIGINT")
-        return 130
+    except KeyboardInterrupt:  # SIGINT, raised by owned_camera after the camera closed
+        events.emit("process_stopped", reason="signal", exit_code=EXIT_SIGINT)
+        return EXIT_SIGINT
     except SystemExit as exc:  # SIGTERM/SIGHUP from owned_camera, after the camera closed
+        cause = exc.__context__
+        if isinstance(cause, CameraCloseError):
+            # The deferred signal replaced a failed close (ISSUE-022): never lose it.
+            events.emit("camera_error", reason="close_failed", error=error_text(cause))
         events.emit("process_stopped", reason="signal", exit_code=_code(exc))
         raise
 
@@ -188,19 +221,25 @@ def _code(exc: SystemExit) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    events = EventWriter(sys.stdout, source=f"iriskey-{args.command}")
+    attempt = os.environ.get(ATTEMPT_ENV, "0")
+    events = EventWriter(
+        sys.stdout,
+        source=f"iriskey-{args.command}",
+        attempt=int(attempt) if attempt.isdigit() else 0,
+    )
+    path = _config_path(args.config)
     try:
-        config = load_config(args.config)
+        config = load_config(path)
         if args.command == "info":
-            sys.stdout.write(json.dumps(_info(config)) + "\n")
-            return 0
+            sys.stdout.write(json.dumps(_info(config, path)) + "\n")
+            return EXIT_OK
         if args.command == "supervise":
             child = list(args.child)
             if child and child[0] == "--":
                 child = child[1:]
             if not child or child[0] not in CHILD_COMMANDS:
                 raise UsageError(f"supervise needs -- {'|'.join(CHILD_COMMANDS)} [options]")
-            prefix = ["--config", str(args.config)] if args.config else []
+            prefix = ["--config", str(path)] if path else []
             command = [sys.executable, "-m", "iriskey", *prefix, *child]
             return supervise(
                 command,
@@ -210,9 +249,12 @@ def main(argv: list[str] | None = None) -> int:
                 backoff_s=args.backoff,
             )
         return _session(args, config, events)
-    except (ConfigError, UsageError, ValueError) as exc:
+    except (ConfigError, UsageError) as exc:
         sys.stderr.write(f"iriskey: {exc}\n")
         return EXIT_USAGE
+    except Exception as exc:  # noqa: BLE001 - a bug: one event, exit 1, no restart (A14)
+        events.emit("internal_error", error=error_text(exc))
+        return EXIT_INTERNAL
 
 
 if __name__ == "__main__":

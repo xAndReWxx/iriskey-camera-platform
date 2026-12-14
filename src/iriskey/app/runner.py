@@ -1,23 +1,27 @@
 """Runner: one camera session for the CLI (P1-T8): own the camera, capture, optional
-video / raw burst / stills / preview, events, and a clear exit code.
+video / raw burst / stills / preview, events, and an exit code from ``app.exit_codes``.
 
 **Recovery (A8, A12):** a camera failure is never repaired in-process. The CaptureManager
 is the watchdog (no frame for ``stall_timeout_s`` = camera stalled; any source failure
 ends its loop). The runner then emits ``camera_error`` and returns ``EXIT_CAMERA_ERROR``;
 the process exits, and the supervisor (``app.supervisor``, systemd in P10-T1) starts it
-again, which opens the camera fresh.
+again, which opens the camera fresh. Other endings are not restarted (A14).
 
-Other endings are not restarted: a full card or broken data dir (``EXIT_STORAGE``, gate:
-disk-full ends in a clean stop, not a crash loop), a usage error (``EXIT_USAGE``), a
-signal (128 + n, raised by ``owned_camera``'s handlers after the camera is closed).
+**Checks before the camera opens:** a request the source or config cannot serve (video
+without an encoder, stills without a still profile, a burst over the limit) is a usage
+error before anything is opened or written.
+
+**Cleanup:** sinks first (bursts, video, preview), then the CaptureManager, then
+``owned_camera`` closes the camera. From the start of cleanup a signal is held until the
+camera is closed (``begin_cleanup``), so it cannot cut a file close short. Every session
+that started ends with ``camera_stopped`` and its exit code.
 
 **Fault injection:** ``simulate_loss_after`` raises a ``SimulatedCameraLoss`` on the
 capture thread after that many frames: the same path as a real loss, no cable pulling.
 
-**Parent watch:** under the supervisor (``watch_parent``), the session ends cleanly when
-its parent process changes (Linux re-parents an orphan), so a stopped supervisor never
-leaves an orphan owning the camera (the supervisor never signals its child: ownership
-code stops no process, Sprint 1 gate). Not effective on Windows (no re-parenting).
+**Parent watch (POSIX):** under the supervisor (``supervisor_pid``) the session ends
+cleanly as soon as its parent is no longer that process, so a stopped supervisor never
+leaves an orphan owning the camera. The supervisor never signals its child.
 """
 
 from __future__ import annotations
@@ -28,28 +32,42 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from iriskey.app.config import AppConfig
-from iriskey.camera.capabilities import CapabilityError
+from iriskey.app.exit_codes import (
+    EXIT_CAMERA_ERROR,
+    EXIT_INTERNAL,
+    EXIT_OK,
+    EXIT_STORAGE,
+)
+from iriskey.camera.capabilities import (
+    CapabilityIOError,
+    EncoderCapable,
+    StillCapable,
+)
 from iriskey.camera.capture import CaptureManager
-from iriskey.camera.ownership import CameraBusyError, CameraCloseError, CameraLock, owned_camera
+from iriskey.camera.ownership import (
+    CameraBusyError,
+    CameraCloseError,
+    CameraLock,
+    begin_cleanup,
+    owned_camera,
+)
 from iriskey.camera.source import CameraSource, SourceError, SourceFailedError
 from iriskey.core.bus import FrameBus
 from iriskey.core.events import EventWriter
 from iriskey.core.frame import Frame
 from iriskey.core.recording import error_text
-from iriskey.sinks.burst import RawBurstRecorder
+from iriskey.sinks.burst import DEFAULT_MAX_SECONDS as MAX_BURST_SECONDS
+from iriskey.sinks.burst import Burst, RawBurstRecorder
 from iriskey.sinks.datadir import DataDir, DataDirError
 from iriskey.sinks.preview_stream import PreviewStream
 from iriskey.sinks.stills import StillWriter
 from iriskey.sinks.video import VideoRecorder
 
-EXIT_OK = 0
-EXIT_USAGE = 2
-EXIT_CAMERA_ERROR = 3
-EXIT_STORAGE = 4
-RESTART_CODES = frozenset({EXIT_CAMERA_ERROR})  # only these are restarted (A12)
 STORAGE_STOPS = frozenset({"disk_space", "write_error"})
+BURST_WRITE_TIMEOUT = 120.0  # a 5 s burst needs ~8 s on the SD card
 
 
 class SimulatedCameraLoss(SourceFailedError):
@@ -71,11 +89,13 @@ class RunRequest:
 
     def __post_init__(self) -> None:
         if self.seconds is not None and not (0 < self.seconds <= 7 * 24 * 3600):
-            raise ValueError("seconds must be in (0, 1 week]")
+            raise UsageError("seconds must be in (0, 1 week]")
         if not 0 <= self.stills <= 100:
-            raise ValueError("stills must be in 0..100")
+            raise UsageError("stills must be in 0..100")
+        if self.burst_seconds is not None and not 0 < self.burst_seconds <= MAX_BURST_SECONDS:
+            raise UsageError(f"a raw burst is at most {MAX_BURST_SECONDS:g} s (D16)")
         if self.simulate_loss_after is not None and self.simulate_loss_after < 1:
-            raise ValueError("simulate_loss_after must be >= 1 frame")
+            raise UsageError("simulate_loss_after must be >= 1 frame")
 
     @property
     def needs_data(self) -> bool:
@@ -94,7 +114,7 @@ class Runner:
         *,
         lock: CameraLock | None = None,
         check_processes: bool = True,
-        watch_parent: bool = False,
+        supervisor_pid: int | None = None,
         poll_interval: float = 0.2,
     ) -> None:
         self._config = config
@@ -102,12 +122,29 @@ class Runner:
         self._factory = source_factory
         self._lock = lock
         self._check_processes = check_processes
-        self._parent_pid = os.getppid() if watch_parent else None
+        # Windows does not re-parent orphans (and a venv launcher sits in between).
+        self._supervisor_pid = supervisor_pid if os.name == "posix" else None
         self._poll = poll_interval
         self._video: VideoRecorder | None = None
         self._preview: PreviewStream | None = None
+        self._burst: Burst | None = None
+
+    # --- checks before the camera opens -------------------------------------------------
+
+    def _check(self, source: CameraSource, request: RunRequest) -> None:
+        if (request.video or request.preview) and not isinstance(source, EncoderCapable):
+            raise UsageError(f"{source.info.name} has no hardware encoder (video, preview)")
+        if request.stills:
+            if not isinstance(source, StillCapable) or self._config.still_profile is None:
+                raise UsageError("stills need a camera with still_profile set in the config")
+
+    def _supervisor_gone(self) -> bool:
+        return self._supervisor_pid is not None and os.getppid() != self._supervisor_pid
 
     def run(self, request: RunRequest) -> int:
+        if self._supervisor_gone():  # the supervisor died while this process started
+            self._events.emit("process_stopped", reason="supervisor_gone")
+            return EXIT_OK
         data: DataDir | None = None
         if request.needs_data:
             try:
@@ -117,12 +154,8 @@ class Runner:
             except DataDirError as exc:
                 self._events.emit("storage_error", error=error_text(exc))
                 return EXIT_STORAGE
-        try:
-            source = self._factory(self._config)
-        except ImportError as exc:
-            raise UsageError(
-                f"camera library not available ({exc.name}); on a laptop use --source synthetic"
-            ) from None
+        source = self._factory(self._config)
+        self._check(source, request)
         try:
             with owned_camera(source, lock=self._lock, check_processes=self._check_processes):
                 return self._session(source, data, request)
@@ -169,42 +202,53 @@ class Runner:
         )
         code = EXIT_OK
         try:
-            code = self._work(manager, data, request, cfg)
-        except UsageError:
-            raise
-        except CapabilityError as exc:
-            if manager.error is None:
-                raise UsageError(error_text(exc)) from None
+            code = self._work(manager, data, request)
+        except CapabilityIOError as exc:  # an output file failed: storage, not the camera
+            code = self._storage(manager, exc)
         except (SourceError, TimeoutError) as exc:  # before OSError: TimeoutError is one
             if manager.error is None:
-                # e.g. a still that never came back: treat the camera as unresponsive.
+                # e.g. an encoder that failed or a still that never came back.
                 self._events.emit("camera_error", reason="unresponsive", error=error_text(exc))
                 code = EXIT_CAMERA_ERROR
         except (DataDirError, OSError) as exc:
-            if manager.error is None:
-                self._events.emit("storage_error", error=error_text(exc))
-                code = EXIT_STORAGE
+            code = self._storage(manager, exc)
+        except Exception as exc:  # noqa: BLE001 - a bug: report it, do not restart (A14)
+            self._events.emit("internal_error", error=error_text(exc))
+            code = EXIT_INTERNAL
         finally:
+            begin_cleanup()  # a signal now waits until the camera is closed
             self._finish(manager)
         error = manager.error
-        if error is not None:
-            self._events.emit(
-                "camera_error",
-                reason="simulated" if isinstance(error, SimulatedCameraLoss) else "failed",
-                error=error_text(error),
-            )
-            return EXIT_CAMERA_ERROR
+        if error is not None and code in (EXIT_OK, EXIT_STORAGE):
+            if isinstance(error, SourceError):
+                reason = "simulated" if isinstance(error, SimulatedCameraLoss) else "failed"
+                self._events.emit("camera_error", reason=reason, error=error_text(error))
+                code = EXIT_CAMERA_ERROR
+            else:  # a bug on the capture thread is not a camera failure
+                self._events.emit("internal_error", error=error_text(error))
+                code = EXIT_INTERNAL
+        self._events.emit("camera_stopped", exit_code=code, frames=manager.stats().frames)
         return code
 
-    def _work(
-        self, manager: CaptureManager, data: DataDir | None, request: RunRequest, cfg: AppConfig
-    ) -> int:
+    def _storage(self, manager: CaptureManager, exc: BaseException) -> int:
+        if manager.error is not None:
+            return EXIT_OK  # the camera failure is reported instead
+        self._events.emit("storage_error", error=error_text(exc))
+        return EXIT_STORAGE
+
+    def _work(self, manager: CaptureManager, data: DataDir | None, request: RunRequest) -> int:
+        cfg = self._config
+        recorder = None
+        if request.burst_seconds is not None:
+            assert data is not None  # noqa: S101 - needs_data
+            recorder = RawBurstRecorder(manager.bus, data, manager.info, profile=cfg.profile)
+            recorder.plan(request.burst_seconds)  # RAM check before anything is written
         if request.preview:
             preview = PreviewStream(manager, cfg.preview)
             try:
                 host, port = preview.start()
             except OSError as exc:
-                # e.g. the LAN address is not up yet: the recording goes on without the
+                # e.g. the LAN address is not up yet: the session goes on without the
                 # preview (no restart loop for a convenience feature).
                 self._events.emit(
                     "preview_stopped", stopped_by="bind_failed", error=error_text(exc)
@@ -220,12 +264,9 @@ class Runner:
             self._video = VideoRecorder(manager, data, cfg.video.encoder, max_seconds=limit)
             path = self._video.start()
             self._events.emit("recording_started", kind="video", name=path.stem)
-        burst = None
-        if request.burst_seconds is not None:
-            assert data is not None  # noqa: S101 - needs_data
-            recorder = RawBurstRecorder(manager.bus, data, manager.info, profile=cfg.profile)
-            burst = recorder.start(request.burst_seconds)
-            self._events.emit("recording_started", kind="burst", name=burst.name)
+        if recorder is not None and request.burst_seconds is not None:
+            self._burst = recorder.start(request.burst_seconds)
+            self._events.emit("recording_started", kind="burst", name=self._burst.name)
         if request.stills:
             assert data is not None  # noqa: S101 - needs_data
             writer = StillWriter(manager, data)
@@ -245,21 +286,19 @@ class Runner:
                 pass
             else:
                 break  # the capture loop ended (failure or end of stream)
+            burst = self._burst
             if burst is not None and burst.done:
+                self._burst = None
                 self._burst_event(burst.wait(0))
-                burst = None
             code = self._check_video()
             if code != EXIT_OK:
                 break
-            if self._parent_pid is not None and os.getppid() != self._parent_pid:
+            if self._supervisor_gone():
                 self._events.emit("process_stopped", reason="supervisor_gone")
                 break
-        if burst is not None:
-            burst.stop()
-            self._burst_event(burst.wait(120))
         return code
 
-    def _burst_event(self, result) -> None:  # type: ignore[no-untyped-def]
+    def _burst_event(self, result: Any) -> None:
         self._events.emit(
             "burst_written",
             name=result.name,
@@ -279,7 +318,7 @@ class Runner:
         self._video_event(video.result)
         return EXIT_STORAGE if video.result.stopped_by in STORAGE_STOPS else EXIT_OK
 
-    def _video_event(self, result) -> None:  # type: ignore[no-untyped-def]
+    def _video_event(self, result: Any) -> None:
         self._events.emit(
             "recording_stopped",
             kind="video",
@@ -292,19 +331,35 @@ class Runner:
         )
 
     def _finish(self, manager: CaptureManager) -> None:
-        video, self._video = self._video, None
-        if video is not None:
-            result = video.stop()
-            if result is not None:
-                self._video_event(result)
-        preview, self._preview = self._preview, None
-        if preview is not None:
-            stats = preview.stop()
-            self._events.emit(
-                "preview_stopped",
-                stopped_by=stats.stopped_by,
-                clients_total=stats.clients_total,
-                clients_dropped_slow=stats.clients_dropped_slow,
-                encoder_errors=stats.encoder_errors,
-            )
-        manager.stop()
+        """Stop every sink, then the manager; each step runs even if one before failed."""
+        try:
+            burst, self._burst = self._burst, None
+            if burst is not None:
+                burst.stop()  # frames already queued are still written
+                try:
+                    self._burst_event(burst.wait(BURST_WRITE_TIMEOUT))
+                except TimeoutError:
+                    self._events.emit(
+                        "storage_error", error="burst not written within the time limit"
+                    )
+        finally:
+            try:
+                video, self._video = self._video, None
+                if video is not None:
+                    result = video.stop()
+                    if result is not None:
+                        self._video_event(result)
+            finally:
+                try:
+                    preview, self._preview = self._preview, None
+                    if preview is not None:
+                        stats = preview.stop()
+                        self._events.emit(
+                            "preview_stopped",
+                            stopped_by=stats.stopped_by,
+                            clients_total=stats.clients_total,
+                            clients_dropped_slow=stats.clients_dropped_slow,
+                            encoder_errors=stats.encoder_errors,
+                        )
+                finally:
+                    manager.stop()

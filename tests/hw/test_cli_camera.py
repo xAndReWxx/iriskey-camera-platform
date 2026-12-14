@@ -21,8 +21,12 @@ import pytest
 DATA_DIR = Path.home() / "iriskey-data"
 
 
-def _cli(*args: str, timeout: float = 180) -> tuple[int, list[dict[str, object]]]:
+def _cli(
+    *args: str, timeout: float = 180, fault: bool = False
+) -> tuple[int, list[dict[str, object]]]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("IRISKEY_")}
+    if fault:
+        env["IRISKEY_FAULT_INJECTION"] = "1"
     out = subprocess.run(  # noqa: S603 - our own module, fixed arguments
         [sys.executable, "-m", "iriskey", *args],
         capture_output=True,
@@ -31,7 +35,8 @@ def _cli(*args: str, timeout: float = 180) -> tuple[int, list[dict[str, object]]
         env=env,
         check=False,
     )
-    events = [json.loads(x) for x in out.stdout.splitlines() if x.startswith("{")]
+    records = [json.loads(x) for x in out.stdout.splitlines() if x.startswith("{")]
+    events = [{"event": r["event_type"], "attempt": r["attempt"], **r["payload"]} for r in records]
     return out.returncode, events
 
 
@@ -47,6 +52,7 @@ def test_supervised_restart_reopens_the_camera() -> None:
         "5",
         "--simulate-camera-loss-after",
         "240",
+        fault=True,
     )
     names = [e["event"] for e in events]
     print("\n" + "\n".join(json.dumps(e) for e in events))
@@ -54,13 +60,15 @@ def test_supervised_restart_reopens_the_camera() -> None:
     assert names == [
         "camera_started",
         "camera_error",
-        "process_restart",
+        "camera_stopped",
+        "process_restarted",
         "camera_started",
+        "camera_stopped",
         "supervisor_stopped",
     ]
-    error = events[1]
-    assert error["reason"] == "simulated"
-    assert events[4]["exit_code"] == 0
+    assert events[1]["reason"] == "simulated" and events[2]["exit_code"] == 3
+    assert events[4]["attempt"] == 1 and events[5]["exit_code"] == 0
+    assert events[6]["exit_code"] == 0
     starts = [e for e in events if e["event"] == "camera_started"]
     assert all(e["camera"] and e["width"] == 1536 for e in starts)
 

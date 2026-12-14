@@ -19,14 +19,14 @@ import pytest
 from test_preview_stream import StreamingSource  # tests/unit is on sys.path
 
 from iriskey.app.config import AppConfig, ConfigError, VideoConfig, load_config, parse_config
-from iriskey.app.runner import (
+from iriskey.app.exit_codes import (
     EXIT_CAMERA_ERROR,
+    EXIT_INTERNAL,
     EXIT_OK,
     EXIT_STORAGE,
-    Runner,
-    RunRequest,
-    UsageError,
+    RESTART_CODES,
 )
+from iriskey.app.runner import Runner, RunRequest, UsageError
 from iriskey.app.supervisor import ATTEMPT_ENV, SUPERVISOR_ENV, supervise
 from iriskey.camera.ownership import CameraLock
 from iriskey.camera.synthetic_source import SyntheticSource
@@ -38,8 +38,20 @@ ROOT = Path(__file__).resolve().parents[2]
 POSIX = os.name == "posix"
 
 
+def _flat(record: dict[str, object]) -> dict[str, object]:
+    """Envelope + payload in one dict, for short assertions."""
+    payload = record["payload"]
+    assert isinstance(payload, dict)
+    return {"event": record["event_type"], **payload}
+
+
 def _events(stream: io.StringIO) -> list[dict[str, object]]:
-    return [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+    lines = [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+    return [_flat(r) for r in lines]
+
+
+def _find(stream: io.StringIO, name: str) -> dict[str, object]:
+    return next(e for e in _events(stream) if e["event"] == name)
 
 
 def _names(stream: io.StringIO) -> list[object]:
@@ -53,10 +65,16 @@ def test_events_are_json_lines_with_version_and_scalars_only() -> None:
     out = io.StringIO()
     writer = EventWriter(out, source="test")
     writer.emit("camera_error", reason="failed", error="SourceFailedError: x\nnew line", n=3)
-    (event,) = _events(out)
-    assert event["v"] == 0 and event["event"] == "camera_error" and event["source"] == "test"
-    assert event["error"] == "SourceFailedError: xnew line"  # non-printable removed
-    assert isinstance(event["mono_ns"], int)
+    writer.emit("camera_stopped", exit_code=3)
+    first, second = (json.loads(x) for x in out.getvalue().splitlines())
+    assert first["schema"] == "iriskey.event/v0" and first["event_type"] == "camera_error"
+    assert first["source"] == "test" and first["attempt"] == 0
+    assert first["payload"]["error"] == "SourceFailedError: xnew line"  # non-printable removed
+    assert first["run_id"] == second["run_id"] and first["event_id"] != second["event_id"]
+    assert str(first["ts_wall"]).endswith("Z") and isinstance(first["ts_mono_ns"], int)
+    # Payload keys can never collide with the envelope (they live under "payload").
+    writer.emit("camera_error", schema="x", event_type="y")
+    assert json.loads(out.getvalue().splitlines()[-1])["event_type"] == "camera_error"
 
 
 @pytest.mark.parametrize(
@@ -67,12 +85,10 @@ def test_events_refuse_arrays_bytes_and_containers(value: object) -> None:
         EventWriter(io.StringIO()).emit("camera_error", data=value)
 
 
-def test_events_refuse_unknown_names_and_reserved_fields() -> None:
+def test_events_refuse_unknown_names_and_bad_field_names() -> None:
     writer = EventWriter(io.StringIO())
     with pytest.raises(EventError):
         writer.emit("door_open")
-    with pytest.raises(EventError):
-        writer.emit("camera_error", event="x")
     with pytest.raises(EventError):
         writer.emit("camera_error", **{"Bad-Name": 1})
 
@@ -193,15 +209,17 @@ def test_run_for_seconds_exits_zero(tmp_path: Path) -> None:
     out = io.StringIO()
     code = _runner(tmp_path, out, _synthetic).run(RunRequest(seconds=0.3))
     assert code == EXIT_OK
-    assert _names(out) == ["camera_started"]
+    assert _names(out) == ["camera_started", "camera_stopped"]
+    assert _events(out)[-1]["exit_code"] == EXIT_OK
 
 
 def test_simulated_camera_loss_emits_camera_error_and_exit_3(tmp_path: Path) -> None:
     out = io.StringIO()
     code = _runner(tmp_path, out, _synthetic).run(RunRequest(seconds=5, simulate_loss_after=10))
     assert code == EXIT_CAMERA_ERROR
-    event = _events(out)[-1]
-    assert event["event"] == "camera_error" and event["reason"] == "simulated"
+    event = _find(out, "camera_error")
+    assert event["reason"] == "simulated"
+    assert _events(out)[-1] == {**_events(out)[-1], "event": "camera_stopped", "exit_code": 3}
     assert "SimulatedCameraLoss" in str(event["error"])
 
 
@@ -223,7 +241,7 @@ def test_a_stalled_camera_is_detected_by_the_watchdog(tmp_path: Path) -> None:
     t0 = time.monotonic()
     code = _runner(tmp_path, out, lambda _c: StallingSource()).run(RunRequest(seconds=10))
     assert code == EXIT_CAMERA_ERROR and time.monotonic() - t0 < 5
-    assert "stalled" in str(_events(out)[-1]["error"])
+    assert "stalled" in str(_find(out, "camera_error")["error"])
 
 
 def test_camera_busy_is_a_camera_error(tmp_path: Path) -> None:
@@ -251,11 +269,11 @@ def test_video_and_preview_together(tmp_path: Path, data_root: Path) -> None:
     assert code == EXIT_OK
     names = _names(out)
     assert names[:3] == ["camera_started", "preview_listening", "recording_started"]
-    assert "recording_stopped" in names and names[-1] == "preview_stopped"
-    stopped = next(e for e in _events(out) if e["event"] == "recording_stopped")
+    assert "recording_stopped" in names and names[-2:] == ["preview_stopped", "camera_stopped"]
+    stopped = _find(out, "recording_stopped")
     assert stopped["stopped_by"] == "user" and stopped["error"] is None
     assert list(data_root.glob("*.ts"))
-    listening = next(e for e in _events(out) if e["event"] == "preview_listening")
+    listening = _find(out, "preview_listening")
     assert listening["authenticated"] is False
 
 
@@ -265,20 +283,16 @@ def test_disk_full_during_recording_is_a_clean_storage_stop(
     # Gate extra: disk-full ends in a clean stop, not corruption or a crash loop.
     out = io.StringIO()
     runner = _runner(tmp_path, out, lambda _c: StreamingSource(), data_root)
-    free = {"bytes": 10**12}
-    monkeypatch.setattr(datadir_module.DataDir, "free_bytes", lambda self: free["bytes"])
-    monkeypatch.setattr(datadir_module, "DEFAULT_RESERVE", 0)
+    calls = {"n": 0}
 
-    def fill_card() -> None:
-        time.sleep(0.3)
-        free["bytes"] = 0
+    def free_bytes(self) -> int:  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        return 10**12 if calls["n"] == 1 else 0  # the start check passes, then the card is full
 
-    import threading
-
-    threading.Thread(target=fill_card, daemon=True).start()
+    monkeypatch.setattr(datadir_module.DataDir, "free_bytes", free_bytes)
     code = runner.run(RunRequest(seconds=20, video=True))
     assert code == EXIT_STORAGE  # not a camera error: the supervisor does not restart
-    stopped = next(e for e in _events(out) if e["event"] == "recording_stopped")
+    stopped = _find(out, "recording_stopped")
     assert stopped["stopped_by"] == "disk_space"
     assert "camera_error" not in _names(out)
     files = list(data_root.glob("*.ts"))
@@ -304,9 +318,9 @@ def test_a_still_with_the_video_running(tmp_path: Path, data_root: Path) -> None
     runner = _runner(tmp_path, out, lambda _c: StreamingSource(), data_root)
     code = runner.run(RunRequest(seconds=0.5, video=True, stills=1))
     assert code == EXIT_OK
-    still = next(e for e in _events(out) if e["event"] == "still_taken")
+    still = _find(out, "still_taken")
     assert (data_root / f"{still['name']}.pgm").exists()
-    stopped = next(e for e in _events(out) if e["event"] == "recording_stopped")
+    stopped = _find(out, "recording_stopped")
     assert stopped["segments"] == 2  # D17: the video continued in a new segment
 
 
@@ -330,19 +344,20 @@ def test_preview_bind_failure_does_not_stop_the_recording(tmp_path: Path, data_r
     finally:
         taken.close()
     assert code == EXIT_OK
-    failed = next(e for e in _events(out) if e["event"] == "preview_stopped")
+    failed = _find(out, "preview_stopped")
     assert failed["stopped_by"] == "bind_failed"
     assert "recording_started" in _names(out)
 
 
+@pytest.mark.skipif(not POSIX, reason="Windows does not re-parent orphans")
 def test_the_session_ends_when_the_supervisor_is_gone(tmp_path: Path) -> None:
     out = io.StringIO()
     runner = _runner(tmp_path, out, _synthetic)
-    runner._parent_pid = os.getppid() + 999_999  # not our parent: the supervisor is gone
+    runner._supervisor_pid = os.getppid() + 999_999  # not our parent: supervisor gone
     t0 = time.monotonic()
     assert runner.run(RunRequest(seconds=30)) == EXIT_OK
     assert time.monotonic() - t0 < 5
-    assert _events(out)[-1]["reason"] == "supervisor_gone"
+    assert _events(out)[-1]["reason"] == "supervisor_gone"  # before the camera opened
 
 
 def test_video_config_defaults() -> None:
@@ -376,7 +391,7 @@ def test_supervisor_restarts_only_after_a_camera_error() -> None:
     assert [e[ATTEMPT_ENV] for e in envs] == ["0", "1", "2"]
     assert all(e[SUPERVISOR_ENV] == str(os.getpid()) for e in envs)
     assert delays == [1.0, 2.0]
-    assert _names(out) == ["process_restart", "process_restart", "supervisor_stopped"]
+    assert _names(out) == ["process_restarted", "process_restarted", "supervisor_stopped"]
 
 
 @pytest.mark.parametrize("child_code", [EXIT_OK, 2, EXIT_STORAGE, 130, 143])
@@ -412,10 +427,10 @@ def test_supervisor_gives_up_after_too_many_restarts() -> None:
 # --- CLI (end to end, subprocess) -------------------------------------------------------
 
 
-def _cli(*args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ)
-    env.pop(ATTEMPT_ENV, None)
-    env.pop(SUPERVISOR_ENV, None)
+def _cli(*args: str, timeout: float = 60, fault: bool = False) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("IRISKEY_")}
+    if fault:
+        env["IRISKEY_FAULT_INJECTION"] = "1"
     return subprocess.run(  # noqa: S603 - our own module, fixed arguments
         [sys.executable, "-m", "iriskey", *args],
         capture_output=True,
@@ -427,7 +442,7 @@ def _cli(*args: str, timeout: float = 60) -> subprocess.CompletedProcess[str]:
 
 
 def _lines(stdout: str) -> list[dict[str, object]]:
-    return [json.loads(line) for line in stdout.splitlines() if line.startswith("{")]
+    return [_flat(json.loads(line)) for line in stdout.splitlines() if line.startswith("{")]
 
 
 def test_cli_info_prints_json() -> None:
@@ -455,16 +470,22 @@ def test_cli_supervised_restart_after_a_simulated_camera_loss(tmp_path: Path) ->
         "1",
         "--simulate-camera-loss-after",
         "30",
+        fault=True,
     )
     assert result.returncode == 0, result.stderr
-    names = [e["event"] for e in _lines(result.stdout)]
+    events = _lines(result.stdout)
+    names = [e["event"] for e in events]
     assert names == [
         "camera_started",
         "camera_error",
-        "process_restart",
+        "camera_stopped",
+        "process_restarted",
         "camera_started",
+        "camera_stopped",
         "supervisor_stopped",
     ]
+    attempts = [json.loads(x)["attempt"] for x in result.stdout.splitlines() if x[:1] == "{"]
+    assert attempts[:3] == [0, 0, 0] and attempts[4:6] == [1, 1]
 
 
 def test_cli_rejects_bad_usage(tmp_path: Path) -> None:
@@ -472,6 +493,10 @@ def test_cli_rejects_bad_usage(tmp_path: Path) -> None:
     assert _cli("run", "--lock-dir", str(tmp_path)).returncode == 2  # only synthetic
     assert _cli("supervise", "--", "info").returncode == 2
     assert _cli("record", "--source", "synthetic", "--lock-dir", str(tmp_path)).returncode == 2
+    lock = ["--source", "synthetic", "--lock-dir", str(tmp_path)]
+    assert _cli("still", "--count", "0", *lock).returncode == 2
+    assert _cli("run", *lock, "--simulate-camera-loss-after", "5").returncode == 2  # no env
+    assert _cli("record", *lock, "--seconds", "1", "--burst", "10").returncode == 2  # D16 5 s
     bad = tmp_path / "bad.yaml"
     bad.write_text("data_dir: ../x\n", encoding="utf-8")
     assert _cli("--config", str(bad), "info").returncode == 2
@@ -486,12 +511,168 @@ def test_an_unresponsive_still_is_a_camera_error(tmp_path: Path, data_root: Path
     out = io.StringIO()
     code = _runner(tmp_path, out, lambda _c: NoStillSource(), data_root).run(RunRequest(stills=1))
     assert code == EXIT_CAMERA_ERROR
-    assert _events(out)[-1]["reason"] == "unresponsive"
+    assert _find(out, "camera_error")["reason"] == "unresponsive"
+    assert _events(out)[-1]["event"] == "camera_stopped"
 
 
-def test_missing_camera_library_is_a_usage_error(tmp_path: Path) -> None:
-    def factory(_config: AppConfig) -> SyntheticSource:
-        raise ModuleNotFoundError("No module named 'picamera2'", name="picamera2")
+def test_a_runtime_encoder_failure_is_a_camera_error_not_usage(
+    tmp_path: Path, data_root: Path
+) -> None:
+    def factory(_c: AppConfig) -> StreamingSource:
+        source = StreamingSource()
+        source.fail_start = True  # the hardware encoder fails at run time
+        return source
 
-    with pytest.raises(UsageError, match="synthetic"):
-        _runner(tmp_path, io.StringIO(), factory).run(RunRequest(seconds=0.1))
+    out = io.StringIO()
+    code = _runner(tmp_path, out, factory, data_root).run(RunRequest(seconds=1, video=True))
+    assert code == EXIT_CAMERA_ERROR
+    assert "encoder" in str(_find(out, "camera_error")["error"])
+
+
+def test_a_bug_is_an_internal_error_and_not_restarted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(self, manager, data, request):  # type: ignore[no-untyped-def]
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(Runner, "_work", broken)
+    out = io.StringIO()
+    code = _runner(tmp_path, out, _synthetic).run(RunRequest(seconds=1))
+    assert code == EXIT_INTERNAL and EXIT_INTERNAL not in RESTART_CODES
+    assert _find(out, "internal_error")["error"] == "RuntimeError: a bug"
+    assert _events(out)[-1] == {**_events(out)[-1], "event": "camera_stopped", "exit_code": 1}
+
+
+def test_unservable_requests_fail_before_the_camera_opens(tmp_path: Path) -> None:
+    opened = []
+
+    def factory(_c: AppConfig) -> SyntheticSource:
+        source = SyntheticSource(64, 32, 120.0, realtime=True)
+        opened.append(source)
+        return source
+
+    root = tmp_path / "d"
+    root.mkdir(mode=0o700)
+    with pytest.raises(UsageError, match="encoder"):
+        _runner(tmp_path, io.StringIO(), factory, root).run(RunRequest(video=True))
+    with pytest.raises(UsageError, match="still"):
+        _runner(tmp_path, io.StringIO(), factory, root).run(RunRequest(stills=1))
+    assert not any(s.is_running for s in opened)
+    with pytest.raises(UsageError, match="5 s"):
+        RunRequest(burst_seconds=10)
+
+
+def test_a_signal_during_cleanup_waits_for_the_camera_close(tmp_path: Path) -> None:
+    import signal
+
+    from iriskey.camera.ownership import begin_cleanup, owned_camera
+
+    steps: list[str] = []
+    source = SyntheticSource(64, 32, 120.0, realtime=True)
+    with pytest.raises(KeyboardInterrupt):
+        with owned_camera(
+            source,
+            lock=CameraLock(tmp_path / "lock" / "camera.lock"),
+            check_processes=False,
+            handle_signals=True,
+        ):
+            begin_cleanup()
+            signal.raise_signal(signal.SIGINT)  # held, not raised here
+            steps.append("files closed")
+    assert steps == ["files closed"] and not source.is_running
+
+
+class InterruptOnce:
+    def __init__(self, code: int) -> None:
+        self.code = code
+        self.calls = 0
+
+    def wait(self) -> int:
+        self.calls += 1
+        if self.calls == 1:
+            raise KeyboardInterrupt
+        return self.code
+
+
+def test_supervisor_waits_for_the_child_after_ctrl_c() -> None:
+    out = io.StringIO()
+    proc = InterruptOnce(130)
+    code = supervise(["x"], EventWriter(out), popen=lambda cmd, env: proc, sleep=lambda s: None)
+    assert code == 130 and proc.calls == 2  # it waited for the child to close the camera
+    assert _events(out)[-1] == {**_events(out)[-1], "reason": "interrupted", "exit_code": 130}
+
+
+def test_supervisor_ctrl_c_during_the_back_off() -> None:
+    out = io.StringIO()
+
+    def sleep(_s: float) -> None:
+        raise KeyboardInterrupt
+
+    code = supervise(
+        ["x"], EventWriter(out), popen=lambda cmd, env: FakeProc(EXIT_CAMERA_ERROR), sleep=sleep
+    )
+    assert code == 130
+    assert _events(out)[-1]["reason"] == "interrupted" and _events(out)[-1]["exit_code"] is None
+
+
+def test_a_child_killed_by_a_signal_reports_128_plus_n() -> None:
+    out = io.StringIO()
+    codes = iter([-11, -15])  # SIGSEGV (native crash: restart), then SIGTERM (stop)
+    code = supervise(
+        ["x"], EventWriter(out), popen=lambda cmd, env: FakeProc(next(codes)), sleep=lambda s: None
+    )
+    assert code == 143
+    assert _events(out)[0]["exit_code"] == 139 and _events(out)[0]["event"] == "process_restarted"
+
+
+@pytest.mark.skipif(not POSIX, reason="POSIX signals to a child process")
+@pytest.mark.parametrize(("sig_name", "expected"), [("SIGINT", 130), ("SIGTERM", 143)])
+def test_cli_stops_cleanly_on_a_signal(tmp_path: Path, sig_name: str, expected: int) -> None:
+    import signal
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("IRISKEY_")}
+    proc = subprocess.Popen(  # noqa: S603 - our own module, fixed arguments
+        [
+            sys.executable,
+            "-m",
+            "iriskey",
+            "run",
+            "--source",
+            "synthetic",
+            "--lock-dir",
+            str(tmp_path / "lock"),
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    assert proc.stdout is not None
+    first = proc.stdout.readline()  # camera_started
+    assert json.loads(first)["event_type"] == "camera_started"
+    proc.send_signal(getattr(signal, sig_name))
+    rest, _err = proc.communicate(timeout=30)
+    assert proc.returncode == expected
+    names = [e["event"] for e in _lines(rest)]
+    assert names == ["camera_stopped", "process_stopped"]
+
+
+def test_a_close_failure_replaced_by_a_signal_is_still_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    # Sprint 1 deferred item (ISSUE-022): the deferred SIGTERM must not hide the failure.
+    from iriskey import cli
+    from iriskey.camera.ownership import CameraCloseError
+
+    def run(self, request):  # type: ignore[no-untyped-def]
+        try:
+            raise CameraCloseError("camera did not close within 5 s")
+        except CameraCloseError:
+            raise SystemExit(143)  # noqa: B904 - like owned_camera's deferred signal
+
+    monkeypatch.setattr(cli.Runner, "run", run)
+    with pytest.raises(SystemExit):
+        cli.main(["run", "--source", "synthetic", "--lock-dir", str(tmp_path)])
+    events = _lines(capsys.readouterr().out)
+    assert [e["event"] for e in events] == ["camera_error", "process_stopped"]
+    assert events[0]["reason"] == "close_failed" and events[1]["exit_code"] == 143

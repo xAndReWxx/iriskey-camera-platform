@@ -569,7 +569,7 @@ Every phase ends with **its exit gate (Section 11)**. The phase-specific securit
 #### P1-T8 — CLI and health
 - **Goal:** `iriskey run|record|still|info`; watchdog and reconnect.
 - **Dependencies:** P1-T2 … T7
-- **Files:** `cli.py`, `core/runner.py`
+- **Files:** `cli.py`, `app/runner.py`, `app/supervisor.py`, `app/config.py`, `app/exit_codes.py`, `core/events.py` (events v0, `docs/events.md`)
 - **Test procedure:** fault injection: camera loss simulated in software (**no cable pulling**)
 - **Acceptance:** `camera_error` emitted; the process exits and a supervised restart reopens the camera (A12: no in-process reopen)
 - **Hardware:** 📷
@@ -579,7 +579,7 @@ Every phase ends with **its exit gate (Section 11)**. The phase-specific securit
 - The stream's exposure is documented: it is unauthenticated and limited to the trusted LAN. Authentication is added before any use with human eyes (P5-T5).
 - Recording paths: files are written only under the configured data directory; path traversal in config (`../`) is rejected.
 - The lock file and ownership check cannot be abused to kill unrelated processes. The platform stops only its own processes.
-- Resource-exhaustion test: disk-full during recording ends in a clean stop with `camera_error`, not corruption or a crash loop.
+- Resource-exhaustion test: disk-full during recording ends in a clean stop (`recording_stopped: disk_space`, `storage_error`, exit 4: not restarted, A14), not corruption or a crash loop.
 
 ### P2 — Camera characterization (Milestone 1, part 2)
 
@@ -675,7 +675,7 @@ All targets are **non-human**: a printed eye with an 11.7 mm iris, a ruler/check
 
 #### P4-T2 — `ModuleRunner`, isolation, budgets
 - **Dependencies:** P4-T1
-- **Files:** `core/runner.py`
+- **Files:** `core/module_runner.py` (not `runner.py`: the P1-T8 session runner is `app/runner.py`)
 - **Test procedure:** fault injection: exception, hang, budget overrun
 - **Acceptance:** the camera keeps running; `module_failed` emitted
 - **Hardware:** 💻📷

@@ -450,9 +450,9 @@ def check_s7(root: Path) -> Result:
     names = [p.stem for p in profiles]
     code = (
         "import sys\nfrom iriskey.camera.profiles import load_profile\n"
-        "from iriskey.app.config import load_config\n"
+        "from pathlib import Path\nfrom iriskey.app.config import load_config\n"
         "for n in sys.argv[1:]:\n    load_profile(n)\n"
-        "load_config()\n"  # config/iriskey.yaml (P1-T8)
+        "load_config(Path('config/iriskey.yaml'))\n"  # explicit: a missing file fails
     )
     loaded = _run([sys.executable, "-c", code, *names], root, 120)
     if loaded.returncode != 0:
@@ -518,6 +518,56 @@ SPRINT2_EXTRAS = {
         ],
     ),
 }
+
+
+def preview_listeners(ss_output: str, port: int) -> list[str]:
+    """Addresses listening on the preview port, from `ss -tlnH` output."""
+    return sorted(host for host, p in parse_listening(ss_output) if p == port)
+
+
+def extra_preview_port(root: Path) -> Result:
+    """Pi only (P1 gate): start the preview with the shipped config and check with
+    `ss -tlnH` that it listens on the configured address only (loopback by default).
+    Opens the camera for a few seconds; the process ends by itself (--seconds)."""
+    check = "X2-preview-port"
+    if not _is_raspberry_pi():
+        return Result(check, "N/A", "live preview port check: Pi only")
+    ss = shutil.which("ss")
+    if ss is None:
+        return Result(check, "FAIL", "ss not found")
+    proc = subprocess.Popen(  # noqa: S603 - our own module, fixed arguments
+        [sys.executable, "-m", "iriskey", "run", "--preview", "--seconds", "6"],
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    listening: list[str] = []
+    address = None
+    try:
+        assert proc.stdout is not None  # noqa: S101 - PIPE
+        for line in proc.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("event_type") == "preview_listening":
+                address = (event["payload"]["host"], int(event["payload"]["port"]))
+                out = _run([ss, "-tlnH"], Path("/"))
+                listening = preview_listeners(out.stdout, address[1])
+                break
+    finally:
+        proc.communicate(timeout=60)  # drain stdout; the run ends by itself (--seconds)
+    if address is None:
+        return Result(check, "FAIL", _short(f"preview did not start (exit {proc.returncode})"))
+    if listening != [address[0]]:
+        return Result(check, "FAIL", f"port {address[1]} listens on {listening}, not {address[0]}")
+    return Result(
+        check,
+        "PASS",
+        f"preview listened only on {address[0]}:{address[1]} (shipped config); "
+        f"process exit {proc.returncode}",
+    )
 
 
 def extra_tests(root: Path, check: str, what: str, nodes: list[str]) -> Result:
@@ -675,6 +725,7 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         ]
     if sprint == 2:
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT2_EXTRAS.items()]
+        results.append(extra_preview_port(root))
         results.append(extra_no_process_kills(root))  # the supervisor signals no process
     if not skip_tests:
         results.append(check_tests(root))
