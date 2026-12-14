@@ -89,7 +89,8 @@ class VideoRecorder:
             return tuple(self._segments)
 
     def start(self, name: str | None = None) -> Path:
-        with self._lock:
+        # Still guard first, then our lock (the still thread takes them in this order).
+        with self._manager.still_guard(), self._lock:
             if self._active:
                 raise RuntimeError("video is already recording")
             base = name or self._data.new_name("video")
@@ -100,11 +101,11 @@ class VideoRecorder:
             path = self._open_segment()
             self._active = True
             self._t0 = time.monotonic()
-            self._stop.clear()
+            self._stop = threading.Event()  # one per run: an old watcher never loops on
             self._stopped_by = "user"
             self._remove_hooks = self._manager.add_still_hooks(self._pause, self._resume)
             self._watch = threading.Thread(
-                target=self._watcher, name="iriskey-video-watch", daemon=True
+                target=self._watcher, args=(self._stop,), name="iriskey-video-watch", daemon=True
             )
             self._watch.start()
             return path
@@ -122,22 +123,28 @@ class VideoRecorder:
         except BaseException:
             with contextlib.suppress(OSError):
                 stream.close()
+            with contextlib.suppress(OSError):
+                path.unlink()  # empty and unused: do not leave an orphan file
             raise
         self._segments.append(path)
         self._stream, self._handle = stream, handle
         return path
 
-    def _close_segment(self) -> None:
+    def _close_segment(self, *, final: bool) -> None:
         """Stop the encoder (on the capture thread), then drain and close the file here,
-        off the capture thread (ISSUE-024). Errors are kept for the result."""
+        off the capture thread (ISSUE-024). If the stop fails and this is not the end of
+        the video (a pause), the segment is kept as it is and the error raised, so the
+        handle is never lost (ISSUE-025). At the end, errors go into the result."""
         stream, handle = self._stream, self._handle
-        self._stream, self._handle = None, None
         if stream is None or handle is None:
             return
         try:
             self._manager.stop_video(handle)
-        except Exception as exc:  # noqa: BLE001 - reported in the result
+        except Exception as exc:
+            if not final:
+                raise
             self._error = self._error or exc
+        self._stream, self._handle = None, None
         try:
             stream.close()
         except OSError as exc:
@@ -146,9 +153,10 @@ class VideoRecorder:
     # --- still hooks (D17; called by the CaptureManager on the still caller's thread) ---
 
     def _pause(self) -> None:
+        """A failure here aborts the still with the real cause; the video keeps running."""
         with self._lock:
             if self._active:
-                self._close_segment()
+                self._close_segment(final=False)
 
     def _resume(self) -> None:
         with self._lock:
@@ -163,8 +171,8 @@ class VideoRecorder:
 
     # --- watch and stop ---------------------------------------------------------------
 
-    def _watcher(self) -> None:
-        while not self._stop.wait(self._interval):
+    def _watcher(self, stop: threading.Event) -> None:
+        while not stop.wait(self._interval):
             reason = None
             stream = self._stream
             if time.monotonic() - self._t0 >= self._max_seconds:
@@ -180,7 +188,7 @@ class VideoRecorder:
                     reason = "disk_space"
             if reason is not None:
                 with self._lock:
-                    if self._active:
+                    if self._active and not stop.is_set():
                         self._stopped_by = reason
                         self._end()
                 return
@@ -203,7 +211,7 @@ class VideoRecorder:
         if self._remove_hooks is not None:
             self._remove_hooks()
             self._remove_hooks = None
-        self._close_segment()
+        self._close_segment(final=True)
         size = sum(p.stat().st_size for p in self._segments if p.exists())
         self.result = VideoResult(
             path=self._segments[0],

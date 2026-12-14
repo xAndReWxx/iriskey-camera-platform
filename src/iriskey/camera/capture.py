@@ -276,6 +276,12 @@ class CaptureManager:
     def video_running(self) -> bool:
         return isinstance(self._source, EncoderCapable) and self._source.encoders_running > 0
 
+    def still_guard(self) -> threading.Lock:
+        """Hold this while a sink starts and registers its hooks, so a still that is in
+        progress finishes first (the new video is then paused by the next still). Lock
+        order: still guard, then the sink's own lock."""
+        return self._still_lock
+
     def add_still_hooks(
         self, pause: Callable[[], None], resume: Callable[[], None]
     ) -> Callable[[], None]:

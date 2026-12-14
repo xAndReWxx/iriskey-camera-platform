@@ -17,6 +17,7 @@ import numpy as np
 import pytest
 from test_capture import CapableSource  # tests/unit is on sys.path (rootdir import mode)
 
+from iriskey.camera.capabilities import CapabilityError
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.replay_source import FileReplaySource
 from iriskey.camera.source import SourceInfo
@@ -432,7 +433,7 @@ def test_failed_resume_ends_the_video_cleanly(
 ) -> None:
     source, manager = _capable()
     try:
-        video = VideoRecorder(manager, data, check_interval=0.05)
+        video = VideoRecorder(manager, data, check_interval=60)  # watcher stays quiet
         video.start(name="vid")
         monkeypatch.setattr(data, "free_bytes", lambda: 0)  # no room for a new segment
         manager.capture_still()
@@ -440,6 +441,7 @@ def test_failed_resume_ends_the_video_cleanly(
         assert video.result is not None and video.result.stopped_by == "resume_failed"
         assert video.result.error is not None and "DiskSpaceError" in video.result.error
         assert video.stop() is video.result
+        assert manager._still_hooks == []  # removed after resume_failed
     finally:
         manager.stop()
         source.stop()
@@ -466,3 +468,72 @@ def test_video_name_leaves_room_for_segments(data: DataDir) -> None:
     finally:
         manager.stop()
         source.stop()
+
+
+def test_failed_pause_aborts_the_still_and_keeps_the_video(data: DataDir) -> None:
+    """ISSUE-025: a failing encoder stop must not lose the handle."""
+    source, manager = _capable()
+    try:
+        video = VideoRecorder(manager, data, check_interval=60)
+        video.start(name="vid")
+        real_stop = source.stop_encoder
+
+        def failing_stop(handle: int) -> None:
+            raise CapabilityError("v4l2 says no")
+
+        source.stop_encoder = failing_stop  # type: ignore[method-assign]
+        with pytest.raises(CapabilityError, match="v4l2"):
+            manager.capture_still()
+        assert manager.video_running and video.segments == (data.root / "vid.ts",)
+        source.stop_encoder = real_stop  # type: ignore[method-assign]
+        result = video.stop()
+    finally:
+        manager.stop()
+        source.stop()
+    assert result is not None and result.error is None
+    assert source.encoders_running == 0
+
+
+def test_stop_while_a_still_is_in_progress(data: DataDir) -> None:
+    source, manager = _capable()
+    source.still_delay = 0.3
+    try:
+        video = VideoRecorder(manager, data, check_interval=60)
+        video.start(name="vid")
+        still = threading.Thread(target=manager.capture_still)
+        still.start()
+        time.sleep(0.1)  # paused, still running
+        result = video.stop()
+        still.join(5)
+        assert result is not None and result.segments == (data.root / "vid.ts",)
+        assert not manager.video_running  # the resume did not start a new segment
+    finally:
+        manager.stop()
+        source.stop()
+
+
+def test_an_existing_segment_file_is_never_overwritten(data: DataDir) -> None:
+    (data.root / "vid-s1.ts").write_bytes(b"keep")
+    source, manager = _capable()
+    try:
+        video = VideoRecorder(manager, data, check_interval=60)
+        video.start(name="vid")
+        manager.capture_still()
+        assert video.result is not None and video.result.stopped_by == "resume_failed"
+        assert "FileExistsError" in (video.result.error or "")
+    finally:
+        manager.stop()
+        source.stop()
+    assert (data.root / "vid-s1.ts").read_bytes() == b"keep"
+
+
+def test_failed_start_leaves_no_orphan_file(data: DataDir) -> None:
+    source, manager = _capable()
+    try:
+        VideoRecorder(manager, data).start(name="a")
+        with pytest.raises(CapabilityError):
+            VideoRecorder(manager, data).start(name="b")  # only one encoder
+    finally:
+        manager.stop()
+        source.stop()
+    assert not (data.root / "b.ts").exists()
