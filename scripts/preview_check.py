@@ -16,7 +16,10 @@ takes stills shows a few ``cc_errors`` per still that are not lost packets.
 
 Pure Python (no PyAV needed), so it runs on the laptop.
 
-    python scripts/preview_check.py --host <pi-address> --port 8090 --seconds 600
+    python scripts/preview_check.py --host <pi-address> --port 8090 --seconds 660 --min-seconds 600
+
+``--min-seconds``: the server may end the stream after this long (the acceptance run
+stops first); a close before it is a failure.
 """
 
 from __future__ import annotations
@@ -194,12 +197,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, default=8090)
-    parser.add_argument("--seconds", type=float, default=60.0)
+    parser.add_argument("--seconds", type=float, default=60.0, help="read at most this long")
+    parser.add_argument("--min-seconds", type=float, help="pass if the stream lasted this long")
     args = parser.parse_args(argv)
+    minimum = args.seconds if args.min_seconds is None else args.min_seconds
     summary = watch(args.host, args.port, args.seconds)
+    summary["min_seconds"] = minimum
     print(json.dumps(summary))
     ok = (
-        not summary["closed_early"]
+        (not summary["closed_early"] or summary["seconds"] >= minimum)
         and summary["sync_errors"] == 0
         and summary["cc_errors"] == 0
         and summary["table_errors"] == 0
