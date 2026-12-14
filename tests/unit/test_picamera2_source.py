@@ -521,6 +521,27 @@ def test_other_open_errors_are_not_busy() -> None:
     assert "did not complete" in str(info.value)
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        'No camera number 0 found - use "rpicam-hello --list-cameras" to check connected cameras',
+        "Camera(s) not found (Do not forget to disable legacy camera with raspi-config).",
+    ],
+)
+def test_no_camera_detected_says_how_to_fix_it(message: str) -> None:
+    """ISSUE-003: the Picamera2 0.3.39 messages when no CSI camera was found at boot."""
+
+    def missing() -> FakePicamera2:
+        try:
+            raise RuntimeError(message)
+        except RuntimeError as cause:
+            raise RuntimeError("Camera __init__ sequence did not complete.") from cause
+
+    with pytest.raises(SourceFailedError, match="no camera detected: power off, reseat") as info:
+        Picamera2Source(PROFILE, camera_factory=missing).start()
+    assert not isinstance(info.value, CameraBusyError)
+
+
 # --- ISSUE-019: closing never hangs; a failed open does not poison the process -------
 
 

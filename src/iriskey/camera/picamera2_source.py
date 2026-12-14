@@ -81,6 +81,15 @@ def _is_busy(exc: BaseException) -> bool:
     return False
 
 
+def _is_missing(exc: BaseException) -> bool:
+    """Picamera2 0.3.39 with no CSI camera found at boot (ISSUE-003)."""
+    for current in _causes(exc):
+        text = str(current).lower()
+        if "no camera number" in text or "camera(s) not found" in text:
+            return True
+    return False
+
+
 def _describe(exc: BaseException) -> str:
     """The cause chain as text (the exception objects themselves are not kept)."""
     return " <- ".join(str(e) or type(e).__name__ for e in _causes(exc))
@@ -142,6 +151,11 @@ def _open_error(exc: Exception, step: str) -> SourceFailedError:
         )
     if isinstance(exc, ImportError):
         return SourceFailedError(f"picamera2 is not available: {exc}")
+    if _is_missing(exc):
+        return SourceFailedError(
+            "no camera detected: power off, reseat the camera ribbon, then boot "
+            f"(CSI cameras are found only at boot, ISSUE-003). libcamera: {_describe(exc)}"
+        )
     return SourceFailedError(f"camera {step} failed: {_describe(exc)}")
 
 

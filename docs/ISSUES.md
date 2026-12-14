@@ -20,15 +20,13 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
-### ISSUE-019 — `Picamera2.stop()` hangs when the 10-cycle hw test closes the camera
-- Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: high · Status: investigating
-- Symptom: full `pytest` on the Pi (commit a5fad52) hung in `tests/hw/test_camera_ownership.py::test_ten_open_read_kill_cycles_never_report_busy`. All 10 helper open/kill cycles passed; the hang came after, when the pytest process itself opened the camera, read one frame and closed it: `owned_camera` → `Picamera2Source.stop()` → `_close_camera()` → `Picamera2.stop()` (`picamera2_source.py:65`). Main thread waiting on a futex, ~0 % CPU for 10 min, libcamera threads alive, camera devices and `camera.lock` still held. Stopped with `kill -ABRT` (pytest faulthandler stack, exit 134); camera free afterwards.
-- Rerun of `tests/hw/test_camera_ownership.py` alone (`-o faulthandler_timeout=120`, `timeout 600`): tests 1–2 pass (busy reported in 7 ms; `rpicam-hello` named in 54 ms, libcamera busy mapped in 317 ms). Test 3 again: all 10 helper cycles pass, then the pytest process's own open logs `/dev/video0: Failed to queue buffer 0..5: Invalid argument` / `Failed to queue buffer for Unicam Image`, `read()` times out (`no frame within 5 s`), and `Picamera2.stop()` blocks in `dispatch_functions` → `job.get_result()` (no timeout) while Picamera2's event-loop thread sits in `select`. `timeout`'s SIGTERM then unwound it through `owned_camera` (`SystemExit: 143`), so the signal cleanup path worked; Pi clean afterwards.
-- Root cause: unknown yet. Two parts: (a) the pytest process gets no frames: buffers cannot be queued. Every fresh helper process got frames in all 10 cycles, so suspect per-process libcamera state: the same pytest process earlier got "Pipeline handler in use by another process" (test 2). (b) our `_close_camera()` calls `Picamera2.stop()` with no time limit; when no frames arrive it never returns, so the camera stays held.
-- Test 3 alone (`-k ten_open`, fresh pytest process): **passes** in 13.6 s; 10 cycles ready 0.78–0.83 s, exit 0.61 s (SIGINT/SIGTERM) / 0.03 s (SIGKILL), rc 130/143/-9; the final open in the pytest process gets frames and closes. So killing helpers does not break the camera; the failure needs an earlier test in the same process (suspect test 2's libcamera "busy").
-- Fix / workaround: —
-- Regression test: —
-- Evidence: physical camera.
+### ISSUE-019 — `Picamera2.stop()` hangs; a libcamera "busy" leaves the process unable to get frames
+- Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: high · Status: fixed
+- Symptom: full `pytest` on the Pi (commit a5fad52) hung in `test_ten_open_read_kill_cycles_never_report_busy`. All 10 helper open/kill cycles passed; then the pytest process's own open logged `/dev/video0: Failed to queue buffer 0..5: Invalid argument`, `read()` timed out (`no frame within 5 s`), and closing hung in `Picamera2.stop()` → `dispatch_functions` → `job.get_result()` (no timeout), ~0 % CPU, camera and `camera.lock` held. Diagnosis runs: the test file alone fails the same way; test 3 alone passes (13.6 s); tests 2 + 3 together fail. So test 2's libcamera EBUSY in the same process is the trigger.
+- Root cause (read in Picamera2 0.3.39 on the Pi): (a) `Picamera2()` that fails with EBUSY raises before `self._cm.add()`, so `CameraManager.cleanup()` never runs and the libcamera manager created while the sensor was held by `rpicam-hello` (`Unable to set controls: Device or resource busy`) stays cached in `Picamera2._cm._cms`; later opens in the process reuse it and cannot queue buffers. Our `raise ... from exc` also kept the failed Picamera2 object (and its manager) alive. (b) `Picamera2.stop()` only wakes its event loop when the stop is the *only* job; the capture job left by our timed-out `read()` was still queued, so `stop()` waited for a frame that never came.
+- Fix: `picamera2_source.py`: the close first calls `cancel_all_and_flush()`, then `stop()`/`close()`, in a helper thread limited to `CLOSE_WAIT_S` (5 s); `stop()` raises `SourceFailedError` if the camera did not close. After a failed open, `_forget_camera_manager()` drops `Picamera2._cm._cms` when no camera is open in the process (internal API, guarded: other shapes are a no-op), and the open error is raised outside the `except` block with the cause chain as text, so nothing keeps the broken manager alive.
+- Regression test: unit (fake, synthetic): `test_close_cancels_a_pending_capture_so_stop_does_not_wait_for_a_frame`, `test_stop_reports_a_camera_that_does_not_close_in_time`, `test_failed_open_drops_the_cached_camera_manager`, `test_failed_open_keeps_the_manager_while_another_camera_is_open`, `test_open_error_does_not_keep_the_failed_camera_alive`. hw: `test_same_process_gets_frames_after_a_libcamera_busy_error` (10 frames + close in 0.73 s after EBUSY). Pi commit 8a8a6f5: ownership hw tests 4/4 pass (10 cycles: ready 0.78–0.86 s, exit 0.41 s SIGINT/SIGTERM, 0.03–0.04 s SIGKILL); full suite 279 passed, 0 skipped; no camera process left.
+- Evidence: physical camera (diagnosis, hw tests) and synthetic (unit tests).
 
 ### ISSUE-018 — P1-T3 lock test fails on Windows: killing the venv launcher leaves the real Python holding the lock
 - Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: low · Status: fixed
@@ -184,7 +182,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Symptom: `rpicam-hello --list-cameras` → `No cameras available!`; Picamera2 → `No camera number 0 found`; no `imx708` lines in kernel log.
 - Root cause: CSI cable/connection issue; and after reseating, the Pi had not been rebooted. CSI cameras are probed only at boot.
 - Fix / workaround: power off, reseat ribbon (Pi 4: contacts toward HDMI), boot. Verified: `imx708 10-001a: camera module ID 0x0381`.
-- Regression test: n/a: hardware. Startup check in `camera/ownership.py` will report "no camera detected — reseat with power off and reboot".
+- Regression test: n/a for the cable itself (hardware). Since P1-T3, `Picamera2Source.start()` turns Picamera2's `No camera number 0 found` / `Camera(s) not found` into `SourceFailedError("no camera detected: power off, reseat the camera ribbon, then boot …")`; covered by `test_no_camera_detected_says_how_to_fix_it` (synthetic).
 - Evidence: physical camera.
 
 ### ISSUE-002 — Arabic text from the IrisKey PDF extracts reversed
@@ -196,9 +194,9 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Evidence: n/a.
 
 ### ISSUE-001 — Camera busy because an old `rpicam-vid` holds the camera
-- Date: before 2026-12-12 (reported by user) · Sprint/Task: S1/P1-T3 · Severity: medium · Status: open (design fix planned)
+- Date: before 2026-12-12 (reported by user) · Sprint/Task: S1/P1-T3 · Severity: medium · Status: fixed (preview stream from the owner process still planned in P1-T7)
 - Symptom: camera-busy error when starting a new capture while an earlier `rpicam-vid -t 0 … tcp://0.0.0.0:8888?listen=1` was still running.
 - Root cause: libcamera gives a camera to one process only; the old stream process was never stopped.
-- Fix / workaround: now: `pgrep -af 'rpicam|libcamera'` then `kill -INT <pid>`. Design: one owner process with ownership check (P1-T3) and the preview stream served from that same process (P1-T7).
-- Regression test: `tests/hw/test_camera_ownership.py` (to be written in P1-T3).
-- Evidence: physical (user report + shell history).
+- Fix / workaround: manual: `pgrep -af 'rpicam|libcamera'` then `kill -TERM <pid>` (not `-INT`: a background job started by a script ignores SIGINT, ISSUE-017). In code (P1-T3): `camera.ownership.owned_camera()` takes a lock file (a second IrisKey owner gets `CameraBusyError` naming its PID), checks for `rpicam-*`/`libcamera-*` processes (named in the error with the `kill -TERM` hint), maps libcamera EBUSY to `CameraBusyError`, and stops the camera and frees the lock on exit, SIGINT/SIGTERM/SIGHUP and atexit (ISSUE-019 made the close itself bounded). Preview stream from the same process: P1-T7.
+- Regression test: `tests/hw/test_camera_ownership.py` (4 tests: IrisKey owner busy, `rpicam-hello` named + libcamera busy mapped, same process recovers after busy, 10 open/read/kill cycles never busy) and `tests/unit/test_ownership.py`.
+- Evidence: physical camera (hw tests, 2026-12-14) and user report.

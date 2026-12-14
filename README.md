@@ -9,7 +9,8 @@ Module 3 NoIR: pupil tracking, pupillary-light-reflex liveness and iris recognit
 The platform reports what it observes; it never controls doors or locks.
 
 ## Status
-Planning complete; implementation starts with Sprint 0. See [`docs/PLAN.md`](docs/PLAN.md).
+Sprint 0 (setup) is done; Sprint 1 (camera core) is in progress. See
+[`docs/PLAN.md`](docs/PLAN.md) and the "Current status" table in [`AGENTS.md`](AGENTS.md).
 
 ## Start here
 - [`AGENTS.md`](AGENTS.md): orientation for contributors and AI agents
