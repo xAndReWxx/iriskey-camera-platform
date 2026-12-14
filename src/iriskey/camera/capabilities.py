@@ -37,16 +37,22 @@ class EncoderSettings:
 
     ``frame_skip``: encode every n-th frame (1 = all). Default 2: on the Pi 4 encoding
     every 1536x864 frame cut capture by ~13 fps; every 2nd frame cost nothing (D16).
+    ``iperiod``: frames between I-frames (with SPS/PPS headers); None = encoder default.
+    A live viewer that joins late can start decoding only at an I-frame (P1-T7).
     """
 
     bitrate: int = 8_000_000
     frame_skip: int = 2
+    iperiod: int | None = None
 
     def __post_init__(self) -> None:
-        for name, value, low, high in (
+        checks: list[tuple[str, object, int, int]] = [
             ("bitrate", self.bitrate, MIN_BITRATE, MAX_BITRATE),
             ("frame_skip", self.frame_skip, 1, 30),
-        ):
+        ]
+        if self.iperiod is not None:
+            checks.append(("iperiod", self.iperiod, 1, 600))
+        for name, value, low, high in checks:
             if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
                 raise ValueError(f"{name} must be an int in {low}..{high}, got {value!r}")
 

@@ -91,7 +91,7 @@ def _default_encoder(settings: EncoderSettings, stream: BinaryIO) -> tuple[Any, 
     from picamera2.encoders import H264Encoder  # lazy: only on the Pi
     from picamera2.outputs import PyavOutput
 
-    encoder = H264Encoder(bitrate=settings.bitrate)
+    encoder = H264Encoder(bitrate=settings.bitrate, iperiod=settings.iperiod)
     encoder.frame_skip_count = settings.frame_skip
     return encoder, PyavOutput(stream, format="mpegts")
 

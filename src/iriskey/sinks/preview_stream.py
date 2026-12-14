@@ -1,0 +1,488 @@
+"""PreviewStream: live H.264 preview over TCP from the camera-owning process (P1-T7, A4).
+
+Replaces a separate ``rpicam-vid`` (which made the camera busy, ISSUE-001): the stream
+comes from a second hardware encoder on the owned camera, through the CaptureManager
+(``EncoderCapable``, A11). Viewers connect with VLC to ``tcp://<host>:<port>`` and get
+an MPEG-TS stream.
+
+**Security (P1 gate):** the preview is **off by default** (``enabled: false``). When on,
+it listens only on the one configured IP address: wildcard addresses (``0.0.0.0``,
+``::``), host names and multicast are refused. The stream is **unauthenticated**: use it
+only on a trusted LAN and never with a human eye in front of the camera until stream
+authentication exists (S7-T2). At most ``max_clients`` viewers; viewers never send
+anything we read.
+
+**The camera never waits for a viewer.** The encoder thread only appends to bounded
+per-viewer queues; each viewer has its own sender thread. A viewer whose queue is full
+(too slow) is disconnected. A viewer that joins late starts on an MPEG-TS packet boundary
+and can decode from the next I-frame (``iperiod``).
+
+**Encoder:** runs only while at least one viewer is connected (no load when nobody
+watches). A still pauses it (D17) and it restarts afterwards for the connected viewers.
+One control thread accepts viewers and starts/stops the encoder.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import socket
+import threading
+from collections import deque
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from iriskey.camera.capabilities import CapabilityError, EncoderCapable, EncoderSettings
+from iriskey.camera.capture import CaptureManager
+from iriskey.camera.source import SourceError
+from iriskey.core.recording import error_text
+
+TS_PACKET = 188  # MPEG-TS packet size
+DEFAULT_PORT = 8090
+PREVIEW_ENCODER = EncoderSettings(bitrate=3_000_000, frame_skip=4, iperiod=30)
+
+
+class PreviewDisabledError(RuntimeError):
+    """The preview stream is off in the configuration (the default)."""
+
+
+def _check_int(name: str, value: object, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"preview {name} must be an int in {low}..{high}, got {value!r}")
+    return value
+
+
+@dataclass(frozen=True)
+class PreviewSettings:
+    """``host`` must be one IP address of this machine (e.g. the Pi's LAN address);
+    ``port`` 0 picks a free port (tests)."""
+
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = DEFAULT_PORT
+    max_clients: int = 2
+    client_buffer_bytes: int = 4 * 1024 * 1024  # ~10 s at 3 Mbit/s
+    send_timeout: float = 5.0
+    encoder: EncoderSettings = field(default_factory=lambda: PREVIEW_ENCODER)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.enabled, bool):
+            raise ValueError("preview enabled must be true or false")
+        try:
+            address = ipaddress.ip_address(self.host)
+        except ValueError:
+            raise ValueError(
+                f"preview host must be one IP address (no names, no wildcard), got {self.host!r}"
+            ) from None
+        if address.is_unspecified or address.is_multicast:
+            raise ValueError(f"preview host must be one interface address, got {self.host!r}")
+        if self.port != 0:
+            _check_int("port", self.port, 1024, 65535)
+        elif isinstance(self.port, bool):
+            raise ValueError("preview port must be an int")
+        _check_int("max_clients", self.max_clients, 1, 4)
+        _check_int("client_buffer_bytes", self.client_buffer_bytes, 16 * 1024, 64 * 1024 * 1024)
+        timeout = self.send_timeout
+        if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+            raise ValueError("preview send_timeout must be a number")
+        if not 0.1 <= timeout <= 60:
+            raise ValueError("preview send_timeout must be in 0.1..60 s")
+        if not isinstance(self.encoder, EncoderSettings):
+            raise ValueError("preview encoder must be EncoderSettings")
+
+    @classmethod
+    def from_mapping(cls, data: Mapping[str, Any]) -> PreviewSettings:
+        """From an untrusted config mapping (``yaml.safe_load``): unknown keys and wrong
+        types are rejected (gate S7)."""
+        if not isinstance(data, Mapping):
+            raise ValueError("preview config must be a mapping")
+        known = {"enabled", "host", "port", "max_clients", "client_buffer_bytes", "send_timeout"}
+        unknown = set(data) - known - {"encoder"}
+        if unknown:
+            raise ValueError(f"unknown preview keys: {sorted(map(str, unknown))}")
+        kwargs: dict[str, Any] = {k: data[k] for k in known if k in data}
+        if "encoder" in data:
+            enc = data["encoder"]
+            if not isinstance(enc, Mapping):
+                raise ValueError("preview encoder must be a mapping")
+            enc_known = {"bitrate", "frame_skip", "iperiod"}
+            bad = set(enc) - enc_known
+            if bad:
+                raise ValueError(f"unknown preview encoder keys: {sorted(map(str, bad))}")
+            defaults = PREVIEW_ENCODER
+            kwargs["encoder"] = EncoderSettings(
+                bitrate=enc.get("bitrate", defaults.bitrate),
+                frame_skip=enc.get("frame_skip", defaults.frame_skip),
+                iperiod=enc.get("iperiod", defaults.iperiod),
+            )
+        return cls(**kwargs)
+
+
+@dataclass(frozen=True)
+class PreviewStats:
+    listening: bool
+    clients: int  # connected now
+    clients_total: int  # accepted since start
+    clients_rejected: int  # refused: max_clients reached
+    clients_dropped_slow: int  # disconnected: their queue was full
+    encoder_starts: int
+    encoder_errors: int
+    bytes_sent: int
+    stopped_by: str | None = None  # user, capture_ended
+    last_error: str | None = None  # type and reason only
+
+
+class _Viewer:
+    """One connected viewer: a bounded queue filled by the encoder thread and a sender
+    thread that empties it. ``offer`` never blocks for long and never raises."""
+
+    def __init__(self, sock: socket.socket, peer: str, limit: int) -> None:
+        self.sock = sock
+        self.peer = peer
+        self.limit = limit
+        self.cond = threading.Condition()
+        self.queue: deque[bytes] = deque()
+        self.queued = 0
+        self.synced = False  # starts at the next TS packet boundary
+        self.closed = False
+        self.reason = ""
+        self.bytes_sent = 0
+
+    def offer(self, chunk: bytes, pos: int) -> None:
+        with self.cond:
+            if self.closed:
+                return
+            if not self.synced:
+                skip = (-pos) % TS_PACKET
+                if skip >= len(chunk):
+                    return
+                chunk = chunk[skip:]
+                self.synced = True
+            if self.queued + len(chunk) > self.limit:
+                self._close_locked("slow")
+                return
+            self.queue.append(chunk)
+            self.queued += len(chunk)
+            self.cond.notify()
+
+    def resync(self) -> None:
+        """A new encoder run starts a new TS stream at position 0."""
+        with self.cond:
+            self.synced = False
+
+    def close(self, reason: str) -> None:
+        with self.cond:
+            self._close_locked(reason)
+
+    def _close_locked(self, reason: str) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self.reason = reason
+        self.queue.clear()
+        self.queued = 0
+        self.cond.notify_all()
+        try:  # wakes a sendall() that waits for a slow viewer
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def run(self, on_end: Callable[[_Viewer], None]) -> None:
+        try:
+            while True:
+                with self.cond:
+                    while not self.queue and not self.closed:
+                        self.cond.wait()
+                    if self.closed:
+                        return
+                    chunk = self.queue.popleft()
+                    self.queued -= len(chunk)
+                self.sock.sendall(chunk)  # socket timeout = send_timeout
+                self.bytes_sent += len(chunk)
+        except OSError:
+            self.close("disconnected")
+        finally:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            on_end(self)
+
+
+class _FanOut:
+    """The encoder's output stream: hands every write to the viewers' queues. Not
+    seekable (MPEG-TS needs no seek). Never raises into the encoder thread."""
+
+    def __init__(self, deliver: Callable[[_FanOut, bytes, int], None]) -> None:
+        self._deliver = deliver
+        self.pos = 0
+
+    def writable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return False
+
+    def readable(self) -> bool:
+        return False
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        chunk = bytes(data)
+        pos, self.pos = self.pos, self.pos + len(chunk)
+        try:
+            self._deliver(self, chunk, pos)
+        except Exception:  # noqa: BLE001, S110 - never raise into Picamera2's encoder thread
+            pass
+        return len(chunk)
+
+    def flush(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+
+class PreviewStream:
+    def __init__(
+        self, manager: CaptureManager, settings: PreviewSettings, *, poll_interval: float = 0.1
+    ) -> None:
+        if not 0 < poll_interval <= 1:
+            raise ValueError("poll_interval must be in (0, 1] s")
+        self._manager = manager
+        self._settings = settings
+        self._poll = poll_interval
+        self._lock = threading.Lock()  # viewers and counters
+        self._enc_lock = threading.Lock()  # encoder state; order: still guard, enc, lock
+        self._viewers: list[_Viewer] = []
+        self._server: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+        self._started = False
+        self._handle: int | None = None
+        self._output: _FanOut | None = None
+        self._paused = False
+        self._remove_hooks: Callable[[], None] | None = None
+        self._address: tuple[str, int] | None = None
+        self._total = self._rejected = self._slow = 0
+        self._starts = self._errors = 0
+        self._bytes_done = 0
+        self._stopped_by: str | None = None
+        self._last_error: str | None = None
+        self._final: PreviewStats | None = None
+
+    # --- lifecycle --------------------------------------------------------------------
+
+    @property
+    def address(self) -> tuple[str, int] | None:
+        """(host, port) while listening."""
+        return self._address if self._server is not None else None
+
+    def start(self) -> tuple[str, int]:
+        """Listen on the configured address; return (host, port)."""
+        if not self._settings.enabled:
+            raise PreviewDisabledError("the preview stream is off (preview.enabled: false)")
+        if not self._manager.supports(EncoderCapable):
+            raise CapabilityError("the camera source has no hardware encoder for the preview")
+        with self._lock:
+            if self._started:
+                raise RuntimeError("PreviewStream is single-use and already started")
+            self._started = True
+        host = self._settings.host
+        family = socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET
+        server = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows: no port sharing
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:  # POSIX: allow a quick restart after the process exits (A12)
+                server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            server.bind((host, self._settings.port))
+            server.listen(self._settings.max_clients + 1)
+            server.settimeout(self._poll)
+        except BaseException:
+            server.close()
+            raise
+        self._server = server
+        self._address = (host, server.getsockname()[1])
+        with self._manager.still_guard():
+            self._remove_hooks = self._manager.add_still_hooks(self._pause, self._resume)
+        self._thread = threading.Thread(target=self._run, name="iriskey-preview", daemon=True)
+        self._thread.start()
+        return self._address
+
+    def stop(self, timeout: float = 10.0) -> PreviewStats:
+        """Close the viewers, stop the encoder and the listener; return the final stats."""
+        if self._stopped_by is None:
+            self._stopped_by = "user"
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+        if self._final is None:
+            if thread is None:
+                self._final = self.stats()
+            elif thread.is_alive():
+                return self.stats()
+        return self._final if self._final is not None else self.stats()
+
+    def stats(self) -> PreviewStats:
+        if self._final is not None:
+            return self._final
+        with self._lock:
+            sent = self._bytes_done + sum(v.bytes_sent for v in self._viewers)
+            return PreviewStats(
+                listening=self._server is not None,
+                clients=len(self._viewers),
+                clients_total=self._total,
+                clients_rejected=self._rejected,
+                clients_dropped_slow=self._slow,
+                encoder_starts=self._starts,
+                encoder_errors=self._errors,
+                bytes_sent=sent,
+                stopped_by=self._stopped_by if self._stop.is_set() else None,
+                last_error=self._last_error,
+            )
+
+    # --- control thread ---------------------------------------------------------------
+
+    def _run(self) -> None:
+        server = self._server
+        assert server is not None  # noqa: S101 - set by start()
+        try:
+            while not self._stop.is_set():
+                if not self._manager.running:
+                    self._stopped_by = "capture_ended"
+                    return
+                try:
+                    sock, peer = server.accept()
+                except TimeoutError:
+                    pass
+                except OSError as exc:
+                    self._last_error = error_text(exc)
+                else:
+                    self._add_viewer(sock, f"{peer[0]}:{peer[1]}")
+                self._reconcile()
+        finally:
+            self._shutdown()
+
+    def _add_viewer(self, sock: socket.socket, peer: str) -> None:
+        with self._lock:
+            if len(self._viewers) >= self._settings.max_clients:
+                self._rejected += 1
+                sock.close()
+                return
+            sock.settimeout(self._settings.send_timeout)
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            viewer = _Viewer(sock, peer, self._settings.client_buffer_bytes)
+            self._viewers.append(viewer)
+            self._total += 1
+        threading.Thread(
+            target=viewer.run, args=(self._viewer_ended,), name="iriskey-preview-tx", daemon=True
+        ).start()
+
+    def _viewer_ended(self, viewer: _Viewer) -> None:
+        with self._lock:
+            if viewer in self._viewers:
+                self._viewers.remove(viewer)
+            self._bytes_done += viewer.bytes_sent
+            if viewer.reason == "slow":
+                self._slow += 1
+
+    def _reconcile(self) -> None:
+        """Encoder runs iff a viewer is connected, the preview runs and no still is on."""
+        with self._enc_lock:
+            with self._lock:
+                want = bool(self._viewers) and not self._paused and not self._stop.is_set()
+            if want and self._handle is None:
+                self._start_encoder()
+            elif not want and self._handle is not None:
+                try:
+                    self._stop_encoder()
+                except (SourceError, TimeoutError) as exc:
+                    self._encoder_failed(exc, close_viewers=False)
+
+    def _start_encoder(self) -> None:
+        """Caller holds _enc_lock."""
+        output = self._new_output()
+        with self._lock:
+            for viewer in self._viewers:
+                viewer.resync()
+        # Set before the start: the muxer may write the stream header during the start.
+        self._output = output
+        try:
+            handle = self._manager.start_video(self._settings.encoder, output)
+        except (SourceError, TimeoutError) as exc:
+            self._output = None
+            self._encoder_failed(exc, close_viewers=True)
+            return
+        self._handle = handle
+        self._starts += 1
+
+    def _stop_encoder(self) -> None:
+        """Caller holds _enc_lock. On failure the handle is kept (the encoder may still
+        run) and the error raised (ISSUE-025)."""
+        handle = self._handle
+        if handle is None:
+            return
+        self._manager.stop_video(handle)
+        self._handle, self._output = None, None
+
+    def _encoder_failed(self, exc: BaseException, *, close_viewers: bool) -> None:
+        self._errors += 1
+        self._last_error = error_text(exc)
+        if close_viewers:
+            with self._lock:
+                viewers = list(self._viewers)
+            for viewer in viewers:
+                viewer.close("encoder_unavailable")
+
+    def _new_output(self) -> _FanOut:
+        return _FanOut(self._deliver)
+
+    def _deliver(self, output: _FanOut, chunk: bytes, pos: int) -> None:
+        """On the encoder thread: queue the chunk for every viewer of this encoder run."""
+        if output is not self._output:
+            return  # an old run or a stopped preview
+        with self._lock:
+            viewers = list(self._viewers)
+        for viewer in viewers:
+            viewer.offer(chunk, pos)
+
+    def _shutdown(self) -> None:
+        with self._enc_lock:
+            try:
+                self._stop_encoder()
+            except (SourceError, TimeoutError) as exc:
+                self._encoder_failed(exc, close_viewers=False)
+            self._output = None
+        if self._remove_hooks is not None:
+            self._remove_hooks()
+            self._remove_hooks = None
+        server, self._server = self._server, None
+        if server is not None:
+            server.close()
+        with self._lock:
+            viewers = list(self._viewers)
+        for viewer in viewers:
+            viewer.close("stopped")
+        self._stop.set()
+        self._final = self.stats()
+
+    # --- still hooks (D17; on the still caller's thread) ------------------------------
+
+    def _pause(self) -> None:
+        """Stop the encoder for the still. A failure aborts the still (the real cause)."""
+        with self._enc_lock:
+            self._paused = True
+            try:
+                self._stop_encoder()
+            except BaseException:
+                self._paused = False
+                raise
+
+    def _resume(self) -> None:
+        with self._enc_lock:
+            self._paused = False
+        self._reconcile()
