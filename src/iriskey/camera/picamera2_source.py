@@ -221,7 +221,8 @@ class Picamera2Source(CameraSource):
         self._stopped = threading.Event()
         self._busy_thread: int | None = None
         self._close_on_exit: Any = None
-        self._closes: list[threading.Event] = []  # one per close started; set when it ends
+        # One (thread id, event) per close started; the event is set when it ends.
+        self._closes: list[tuple[int, threading.Event]] = []
         self._close_failed = False  # permanent: every later stop() raises CameraCloseError
         self._owner_lock: Any = None
         self._delivered = 0
@@ -256,7 +257,7 @@ class Picamera2Source(CameraSource):
         if not taken:
             return taken, None
         done = threading.Event()
-        self._closes.append(done)
+        self._closes.append((threading.get_ident(), done))
         return taken, done
 
     # --- lifecycle ------------------------------------------------------------------
@@ -293,6 +294,8 @@ class Picamera2Source(CameraSource):
             error = _open_error(exc, step)
             if camera is not None:
                 if not _close_camera(camera):
+                    with self._cond:
+                        self._close_failed = True
                     error = CameraCloseError(f"{error}; and the camera did not close")
                 camera = None
         except BaseException:
@@ -342,7 +345,10 @@ class Picamera2Source(CameraSource):
                 if remaining <= 0:
                     break  # reader stuck inside Picamera2: close anyway
                 self._cond.wait(remaining)
-            others = list(self._closes)  # closes other threads have started
+            me = threading.get_ident()
+            # Closes other threads started. Never wait for this thread's own close: a
+            # signal handler may run stop() in the middle of it (ISSUE-022).
+            others = [event for owner, event in self._closes if owner != me]
             taken, done = self._take_for_close(self._camera, self._close_on_exit)
             self._camera, self._close_on_exit, self._pending = None, None, None
         if done is not None:

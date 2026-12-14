@@ -20,6 +20,17 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-022 — Re-review of the ISSUE-021 fixes: stop() waits on its own close; nested metadata not recordable
+- Date: 2026-12-14 · Sprint/Task: S1/gate · Severity: medium · Status: fixed (1 low deferred to P1-T8)
+- Symptom: read-only `code-reviewer` re-review of commit 0ab94c6: 2 medium, 5 low, no critical/high.
+  - **medium** — `stop()` also waits for close events started by its own thread: a signal handler calling `stop()` while the same thread is in `_leave_busy()`'s close waits 5 s for an event it is blocking, then marks the close failed (false `CameraCloseError`, lock kept).
+  - **medium** — `Frame` now deep-freezes nested dicts into `MappingProxyType`, which `json.dumps` refuses, so the writer silently skips any nested-dict metadata value.
+  - **low** — `ReplayWriter.close()`: if `flush()` fails (disk full), `close()` in `finally` raises again and the second file is not closed; failed-open path with a hung close does not set the permanent close flag; a deferred SIGTERM replaces a `CameraCloseError` without a trace; `speed < 1e-9` divides by zero and `timeout=inf` overflows in replay pacing; numpy arrays in metadata stay writable and shared, namedtuples lose their fields.
+- Root cause: the close registry did not record which thread started a close; `_jsonable` did not know the read-only mappings that the new deep-freeze creates; `close()` assumed `stream.close()` cannot fail; edge values of `speed`/`timeout` were not bounded; `_freeze` handled only mappings and sequences.
+- Fix: `picamera2_source.py`: `_closes` holds `(thread id, event)`; `stop()` never waits for a close started by its own thread; the failed-open path with a hung close sets the permanent close flag. `replay_source.py`: `_jsonable` stores any `Mapping` as a dict; `close()` catches a failing `close()` too and still closes the other file; `speed` must be in 1e-6..1e6; a non-finite `timeout` means no limit. `core/frame.py`: numpy arrays in metadata become read-only copies; namedtuples keep their type. Accepted limit (documented): a `stop()` racing `start()` from another thread returns at once; `start()` then closes the camera and reports a failure itself (`owned_camera` runs both on one thread). **Deferred to P1-T8 (logging):** when a deferred SIGTERM replaces a `CameraCloseError`, write the error type and message (no frame data) to the service log.
+- Regression test: `test_stop_inside_this_threads_own_close_does_not_wait_for_itself` (fails without the fix: waits 5 s), `test_nested_metadata_survives_the_round_trip`, `test_writer_close_survives_a_failing_flush_and_close`, `test_infinite_timeout_is_no_limit`, `test_speed_is_validated` (1e-12, 1e9), `test_metadata_arrays_and_namedtuples_are_frozen_safely`.
+- Evidence: synthetic (unit tests).
+
 ### ISSUE-021 — Sprint 1 gate review findings (close/lock race, lost signal, port gap, bus and replay robustness)
 - Date: 2026-12-14 · Sprint/Task: S1/gate · Severity: high (one design finding) · Status: fixed (5 items deferred to named tasks)
 - Symptom: read-only gate reviews on branch `sprint1/p1-t5` (commit before fixes: gate-script commit on top of 7390308). `code-reviewer`: 2 medium, 6 low. `architecture-reviewer`: 1 high, 7 medium, 3 low.

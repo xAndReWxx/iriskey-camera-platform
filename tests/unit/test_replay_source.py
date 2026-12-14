@@ -359,7 +359,7 @@ def test_stop_interrupts_a_realtime_wait(tmp_path: Path) -> None:
     assert len(errors) == 1 and isinstance(errors[0], SourceStoppedError)
 
 
-@pytest.mark.parametrize("speed", [0, -1, True])
+@pytest.mark.parametrize("speed", [0, -1, True, 1e-12, 1e9])
 def test_speed_is_validated(tmp_path: Path, speed: object) -> None:
     rec = _record(tmp_path / "rec", _synthetic(1))
     with pytest.raises(ValueError):
@@ -412,3 +412,58 @@ def test_writer_close_closes_both_files_even_if_one_fails(
     with pytest.raises(OSError, match="No space"):
         writer.close()
     assert all(stream is not None and stream.closed for stream in streams)
+
+
+def test_nested_metadata_survives_the_round_trip(tmp_path: Path) -> None:
+    """ISSUE-022: Frame deep-freezes nested dicts; the writer must still store them."""
+    meta = {"Module": {"pupil": {"x": 1.5, "y": [2, 3]}}, "Flat": 1}
+    rec = _record(tmp_path / "rec", [_frame(0, 1, **meta)])
+    with ReplayWriter(tmp_path / "rec2", width=W, height=H, fps=120.0) as writer:
+        writer.write(_frame(0, 1, **meta))
+        assert writer.skipped == 0
+    with FileReplaySource(rec) as source:
+        frame = source.read()
+    assert frame.metadata["Module"]["pupil"]["y"] == (2, 3)
+    assert "ReplaySkippedKeys" not in frame.metadata
+
+
+class _FailingStream:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def write(self, data: bytes) -> int:
+        return len(data)
+
+    def flush(self) -> None:
+        raise OSError(28, "No space left on device")
+
+    def fileno(self) -> int:
+        raise OSError(9, "bad file descriptor")
+
+    def close(self) -> None:
+        self.closed = True
+        raise OSError(28, "No space left on device")
+
+
+def test_writer_close_survives_a_failing_flush_and_close(tmp_path: Path) -> None:
+    writer = ReplayWriter(tmp_path / "rec", width=W, height=H, fps=120.0)
+    writer.open()
+    real_frames = writer._frames
+    failing = _FailingStream()
+    writer._frames = failing  # type: ignore[assignment]
+    index = writer._index
+    try:
+        with pytest.raises(OSError, match="No space"):
+            writer.close()
+        assert failing.closed
+        assert index is not None and index.closed  # the other file was still closed
+    finally:
+        assert real_frames is not None
+        real_frames.close()
+
+
+def test_infinite_timeout_is_no_limit(tmp_path: Path) -> None:
+    rec = _paced(tmp_path / "rec", [50])
+    with FileReplaySource(rec, realtime=True) as source:
+        source.read()
+        assert source.read(timeout=float("inf")).index == 1

@@ -11,11 +11,18 @@ import numpy as np
 
 
 def _freeze(value: Any) -> Any:
-    """Deep read-only copy: lists/tuples -> tuples, dicts -> read-only mappings."""
+    """Deep read-only copy: lists/tuples -> tuples (namedtuples keep their type),
+    dicts -> read-only mappings, numpy arrays -> read-only copies."""
     if isinstance(value, Mapping):
         return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, tuple) and hasattr(value, "_fields"):
+        return type(value)(*(_freeze(item) for item in value))
     if isinstance(value, list | tuple):
         return tuple(_freeze(item) for item in value)
+    if isinstance(value, np.ndarray):
+        frozen = value.copy()
+        frozen.setflags(write=False)
+        return frozen
     if isinstance(value, set | frozenset):
         return frozenset(_freeze(item) for item in value)
     return value

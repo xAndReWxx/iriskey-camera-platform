@@ -787,3 +787,35 @@ def test_every_stop_reports_a_close_stuck_on_another_thread(
         assert len(errors) == 1 and isinstance(errors[0], CameraCloseError)
     finally:
         release.set()
+
+
+def test_stop_inside_this_threads_own_close_does_not_wait_for_itself(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ISSUE-022: a signal handler runs stop() on the reader thread while that thread
+    is inside its own deferred close (waiting in _close_camera)."""
+    import iriskey.camera.picamera2_source as module
+
+    fake = FakePicamera2(stall=True)
+    source = _source(fake, poll_interval=0.01)
+    source.start()
+    real_close_camera = module._close_camera
+    nested: list[float] = []
+
+    def close_camera_with_signal(camera: Any) -> bool:
+        t0 = time.monotonic()
+        source.stop()  # like a signal handler on this same thread
+        nested.append(time.monotonic() - t0)
+        return real_close_camera(camera)
+
+    def wait_then_stop(job: FakeJob, timeout: float | None = None) -> FakeRequest:
+        source.stop()  # reader thread: close deferred to the unwind
+        raise TimeoutError
+
+    monkeypatch.setattr(module, "_close_camera", close_camera_with_signal)
+    fake.wait = wait_then_stop  # type: ignore[method-assign]
+    with pytest.raises(SourceStoppedError):
+        source.read(timeout=1)
+    assert nested and nested[0] < 1.0
+    assert fake.closed
+    source.stop()  # no false CameraCloseError

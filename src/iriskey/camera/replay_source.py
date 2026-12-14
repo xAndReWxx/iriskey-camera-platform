@@ -78,6 +78,8 @@ def _jsonable(value: Any) -> Any:
         return float(value)
     if isinstance(value, np.ndarray) and value.size <= 64:
         return value.tolist()
+    if isinstance(value, Mapping):  # Frame metadata is deep-frozen (read-only mappings)
+        return dict(value)
     raise TypeError(f"metadata value of type {type(value).__name__} is not JSON-safe")
 
 
@@ -252,8 +254,10 @@ class ReplayWriter:
                 os.fsync(stream.fileno())
             except BaseException as exc:  # noqa: BLE001 - close the other file first
                 error = error or exc
-            finally:
-                stream.close()
+            try:
+                stream.close()  # may flush again and fail again (disk full)
+            except BaseException as exc:  # noqa: BLE001 - still close the other file
+                error = error or exc
         if error is not None:
             raise error
 
@@ -335,8 +339,12 @@ class FileReplaySource(CameraSource):
     """
 
     def __init__(self, directory: Path, *, realtime: bool = False, speed: float = 1.0) -> None:
-        if isinstance(speed, bool) or not isinstance(speed, int | float) or not speed > 0:
-            raise ValueError(f"speed must be > 0, got {speed!r}")
+        if (
+            isinstance(speed, bool)
+            or not isinstance(speed, int | float)
+            or not 1e-6 <= speed <= 1e6
+        ):
+            raise ValueError(f"speed must be in 1e-6..1e6, got {speed!r}")
         self.directory = Path(directory)
         self._realtime = realtime
         self._speed = float(speed)
@@ -448,7 +456,11 @@ class FileReplaySource(CameraSource):
             self._t0 = (ts, now)
             return
         due = self._t0[1] + (ts - self._t0[0]) * _NS_PER_S // int(self._speed * _NS_PER_S)
-        give_up = None if timeout is None else now + int(timeout * _NS_PER_S)
+        give_up = (
+            None
+            if timeout is None or not math.isfinite(timeout)
+            else now + int(max(0.0, timeout) * _NS_PER_S)
+        )
         while True:
             now = time.monotonic_ns()
             if now >= due:

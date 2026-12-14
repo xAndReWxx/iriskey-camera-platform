@@ -97,3 +97,17 @@ def test_nested_metadata_is_deep_frozen() -> None:
     assert frame.metadata["Stats"]["sum"] == (1, 2)
     with pytest.raises(TypeError):
         frame.metadata["Stats"]["sum"] = ()  # type: ignore[index]
+
+
+def test_metadata_arrays_and_namedtuples_are_frozen_safely() -> None:
+    from collections import namedtuple
+
+    Point = namedtuple("Point", "x y")
+    array = np.arange(4)
+    frame = Frame(
+        index=0, sensor_ts_ns=0, pixels=_pixels(), metadata={"A": array, "P": Point(1, [2])}
+    )
+    array[0] = 99
+    assert frame.metadata["A"][0] == 0  # a copy
+    assert not frame.metadata["A"].flags.writeable
+    assert frame.metadata["P"].x == 1 and frame.metadata["P"].y == (2,)
