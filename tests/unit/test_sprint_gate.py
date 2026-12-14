@@ -328,3 +328,18 @@ def test_repo_runtime_code_kills_nothing_and_logs_nothing() -> None:
     root = Path(__file__).resolve().parents[2]
     assert gate.extra_no_process_kills(root).status == "PASS"
     assert gate.check_s9(root).status == "PASS"
+
+
+def test_sprint2_extras_name_existing_tests() -> None:
+    """Every node the Sprint 2 extras run must exist (a renamed test would pass silently
+    as 'no tests ran' otherwise: pytest exits 4/5, which is a FAIL, but check early)."""
+    root = Path(__file__).resolve().parents[2]
+    for _what, nodes in gate.SPRINT2_EXTRAS.values():
+        for node in nodes:
+            path, name = node.split("::")
+            assert f"def {name}(" in (root / path).read_text(encoding="utf-8"), node
+
+
+def test_stdout_writes_are_found() -> None:
+    src = "import sys\nsys.stdout.write('x')\nsys.stderr.write('y')\nf.write('z')\n"
+    assert len(gate.log_calls(src, "x.py")) == 2

@@ -1,0 +1,17 @@
+# IrisKey application config (P1-T8). Read with yaml.safe_load; unknown keys are refused.
+# Machine-specific values (a LAN address) belong in a local copy passed with --config,
+# never in this public file.
+profile: eye-120          # config/profiles/<name>.yaml
+still_profile: full-14    # mode for stills (null: no stills)
+data_dir: ~/iriskey-data  # biometric data root: SD card on the Pi (D15), must be 0700
+reserve_mb: 1024          # always left free on the card
+stall_timeout_s: 2.0      # no frame for this long = camera failed (exit 3, restart: A12)
+video:                    # D16 option A: continuous H.264 for viewing
+  enabled: false
+  bitrate: 8000000
+  frame_skip: 2
+  max_minutes: 30
+preview:                  # P1-T7 / A13: OFF by default, unauthenticated
+  enabled: false
+  host: 127.0.0.1         # loopback: view through an SSH tunnel; a LAN address needs allow_lan
+  port: 8090

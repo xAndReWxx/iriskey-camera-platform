@@ -43,7 +43,10 @@ KILL_METHODS = {"send_signal", "terminate", "kill"}
 KILL_PROGRAMS = {"kill", "pkill", "killall"}
 LOG_NAMES = {"logging", "log", "logger", "_log", "_logger"}
 LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
-LOG_EXEMPT = {"src/iriskey/envcheck.py"}  # CLI environment report, no camera data
+LOG_EXEMPT = {
+    "src/iriskey/envcheck.py",  # CLI environment report, no camera data
+    "src/iriskey/cli.py",  # CLI: info JSON and usage errors only; events go via EventWriter
+}
 SKIP_DIRS = {".venv", "venv", ".cache", ".git", "node_modules", "__pycache__"}
 
 
@@ -191,6 +194,15 @@ def log_calls(source: str, filename: str) -> list[str]:
             and func.value.id in LOG_NAMES
         ):
             found.append(f"{filename}:{node.lineno} {func.value.id}.{func.attr}()")
+        elif (
+            isinstance(func, ast.Attribute)
+            and func.attr == "write"
+            and isinstance(func.value, ast.Attribute)
+            and isinstance(func.value.value, ast.Name)
+            and func.value.value.id == "sys"
+            and func.value.attr in {"stdout", "stderr"}
+        ):
+            found.append(f"{filename}:{node.lineno} sys.{func.value.attr}.write()")
     return found
 
 
@@ -438,7 +450,9 @@ def check_s7(root: Path) -> Result:
     names = [p.stem for p in profiles]
     code = (
         "import sys\nfrom iriskey.camera.profiles import load_profile\n"
+        "from iriskey.app.config import load_config\n"
         "for n in sys.argv[1:]:\n    load_profile(n)\n"
+        "load_config()\n"  # config/iriskey.yaml (P1-T8)
     )
     loaded = _run([sys.executable, "-c", code, *names], root, 120)
     if loaded.returncode != 0:
@@ -453,17 +467,64 @@ def check_s7(root: Path) -> Result:
             "-p",
             "no:cacheprovider",
             "tests/unit/test_profiles.py",
+            "tests/unit/test_app.py",
+            "-k",
+            "profile or config or data_dir or yaml",
         ],
         root,
         300,
     )
     if tests.returncode != 0:
-        return Result("S7", "FAIL", "hostile/malformed config tests failed (test_profiles.py)")
+        return Result("S7", "FAIL", "hostile/malformed config tests failed")
     return Result(
         "S7",
         "PASS",
-        f"{len(names)} profiles valid; malformed, hostile and traversal input rejected",
+        f"{len(names)} profiles + config/iriskey.yaml valid; malformed, hostile and "
+        "traversal input rejected",
     )
+
+
+# Sprint 2 extras (docs/PLAN.md): each is a set of named tests that must pass.
+SPRINT2_EXTRAS = {
+    "X2-preview-off": (
+        "preview stream off by default (code and shipped config)",
+        [
+            "tests/unit/test_preview_stream.py::test_preview_is_off_by_default",
+            "tests/unit/test_preview_stream.py::test_start_refuses_when_disabled",
+            "tests/unit/test_app.py::test_defaults_keep_the_preview_and_video_off",
+        ],
+    ),
+    "X2-preview-bind": (
+        "preview binds only the configured address; wildcard/mapped/names refused; "
+        "LAN needs allow_lan",
+        [
+            "tests/unit/test_preview_stream.py::test_binds_only_the_configured_interface",
+            "tests/unit/test_preview_stream.py::test_wildcard_names_and_multicast_hosts_are_rejected",
+            "tests/unit/test_preview_stream.py::test_a_lan_address_needs_allow_lan",
+        ],
+    ),
+    "X2-disk-full": (
+        "disk full while recording: clean stop, exit 4, no restart loop",
+        [
+            "tests/unit/test_app.py::test_disk_full_during_recording_is_a_clean_storage_stop",
+            "tests/unit/test_app.py::test_supervisor_does_not_restart_other_exits",
+        ],
+    ),
+    "X2-data-path": (
+        "recordings only inside the data root; ../ in config refused",
+        [
+            "tests/unit/test_app.py::test_data_dir_traversal_and_junk_are_rejected",
+            "tests/unit/test_sinks.py::test_names_are_strict",
+        ],
+    ),
+}
+
+
+def extra_tests(root: Path, check: str, what: str, nodes: list[str]) -> Result:
+    out = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *nodes], root, 600)
+    summary = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr
+    status = "PASS" if out.returncode == 0 else "FAIL"
+    return Result(check, status, _short(f"{what}: {summary}"))
 
 
 def check_s8(root: Path) -> Result:
@@ -497,8 +558,8 @@ def check_s9(root: Path) -> Result:
     return Result(
         "S9",
         "PASS",
-        f"{len(sources)} runtime files: no log or print output (nothing can leak yet; "
-        "envcheck CLI exempt)",
+        f"{len(sources)} runtime files: no log, print or stdout output; events only via "
+        "core.events.EventWriter (scalar fields only, tested); envcheck and cli exempt",
     )
 
 
@@ -612,6 +673,9 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
             Result("X1-config", s7.status, f"config path traversal: covered by S7 ({s7.detail})"),
             extra_no_process_kills(root),
         ]
+    if sprint == 2:
+        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT2_EXTRAS.items()]
+        results.append(extra_no_process_kills(root))  # the supervisor signals no process
     if not skip_tests:
         results.append(check_tests(root))
     return results

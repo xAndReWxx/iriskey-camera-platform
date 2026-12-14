@@ -1,0 +1,170 @@
+"""Application config (P1-T8): ``config/iriskey.yaml``, read with ``yaml.safe_load`` only.
+
+Untrusted input (gate S7): unknown keys and wrong types are refused, and ``data_dir``
+must not contain ``..`` (gate: path traversal in config is rejected). The data root
+itself is checked again when it is opened (``DataDir``: exists, 0700, not a symlink).
+The preview stream is off unless ``preview.enabled: true`` (P1 gate).
+
+Example (all keys optional)::
+
+    profile: eye-120
+    still_profile: full-14
+    data_dir: ~/iriskey-data
+    reserve_mb: 1024
+    stall_timeout_s: 2.0
+    video: {enabled: false, bitrate: 8000000, frame_skip: 2, max_minutes: 30}
+    preview: {enabled: false, host: 127.0.0.1, port: 8090}
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
+
+import yaml
+
+from iriskey.camera.capabilities import EncoderSettings
+from iriskey.sinks.preview_stream import PreviewSettings
+
+DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "iriskey.yaml"
+MAX_CONFIG_BYTES = 64 * 1024
+
+
+class ConfigError(ValueError):
+    """The config file is missing, unreadable or invalid."""
+
+
+@dataclass(frozen=True)
+class VideoConfig:
+    enabled: bool = False
+    encoder: EncoderSettings = field(default_factory=EncoderSettings)
+    max_minutes: float = 30.0
+
+
+@dataclass(frozen=True)
+class AppConfig:
+    profile: str = "eye-120"
+    still_profile: str | None = "full-14"
+    data_dir: str = "~/iriskey-data"
+    reserve_mb: int = 1024
+    stall_timeout_s: float = 2.0
+    video: VideoConfig = field(default_factory=VideoConfig)
+    preview: PreviewSettings = field(default_factory=PreviewSettings)
+
+    @property
+    def data_path(self) -> Path:
+        return Path(self.data_dir).expanduser()
+
+
+def _check_keys(where: str, data: Mapping[str, Any], known: set[str]) -> None:
+    unknown = set(map(str, data)) - known
+    if unknown:
+        raise ConfigError(f"unknown keys in {where}: {sorted(unknown)}")
+
+
+def _number(where: str, value: object, low: float, high: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
+        raise ConfigError(f"{where} must be a number in {low}..{high}, got {value!r}")
+    return float(value)
+
+
+def _int(where: str, value: object, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ConfigError(f"{where} must be an int in {low}..{high}, got {value!r}")
+    return value
+
+
+def _name(where: str, value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ConfigError(f"{where} must be a profile name")
+    return value  # load_profile() checks the exact pattern
+
+
+def check_data_dir(value: object) -> str:
+    if not isinstance(value, str) or not value.strip() or len(value) > 256:
+        raise ConfigError("data_dir must be a non-empty path string")
+    if any(not ch.isprintable() for ch in value):
+        raise ConfigError("data_dir must be printable")
+    for parts in (PurePosixPath(value).parts, PureWindowsPath(value).parts):
+        if ".." in parts:
+            raise ConfigError("data_dir must not contain '..' (path traversal)")
+    return value
+
+
+def parse_config(data: object) -> AppConfig:
+    if data is None:
+        data = {}
+    if not isinstance(data, Mapping):
+        raise ConfigError("the config must be a mapping")
+    _check_keys(
+        "config",
+        data,
+        {
+            "profile",
+            "still_profile",
+            "data_dir",
+            "reserve_mb",
+            "stall_timeout_s",
+            "video",
+            "preview",
+        },
+    )
+    kwargs: dict[str, Any] = {}
+    if "profile" in data:
+        kwargs["profile"] = _name("profile", data["profile"])
+    if "still_profile" in data:
+        value = data["still_profile"]
+        kwargs["still_profile"] = None if value is None else _name("still_profile", value)
+    if "data_dir" in data:
+        kwargs["data_dir"] = check_data_dir(data["data_dir"])
+    if "reserve_mb" in data:
+        kwargs["reserve_mb"] = _int("reserve_mb", data["reserve_mb"], 0, 1024 * 1024)
+    if "stall_timeout_s" in data:
+        kwargs["stall_timeout_s"] = _number("stall_timeout_s", data["stall_timeout_s"], 0.5, 60)
+    if "video" in data:
+        kwargs["video"] = _video(data["video"])
+    if "preview" in data:
+        try:
+            kwargs["preview"] = PreviewSettings.from_mapping(data["preview"])
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
+    return AppConfig(**kwargs)
+
+
+def _video(data: object) -> VideoConfig:
+    if not isinstance(data, Mapping):
+        raise ConfigError("video must be a mapping")
+    _check_keys("video", data, {"enabled", "bitrate", "frame_skip", "max_minutes"})
+    enabled = data.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("video.enabled must be true or false")
+    default = EncoderSettings()
+    try:
+        encoder = EncoderSettings(
+            bitrate=data.get("bitrate", default.bitrate),
+            frame_skip=data.get("frame_skip", default.frame_skip),
+        )
+    except ValueError as exc:
+        raise ConfigError(f"video: {exc}") from None
+    minutes = _number("video.max_minutes", data.get("max_minutes", 30.0), 0.1, 24 * 60)
+    return VideoConfig(enabled=enabled, encoder=encoder, max_minutes=minutes)
+
+
+def load_config(path: Path | None = None) -> AppConfig:
+    """Read the config file; a missing default file means all defaults."""
+    target = Path(path) if path is not None else DEFAULT_CONFIG
+    try:
+        raw = target.read_bytes()
+    except FileNotFoundError:
+        if path is None:
+            return AppConfig()
+        raise ConfigError(f"config file {target.name!r} not found") from None
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise ConfigError("config file is too large")
+    try:
+        data = yaml.safe_load(raw.decode("utf-8"))
+    except (UnicodeDecodeError, yaml.YAMLError) as exc:
+        raise ConfigError(f"config file is not valid YAML: {type(exc).__name__}") from None
+    return parse_config(data)
