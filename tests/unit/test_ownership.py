@@ -28,14 +28,18 @@ from iriskey.camera.synthetic_source import SyntheticSource
 POSIX = os.name == "posix"
 
 HOLDER = """
+import os
 import sys
 from pathlib import Path
 from iriskey.camera.ownership import CameraLock
 lock = CameraLock(Path(sys.argv[1]))
 lock.acquire()
-print("locked", flush=True)
+print("locked", os.getpid(), flush=True)
 sys.stdin.read()
 """
+
+# Hard kill: SIGKILL on POSIX; on Windows os.kill(SIGTERM) calls TerminateProcess.
+HARD_KILL = getattr(signal, "SIGKILL", signal.SIGTERM)
 
 
 @pytest.fixture
@@ -81,16 +85,33 @@ def test_lock_held_by_another_process_and_freed_when_it_dies(lock_path: Path) ->
         stdout=subprocess.PIPE,
         text=True,
     )
+    holder: int | None = None
     try:
         assert child.stdout is not None
-        assert child.stdout.readline().strip() == "locked"
-        # Windows venv python.exe is a launcher: the PID that holds the lock is its child.
-        pid = str(child.pid) if POSIX else r"\d+"
-        with pytest.raises(CameraBusyError, match=rf"IrisKey process {pid}\b"):
+        word, pid = child.stdout.readline().split()
+        assert word == "locked"
+        # A Windows venv python.exe is a launcher: the real interpreter (which holds the
+        # lock) is its child, with another PID (ISSUE-018). So kill the PID it reports.
+        holder = int(pid)
+        if POSIX:
+            assert holder == child.pid
+        with pytest.raises(CameraBusyError, match=rf"IrisKey process {holder}\b"):
             CameraLock(lock_path).acquire()
+        os.kill(holder, HARD_KILL)  # the OS frees the lock, no stale lock remains
+        holder = None
+        child.wait(10)  # the launcher (Windows) exits once the holder is gone
     finally:
-        child.kill()  # like SIGKILL: the OS frees the lock, no stale lock remains
+        if holder is not None:  # test failed early: never leave the holder running
+            try:
+                os.kill(holder, HARD_KILL)
+            except OSError:
+                pass
+        if child.poll() is None:
+            child.kill()
         child.wait(10)
+        for stream in (child.stdin, child.stdout):
+            if stream is not None:
+                stream.close()
     lock = CameraLock(lock_path)
     lock.acquire()
     lock.release()

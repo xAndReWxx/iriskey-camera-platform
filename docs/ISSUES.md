@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-018 — P1-T3 lock test fails on Windows: killing the venv launcher leaves the real Python holding the lock
+- Date: 2026-12-14 · Sprint/Task: S1/P1-T3 · Severity: low · Status: fixed
+- Symptom: on the Windows laptop (Python 3.13.17), `tests/unit/test_ownership.py::test_lock_held_by_another_process_and_freed_when_it_dies` fails: after `child.kill()`, `CameraLock(lock_path).acquire()` raises `CameraBusyError: camera is held by IrisKey process <pid> (lock camera.lock)`. Passes on Linux (cloud sandbox, 3.11 and 3.13).
+- Root cause: a Windows venv `python.exe` is a launcher that starts the real interpreter as a child process with another PID (checked: `Popen` PID 26720, interpreter PID 20844). `child.kill()` ended only the launcher; the real interpreter kept running and kept the lock. A test bug, not a lock bug; the Pi (Linux) has no launcher.
+- Fix / workaround: the holder script prints its own PID (`locked <pid>`); the test kills that PID (`SIGKILL` on POSIX, `TerminateProcess` on Windows), checks the exact PID in the `CameraBusyError` message on both platforms, and on early failure still kills the holder so no process is left over.
+- Regression test: `test_lock_held_by_another_process_and_freed_when_it_dies` (passes 5/5 on Windows, no leftover `python.exe`; full suite 256 passed, 17 skipped; sprint gate 1 PASS on the laptop).
+- Evidence: synthetic (Windows laptop).
+
 ### ISSUE-017 — `kill -INT` does not stop an `rpicam-*` started in the background by a script
 - Date: 2026-12-12 · Sprint/Task: S1/P1-T3 · Severity: low · Status: fixed (workaround documented)
 - Symptom: `rpicam-hello -t 0 -n &` started over SSH kept running (and holding the camera) after `kill -INT <pid>`; `kill -TERM` stopped it at once.
