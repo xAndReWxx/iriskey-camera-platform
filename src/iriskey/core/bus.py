@@ -5,10 +5,15 @@ bounded queue. ``publish()`` never blocks and never waits for a consumer:
 
 - ``latest``: queue of one; a new frame replaces an unread one (drop-oldest). For
   preview and detection, which want the newest frame.
-- ``fifo``: queue of ``maxsize``; when it is full the *new* frame is dropped (the queue
-  keeps an unbroken run of older frames). For the recorder and the PLR curve, which
-  should not lose frames: every drop is counted and reported through ``on_drop``
-  (the later ``frames_dropped`` event, plan section 7.3).
+- ``fifo``: queue of ``maxsize`` frames and at most ``max_bytes`` of pixels (1536x864
+  is ~1.3 MB a frame); when it is full the *new* frame is dropped (the queue keeps an
+  unbroken run of older frames). For the recorder and the PLR curve, which should not
+  lose frames: every drop is counted and reported through ``on_drop``.
+
+``on_drop`` gets a small DroppedFrame record (never the pixels). The capture loop
+should turn ``fifo`` drops into a rate-limited ``frames_dropped`` event (plan 7.3);
+``latest`` drops are normal. Bus drops are separate from sensor drops, which are found
+from ``sensor_ts_ns`` gaps (plan 7.2).
 
 Frames are immutable, so every subscriber gets the same Frame object (no copy).
 A queued Frame owns its pixels (Picamera2Source copies the Y plane out of the camera
@@ -31,7 +36,20 @@ from typing import Literal
 from iriskey.core.frame import Frame
 
 Policy = Literal["latest", "fifo"]
-DropHook = Callable[[str, Frame], None]
+DEFAULT_FIFO_BYTES = 256 * 1024 * 1024  # per fifo subscription (Pi 4: 4 GB RAM)
+
+
+@dataclass(frozen=True)
+class DroppedFrame:
+    """What ``on_drop`` receives: no pixels, nothing biometric."""
+
+    subscription: str
+    policy: Policy
+    index: int
+    sensor_ts_ns: int
+
+
+DropHook = Callable[[DroppedFrame], None]
 
 
 class BusClosedError(Exception):
@@ -45,6 +63,7 @@ class SubscriptionStats:
     name: str
     policy: Policy
     maxsize: int
+    max_bytes: int
     offered: int  # frames published while subscribed
     enqueued: int  # frames put in the queue
     delivered: int  # frames returned by get()
@@ -52,6 +71,7 @@ class SubscriptionStats:
     dropped_new: int  # new frames refused because the queue was full (fifo)
     depth: int  # frames waiting now
     max_depth: int  # highest depth seen
+    queued_bytes: int  # pixel bytes waiting now
 
     @property
     def dropped(self) -> int:
@@ -61,11 +81,15 @@ class SubscriptionStats:
 class Subscription:
     """One subscriber's bounded queue. Create with ``FrameBus.subscribe()``."""
 
-    def __init__(self, bus: FrameBus, name: str, policy: Policy, maxsize: int) -> None:
+    def __init__(
+        self, bus: FrameBus, name: str, policy: Policy, maxsize: int, max_bytes: int
+    ) -> None:
         self._bus = bus
         self.name = name
         self.policy: Policy = policy
         self.maxsize = maxsize
+        self.max_bytes = max_bytes
+        self._bytes = 0
         self._cond = threading.Condition()
         self._queue: deque[Frame] = deque()
         self._closed = False
@@ -80,15 +104,20 @@ class Subscription:
             if self._closed:
                 return None
             self._offered += 1
+            size = frame.pixels.nbytes
             dropped: Frame | None = None
-            if len(self._queue) >= self.maxsize:
-                if self.policy == "latest":
+            if self.policy == "latest":
+                if self._queue:
                     dropped = self._queue.popleft()
+                    self._bytes -= dropped.pixels.nbytes
                     self._dropped_old += 1
-                else:
-                    self._dropped_new += 1
-                    return frame
+            elif len(self._queue) >= self.maxsize or (
+                self._queue and self._bytes + size > self.max_bytes
+            ):
+                self._dropped_new += 1
+                return frame
             self._queue.append(frame)
+            self._bytes += size
             self._enqueued += 1
             self._max_depth = max(self._max_depth, len(self._queue))
             self._cond.notify()
@@ -109,7 +138,9 @@ class Subscription:
                     raise TimeoutError(f"no frame for {self.name!r} within {timeout} s")
                 self._cond.wait(remaining)
             self._delivered += 1
-            return self._queue.popleft()
+            frame = self._queue.popleft()
+            self._bytes -= frame.pixels.nbytes
+            return frame
 
     def __iter__(self) -> Iterator[Frame]:
         """Frames until the subscription is closed and drained."""
@@ -136,6 +167,7 @@ class Subscription:
                 name=self.name,
                 policy=self.policy,
                 maxsize=self.maxsize,
+                max_bytes=self.max_bytes,
                 offered=self._offered,
                 enqueued=self._enqueued,
                 delivered=self._delivered,
@@ -143,13 +175,14 @@ class Subscription:
                 dropped_new=self._dropped_new,
                 depth=len(self._queue),
                 max_depth=self._max_depth,
+                queued_bytes=self._bytes,
             )
 
 
 class FrameBus:
     """Fan-out of frames to bounded per-subscriber queues; publish() never blocks.
 
-    ``on_drop(name, frame)`` is called (outside all locks, on the producer's thread) for
+    ``on_drop(DroppedFrame)`` is called (outside all locks, on the producer's thread) for
     every frame a subscription drops. It must be quick; an exception from it is counted
     in ``hook_errors`` and never reaches the producer.
     """
@@ -162,8 +195,15 @@ class FrameBus:
         self._published = 0
         self.hook_errors = 0
 
-    def subscribe(self, name: str, policy: Policy = "latest", maxsize: int = 1) -> Subscription:
-        """Add a subscriber. ``latest`` always has size 1; ``fifo`` needs ``maxsize >= 1``."""
+    def subscribe(
+        self,
+        name: str,
+        policy: Policy = "latest",
+        maxsize: int = 1,
+        max_bytes: int = DEFAULT_FIFO_BYTES,
+    ) -> Subscription:
+        """Add a subscriber. ``latest`` always has size 1; ``fifo`` needs ``maxsize >= 1``
+        and holds at most ``max_bytes`` of pixels (at least one frame always fits)."""
         if not name:
             raise ValueError("subscription name must not be empty")
         if isinstance(maxsize, bool) or not isinstance(maxsize, int):
@@ -176,12 +216,14 @@ class FrameBus:
                 raise ValueError(f"policy 'fifo' needs an int maxsize >= 1, got {maxsize!r}")
         else:
             raise ValueError(f"unknown policy {policy!r} (use 'latest' or 'fifo')")
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1:
+            raise ValueError(f"max_bytes must be an int >= 1, got {max_bytes!r}")
         with self._lock:
             if self._closed:
                 raise BusClosedError("bus is closed")
             if name in self._subs:
                 raise ValueError(f"subscription {name!r} already exists")
-            sub = Subscription(self, name, policy, maxsize)
+            sub = Subscription(self, name, policy, maxsize, max_bytes)
             self._subs[name] = sub
             return sub
 
@@ -194,15 +236,17 @@ class FrameBus:
                 raise BusClosedError("bus is closed")
             self._published += 1
             subs = list(self._subs.values())
-        drops: list[tuple[str, Frame]] = []
+        drops: list[DroppedFrame] = []
         for sub in subs:
             dropped = sub._offer(frame)
             if dropped is not None:
-                drops.append((sub.name, dropped))
+                drops.append(
+                    DroppedFrame(sub.name, sub.policy, dropped.index, dropped.sensor_ts_ns)
+                )
         if self._on_drop is not None:
-            for name, dropped_frame in drops:
+            for drop in drops:
                 try:
-                    self._on_drop(name, dropped_frame)
+                    self._on_drop(drop)
                 except Exception:  # noqa: BLE001 - a hook must never stop the producer
                     with self._lock:
                         self.hook_errors += 1

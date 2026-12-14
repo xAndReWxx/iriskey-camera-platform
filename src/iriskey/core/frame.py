@@ -10,6 +10,17 @@ from typing import Any
 import numpy as np
 
 
+def _freeze(value: Any) -> Any:
+    """Deep read-only copy: lists/tuples -> tuples, dicts -> read-only mappings."""
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze(item) for key, item in value.items()})
+    if isinstance(value, list | tuple):
+        return tuple(_freeze(item) for item in value)
+    if isinstance(value, set | frozenset):
+        return frozenset(_freeze(item) for item in value)
+    return value
+
+
 def _is_int(value: object) -> bool:
     return isinstance(value, int | np.integer) and not isinstance(value, bool)
 
@@ -25,7 +36,9 @@ class Frame:
             use it, not wall-clock time, for timing, drops and latency.
         pixels: luminance (Y) plane, 2-D ``uint8``, shape ``(height, width)``. Stored as
             a read-only array the caller cannot change afterwards.
-        metadata: read-only per-frame metadata (applied controls etc.).
+        metadata: read-only per-frame metadata (applied controls etc.), deep-frozen:
+            lists become tuples and nested dicts read-only mappings (as Picamera2 gives
+            tuples, live and replayed metadata compare equal).
 
     Frames hold biometric image data: never log them or put ``pixels`` in events.
     """
@@ -62,7 +75,8 @@ class Frame:
         object.__setattr__(self, "index", int(self.index))
         object.__setattr__(self, "sensor_ts_ns", int(self.sensor_ts_ns))
         object.__setattr__(self, "pixels", pixels)
-        object.__setattr__(self, "metadata", MappingProxyType(dict(self.metadata)))
+        # Deep-frozen: every subscriber of the FrameBus shares this object (ISSUE-021).
+        object.__setattr__(self, "metadata", _freeze(self.metadata))
 
     @property
     def height(self) -> int:

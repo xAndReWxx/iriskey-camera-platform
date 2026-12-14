@@ -150,6 +150,9 @@ class SyntheticSource(CameraSource):
             wait_ns = self._t0_ns + offset - self._clock()
             if wait_ns > 0:
                 if timeout is not None and wait_ns > timeout * _NS_PER_S:
+                    # Wait the timeout first (a retry loop must not spin), then give up;
+                    # the frame is not consumed (ISSUE-021).
+                    self._wait(timeout)
                     raise TimeoutError("next synthetic frame is not due within the timeout")
                 self._wait(wait_ns / _NS_PER_S)
         ts = self._start_ts_ns + offset

@@ -571,7 +571,7 @@ Every phase ends with **its exit gate (Section 11)**. The phase-specific securit
 - **Dependencies:** P1-T2 … T7
 - **Files:** `cli.py`, `core/runner.py`
 - **Test procedure:** fault injection: camera loss simulated in software (**no cable pulling**)
-- **Acceptance:** `camera_error` emitted; reconnect succeeds
+- **Acceptance:** `camera_error` emitted; the process exits and a supervised restart reopens the camera (A12: no in-process reopen)
 - **Hardware:** 📷
 
 **🔒 P1 exit gate, phase-specific security tests:**

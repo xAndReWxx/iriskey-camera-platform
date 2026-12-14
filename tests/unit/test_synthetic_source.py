@@ -261,3 +261,15 @@ def test_stop_before_start_makes_start_fail() -> None:
     source.stop()
     with pytest.raises(SourceError, match="single-use"):
         source.start()
+
+
+def test_realtime_timeout_waits_then_keeps_the_frame() -> None:
+    """ISSUE-021: TimeoutError comes after ``timeout``, and the frame is not lost."""
+    source = SyntheticSource(width=8, height=8, fps=4.0, realtime=True)  # 250 ms apart
+    with source:
+        assert source.read().index == 0
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            source.read(timeout=0.05)
+        assert time.monotonic() - t0 >= 0.04
+        assert source.read(timeout=1).index == 1

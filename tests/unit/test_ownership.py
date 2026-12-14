@@ -365,3 +365,20 @@ def test_owned_camera_binds_its_lock_to_the_source(lock_path: Path, no_procs: Pa
     lock = CameraLock(lock_path)
     with owned_camera(Binding(width=16, height=8, fps=120.0), lock=lock, proc_root=no_procs):
         assert bound == [lock]
+
+
+def test_signal_deferred_during_cleanup_is_kept_when_the_body_failed(
+    lock_path: Path, no_procs: Path
+) -> None:
+    """ISSUE-021: the deferred SIGTERM must not be dropped because the body raised."""
+    source = _SignalDuringStop(signal.SIGTERM)
+    with (
+        pytest.raises(SystemExit) as info,
+        owned_camera(source, lock=CameraLock(lock_path), proc_root=no_procs),
+    ):
+        source.read()
+        raise ValueError("body failed")
+    assert info.value.code == 128 + signal.SIGTERM
+    assert isinstance(info.value.__context__, ValueError)
+    assert not source.is_running
+    CameraLock(lock_path).acquire()

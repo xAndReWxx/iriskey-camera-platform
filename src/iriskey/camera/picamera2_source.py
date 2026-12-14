@@ -221,9 +221,8 @@ class Picamera2Source(CameraSource):
         self._stopped = threading.Event()
         self._busy_thread: int | None = None
         self._close_on_exit: Any = None
-        self._closing: threading.Event | None = None  # set when a running close ends
-        self._close_failed = False
-        self._close_reported = False
+        self._closes: list[threading.Event] = []  # one per close started; set when it ends
+        self._close_failed = False  # permanent: every later stop() raises CameraCloseError
         self._owner_lock: Any = None
         self._delivered = 0
         self._last_ts: int | None = None
@@ -240,11 +239,25 @@ class Picamera2Source(CameraSource):
         """Called by ``owned_camera()``: the real camera starts only while it is held."""
         self._owner_lock = lock
 
-    def _close(self, camera: Any) -> None:
-        """Close one camera object this thread took from the source; record a failure."""
-        if not _close_camera(camera):
-            with self._cond:
-                self._close_failed = True
+    def _close_taken(self, cameras: list[Any], done: threading.Event) -> None:
+        """Close camera objects this thread took from the source (under the lock, with
+        ``done`` registered in ``_closes``); record a failure; then set ``done``."""
+        try:
+            for camera in cameras:
+                if not _close_camera(camera):
+                    with self._cond:
+                        self._close_failed = True
+        finally:
+            done.set()
+
+    def _take_for_close(self, *cameras: Any) -> tuple[list[Any], threading.Event | None]:
+        """Caller holds the lock. Register a close for the given (non-None) objects."""
+        taken = [cam for cam in cameras if cam is not None]
+        if not taken:
+            return taken, None
+        done = threading.Event()
+        self._closes.append(done)
+        return taken, done
 
     # --- lifecycle ------------------------------------------------------------------
 
@@ -283,8 +296,10 @@ class Picamera2Source(CameraSource):
                     error = CameraCloseError(f"{error}; and the camera did not close")
                 camera = None
         except BaseException:
-            if camera is not None:
-                _close_camera(camera)
+            if camera is not None and not _close_camera(camera):
+                with self._cond:
+                    self._close_failed = True
+                raise CameraCloseError("start() was interrupted; the camera did not close")  # noqa: B904 - keep the interrupt as context
             raise
         if error is not None:
             # Outside the except block: the error does not chain to (and keep alive) the
@@ -298,17 +313,20 @@ class Picamera2Source(CameraSource):
                 return
         # stop() ran while the camera was opening: honour it.
         if not _close_camera(camera):
+            with self._cond:
+                self._close_failed = True
             raise CameraCloseError("stop() was called during start(); the camera did not close")
         raise SourceStoppedError("stop() was called during start()")
 
     def stop(self) -> None:
         """Stop and release the camera; safe from any thread, idempotent.
 
-        From another thread this returns once the camera is closed (it waits at most
-        STOP_WAIT_S for a busy reader, then at most CLOSE_WAIT_S for the close itself,
-        and raises SourceFailedError if the camera did not close in time). On the
-        reader's own thread (a signal handler), the close happens when the interrupted
-        read() unwinds: wait for the reader to exit before opening the camera again (P1-T3).
+        From another thread this returns once the camera is closed, also when another
+        thread is closing it (it waits at most STOP_WAIT_S for a busy reader, then at most
+        CLOSE_WAIT_S for every running close). If the camera did not close in time, this
+        and every later stop() raise CameraCloseError (ISSUE-021). On the reader's own
+        thread (a signal handler), the close happens when the interrupted read() unwinds:
+        wait for the reader to exit before opening the camera again (P1-T3).
         """
         self._stopped.set()
         with self._cond:
@@ -324,19 +342,19 @@ class Picamera2Source(CameraSource):
                 if remaining <= 0:
                     break  # reader stuck inside Picamera2: close anyway
                 self._cond.wait(remaining)
-            camera, self._camera, self._pending = self._camera, None, None
-            deferred, self._close_on_exit = self._close_on_exit, None
-            closing = self._closing
-        for cam in (camera, deferred):
-            if cam is not None:
-                self._close(cam)
-        if closing is not None and not closing.wait(CLOSE_WAIT_S):
-            with self._cond:
-                self._close_failed = True  # the reader's deferred close is stuck
+            others = list(self._closes)  # closes other threads have started
+            taken, done = self._take_for_close(self._camera, self._close_on_exit)
+            self._camera, self._close_on_exit, self._pending = None, None, None
+        if done is not None:
+            self._close_taken(taken, done)
+        deadline = time.monotonic() + CLOSE_WAIT_S
+        for event in others:
+            if not event.wait(max(0.0, deadline - time.monotonic())):
+                with self._cond:
+                    self._close_failed = True  # another thread's close is stuck
         with self._cond:
-            report = self._close_failed and not self._close_reported
-            self._close_reported = self._close_reported or report
-        if report:
+            failed = self._close_failed
+        if failed:
             raise CameraCloseError(f"camera did not close within {CLOSE_WAIT_S} s")
 
     # --- reading --------------------------------------------------------------------
@@ -350,20 +368,15 @@ class Picamera2Source(CameraSource):
 
     def _leave_busy(self) -> None:
         # Safe when _enter_busy() did not complete. The deferred camera is taken under
-        # the lock, so only this thread closes it; a concurrent stop() waits for
-        # ``_closing`` instead of closing it again (ISSUE-020).
+        # the lock, so only this thread closes it; a concurrent stop() waits for this
+        # close instead of closing it again (ISSUE-020, ISSUE-021).
         with self._cond:
             self._busy_thread = None
-            camera, self._close_on_exit = self._close_on_exit, None
-            closing = None
-            if camera is not None:
-                closing = self._closing = threading.Event()
+            taken, done = self._take_for_close(self._close_on_exit)
+            self._close_on_exit = None
             self._cond.notify_all()
-        if camera is not None and closing is not None:
-            try:
-                self._close(camera)
-            finally:
-                closing.set()
+        if done is not None:
+            self._close_taken(taken, done)
 
     def _wait_for_request(self, camera: Any, timeout: float | None) -> Any:
         """Return a completed request. Runs inside the busy section."""

@@ -85,3 +85,15 @@ def test_invalid_input_is_rejected(kwargs: dict, message: str) -> None:
     args.update(kwargs)
     with pytest.raises(ValueError, match=message):
         Frame(**args)
+
+
+def test_nested_metadata_is_deep_frozen() -> None:
+    """ISSUE-021: one FrameBus subscriber must not change what another one sees."""
+    meta = {"ColourGains": [1.5, 2.0], "Stats": {"sum": [1, 2]}, "Crop": (1, 2, 3, 4)}
+    frame = Frame(index=0, sensor_ts_ns=0, pixels=_pixels(), metadata=meta)
+    meta["ColourGains"].append(9.0)
+    assert frame.metadata["ColourGains"] == (1.5, 2.0)
+    assert frame.metadata["Crop"] == (1, 2, 3, 4)
+    assert frame.metadata["Stats"]["sum"] == (1, 2)
+    with pytest.raises(TypeError):
+        frame.metadata["Stats"]["sum"] = ()  # type: ignore[index]

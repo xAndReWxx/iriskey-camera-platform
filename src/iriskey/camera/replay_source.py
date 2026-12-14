@@ -6,11 +6,15 @@ Recording format, version 1 (a directory; **no pickle**, nothing executable):
   Frame k starts at byte ``k * width * height``: no offsets are stored, so a recording
   cannot point outside its data.
 - ``frames.jsonl``: UTF-8 JSON lines. Line 1 is the header
-  ``{"format": "iriskey-replay", "version": 1, "width", "height", "fps", "source"}``;
-  then one line per frame ``{"index", "sensor_ts_ns", "metadata"}``.
+  ``{"format": "iriskey-replay", "version": 1, "pixel_format": "Y8", "width", "height",
+  "fps", "source", "profile"}``; then one line per frame
+  ``{"index", "sensor_ts_ns", "metadata"}`` plus ``"skipped": [keys]`` when metadata
+  values could not be stored. Never put paths, host or user names in a header (D10).
 
-Metadata is stored as JSON: tuples come back as lists and numpy numbers as Python
-numbers; pixels, ``index`` and ``sensor_ts_ns`` come back identical.
+Metadata is stored as JSON; Frame deep-freezes it, so lists come back as tuples (like
+live Picamera2 metadata) and numpy numbers as Python numbers. A value JSON cannot hold
+is skipped, not fatal: its key is listed as ``ReplaySkippedKeys`` in the replayed
+metadata. Pixels, ``index`` and ``sensor_ts_ns`` come back identical.
 
 Recordings hold biometric images: write them only under ``data/`` (laptop) or
 ``~/iriskey-data`` (Pi). The writer creates the directory 0700 and the files 0600 and
@@ -47,9 +51,14 @@ FORMAT = "iriskey-replay"
 VERSION = 1
 FRAMES_FILE = "frames.y"
 INDEX_FILE = "frames.jsonl"
+PIXEL_FORMAT = "Y8"
 MAX_SIDE = 16384  # pixels; larger than any IMX708 mode
 MAX_LINE = 64 * 1024  # bytes per JSON line
+MAX_INT = 2**63 - 1  # index and sensor_ts_ns fit an int64 like the camera's
+MAX_NAME = 64  # characters kept from the header's source/profile names
+SKIPPED_KEY = "ReplaySkippedKeys"
 _NS_PER_S = 10**9
+_WAIT_CHUNK_S = 1.0  # realtime waits in slices: stop() stays quick, no overflow
 
 
 class ReplayFormatError(SourceFailedError):
@@ -80,6 +89,35 @@ def _no_constant(name: str) -> Any:
     raise ValueError(f"{name} is not allowed")
 
 
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"number {text[:20]} is not finite")
+    return value
+
+
+def _safe_metadata(metadata: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Split metadata into JSON-safe values and the keys that had to be skipped."""
+    kept: dict[str, Any] = {}
+    skipped: list[str] = []
+    for key, value in metadata.items():
+        if not isinstance(key, str):
+            continue
+        try:
+            json.dumps(value, default=_jsonable, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            skipped.append(key)
+            continue
+        kept[key] = value
+    return kept, skipped
+
+
+def _clean_name(value: object) -> str:
+    """Header names are untrusted: printable characters only, at most MAX_NAME."""
+    text = value if isinstance(value, str) else ""
+    return "".join(ch for ch in text if ch.isprintable())[:MAX_NAME]
+
+
 def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
@@ -92,7 +130,10 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 def _loads(line: bytes, what: str) -> dict[str, Any]:
     try:
         obj = json.loads(
-            line.decode("utf-8"), parse_constant=_no_constant, object_pairs_hook=_unique_keys
+            line.decode("utf-8"),
+            parse_constant=_no_constant,
+            parse_float=_finite_float,
+            object_pairs_hook=_unique_keys,
         )
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise ReplayFormatError(f"{what}: not valid JSON ({exc})") from None
@@ -125,7 +166,14 @@ class ReplayWriter:
     """
 
     def __init__(
-        self, directory: Path, *, width: int, height: int, fps: float, source: str = ""
+        self,
+        directory: Path,
+        *,
+        width: int,
+        height: int,
+        fps: float,
+        source: str = "",
+        profile: str = "",
     ) -> None:
         for name, side in (("width", width), ("height", height)):
             if isinstance(side, bool) or not isinstance(side, int) or not 0 < side <= MAX_SIDE:
@@ -137,15 +185,18 @@ class ReplayWriter:
         self._header = {
             "format": FORMAT,
             "version": VERSION,
+            "pixel_format": PIXEL_FORMAT,
             "width": width,
             "height": height,
             "fps": self.fps,
-            "source": str(source),
+            "source": _clean_name(source),
+            "profile": _clean_name(profile),
         }
         self._frames: IO[bytes] | None = None
         self._index: IO[bytes] | None = None
         self._last: tuple[int, int] | None = None
         self.count = 0
+        self.skipped = 0  # metadata values that could not be stored
 
     def open(self) -> None:
         if self._frames is not None:
@@ -168,13 +219,17 @@ class ReplayWriter:
             frame.index <= self._last[0] or frame.sensor_ts_ns <= self._last[1]
         ):
             raise ValueError("index and sensor_ts_ns must strictly increase")
-        record = _dumps(
-            {
-                "index": frame.index,
-                "sensor_ts_ns": frame.sensor_ts_ns,
-                "metadata": dict(frame.metadata),
-            }
-        )
+        if frame.index > MAX_INT or frame.sensor_ts_ns > MAX_INT:
+            raise ValueError("index and sensor_ts_ns must fit in 63 bits")
+        metadata, skipped = _safe_metadata(frame.metadata)
+        entry: dict[str, Any] = {
+            "index": frame.index,
+            "sensor_ts_ns": frame.sensor_ts_ns,
+            "metadata": metadata,
+        }
+        if skipped:
+            entry["skipped"] = skipped
+        record = _dumps(entry)
         line = (record + "\n").encode("utf-8")
         if len(line) > MAX_LINE:
             raise ValueError(f"frame metadata too large ({len(line)} bytes)")
@@ -182,14 +237,25 @@ class ReplayWriter:
         self._index.write(line)
         self._last = (frame.index, frame.sensor_ts_ns)
         self.count += 1
+        self.skipped += len(skipped)
 
     def close(self) -> None:
-        for stream in (self._frames, self._index):
-            if stream is not None:
+        """Flush, sync and close both files; each is closed even if the other fails
+        (e.g. disk full); the first error is raised afterwards."""
+        streams, self._frames, self._index = (self._frames, self._index), None, None
+        error: BaseException | None = None
+        for stream in streams:
+            if stream is None:
+                continue
+            try:
                 stream.flush()
                 os.fsync(stream.fileno())
+            except BaseException as exc:  # noqa: BLE001 - close the other file first
+                error = error or exc
+            finally:
                 stream.close()
-        self._frames = self._index = None
+        if error is not None:
+            raise error
 
     def __enter__(self) -> Self:
         self.open()
@@ -208,7 +274,9 @@ class ReplayWriter:
 
 
 def _open_regular(path: Path) -> IO[bytes]:
+    # O_NONBLOCK: opening a FIFO must not hang before the regular-file check.
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags)
     except OSError as exc:
@@ -216,6 +284,8 @@ def _open_regular(path: Path) -> IO[bytes]:
     if not stat.S_ISREG(os.fstat(fd).st_mode):
         os.close(fd)
         raise ReplayFormatError(f"{path.name} is not a regular file")
+    if os.name == "posix":
+        os.set_blocking(fd, True)
     return os.fdopen(fd, "rb")
 
 
@@ -241,13 +311,16 @@ def _parse_header(index: IO[bytes]) -> dict[str, Any]:
     header = _loads(line, "header")
     if header.get("format") != FORMAT or header.get("version") != VERSION:
         raise ReplayFormatError(f"header: not an {FORMAT} v{VERSION} recording")
+    if header.get("pixel_format") != PIXEL_FORMAT:
+        raise ReplayFormatError(f"header: pixel_format must be {PIXEL_FORMAT!r}")
     _int(header, "width", "header", 1, MAX_SIDE)
     _int(header, "height", "header", 1, MAX_SIDE)
     fps = header.get("fps")
     if isinstance(fps, bool) or not isinstance(fps, int | float) or not 0 < fps < math.inf:
         raise ReplayFormatError("header: 'fps' must be a number > 0")
-    if not isinstance(header.get("source", ""), str):
-        raise ReplayFormatError("header: 'source' must be a string")
+    for key in ("source", "profile"):
+        if not isinstance(header.get(key, ""), str):
+            raise ReplayFormatError(f"header: {key!r} must be a string")
     return header
 
 
@@ -271,7 +344,7 @@ class FileReplaySource(CameraSource):
         self._width, self._height = header["width"], header["height"]
         self._frame_bytes = self._width * self._height
         self._info = SourceInfo(
-            name=f"replay:{header.get('source') or self.directory.name}",
+            name=f"replay:{_clean_name(header.get('source')) or 'recording'}",
             width=self._width,
             height=self._height,
             fps=float(header["fps"]),
@@ -341,30 +414,50 @@ class FileReplaySource(CameraSource):
         if line is None:
             return None
         record = _loads(line, what)
-        if set(record) != {"index", "sensor_ts_ns", "metadata"}:
-            raise ReplayFormatError(f"{what}: needs exactly index, sensor_ts_ns, metadata")
-        index = _int(record, "index", what)
-        ts = _int(record, "sensor_ts_ns", what)
+        keys = set(record)
+        if (
+            not {"index", "sensor_ts_ns", "metadata"}
+            <= keys
+            <= {
+                "index",
+                "sensor_ts_ns",
+                "metadata",
+                "skipped",
+            }
+        ):
+            raise ReplayFormatError(f"{what}: needs index, sensor_ts_ns, metadata (+ skipped)")
+        index = _int(record, "index", what, high=MAX_INT)
+        ts = _int(record, "sensor_ts_ns", what, high=MAX_INT)
         metadata = record["metadata"]
         if not isinstance(metadata, dict):
             raise ReplayFormatError(f"{what}: 'metadata' must be an object")
+        if "skipped" in record:
+            skipped = record["skipped"]
+            if not isinstance(skipped, list) or not all(isinstance(k, str) for k in skipped):
+                raise ReplayFormatError(f"{what}: 'skipped' must be a list of strings")
+            metadata = {**metadata, SKIPPED_KEY: skipped}
         if self._last is not None and (index <= self._last[0] or ts <= self._last[1]):
             raise ReplayFormatError(f"{what}: index and sensor_ts_ns must strictly increase")
         return index, ts, metadata
 
     def _pace(self, ts: int, timeout: float | None) -> None:
+        """Wait until the frame is due. After ``timeout`` seconds raise TimeoutError
+        (the frame stays pending); stop() ends the wait with SourceStoppedError."""
         now = time.monotonic_ns()
         if self._t0 is None:
             self._t0 = (ts, now)
             return
-        due = self._t0[1] + int((ts - self._t0[0]) / self._speed)
-        wait_ns = due - now
-        if wait_ns <= 0:
-            return
-        if timeout is not None and wait_ns > timeout * _NS_PER_S:
-            raise TimeoutError("next replay frame is not due within the timeout")
-        if self._stop_event.wait(wait_ns / _NS_PER_S):
-            raise SourceStoppedError("source stopped while waiting for a frame")
+        due = self._t0[1] + (ts - self._t0[0]) * _NS_PER_S // int(self._speed * _NS_PER_S)
+        give_up = None if timeout is None else now + int(timeout * _NS_PER_S)
+        while True:
+            now = time.monotonic_ns()
+            if now >= due:
+                return
+            if give_up is not None and now >= give_up:
+                raise TimeoutError("next replay frame is not due within the timeout")
+            end = due if give_up is None else min(due, give_up)
+            if self._stop_event.wait(min(_WAIT_CHUNK_S, (end - now) / _NS_PER_S)):
+                raise SourceStoppedError("source stopped while waiting for a frame")
 
     def _load_next(
         self, index_stream: IO[bytes], frames: IO[bytes]

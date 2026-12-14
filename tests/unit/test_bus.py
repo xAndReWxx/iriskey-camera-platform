@@ -11,7 +11,7 @@ import time
 import numpy as np
 import pytest
 
-from iriskey.core.bus import BusClosedError, FrameBus, SubscriptionStats
+from iriskey.core.bus import BusClosedError, DroppedFrame, FrameBus, SubscriptionStats
 from iriskey.core.frame import Frame
 
 
@@ -23,6 +23,7 @@ def _check_invariants(s: SubscriptionStats) -> None:
     assert s.offered == s.enqueued + s.dropped_new
     assert s.enqueued == s.delivered + s.dropped_old + s.depth
     assert 0 <= s.depth <= s.max_depth <= s.maxsize
+    assert s.queued_bytes == s.depth * 16  # 4x4 test frames
 
 
 # --- policies -------------------------------------------------------------------------
@@ -158,17 +159,25 @@ def test_counters_stay_exact_with_concurrent_consumers() -> None:
 
 def test_on_drop_reports_each_dropped_frame() -> None:
     drops: list[tuple[str, int]] = []
-    bus = FrameBus(on_drop=lambda name, frame: drops.append((name, frame.index)))
+    seen: list[DroppedFrame] = []
+
+    def hook(drop: DroppedFrame) -> None:
+        seen.append(drop)
+        drops.append((drop.subscription, drop.index))
+
+    bus = FrameBus(on_drop=hook)
     bus.subscribe("rec", "fifo", maxsize=1)
     bus.subscribe("view", "latest")
     for i in range(3):
         assert bus.publish(_frame(i)) == (0 if i == 0 else 2)
     # fifo drops the new frame (1, 2); latest drops the old one (0, 1)
     assert drops == [("rec", 1), ("view", 0), ("rec", 2), ("view", 1)]
+    assert seen[0] == DroppedFrame("rec", "fifo", 1, _frame(1).sensor_ts_ns)
+    assert not hasattr(seen[0], "pixels")  # the hook never gets image data
 
 
 def test_a_failing_drop_hook_never_reaches_the_producer() -> None:
-    def broken(name: str, frame: Frame) -> None:
+    def broken(drop: DroppedFrame) -> None:
         raise RuntimeError("hook failed")
 
     bus = FrameBus(on_drop=broken)
@@ -269,3 +278,22 @@ def test_names_must_be_unique_and_not_empty() -> None:
 def test_publish_takes_only_frames() -> None:
     with pytest.raises(TypeError):
         FrameBus().publish(np.zeros((4, 4), np.uint8))  # type: ignore[arg-type]
+
+
+def test_fifo_byte_limit_drops_new_frames_but_always_fits_one() -> None:
+    bus = FrameBus()
+    sub = bus.subscribe("rec", "fifo", maxsize=100, max_bytes=40)  # 4x4 frames: 16 bytes
+    for i in range(5):
+        bus.publish(_frame(i))
+    s = sub.stats()
+    assert (s.depth, s.dropped_new, s.queued_bytes) == (2, 3, 32)
+    _check_invariants(s)
+    tiny = bus.subscribe("tiny", "fifo", maxsize=4, max_bytes=1)
+    bus.publish(_frame(5))
+    assert tiny.stats().depth == 1  # one frame always fits
+
+
+@pytest.mark.parametrize("max_bytes", [0, -1, True, 1.5])
+def test_max_bytes_is_validated(max_bytes: object) -> None:
+    with pytest.raises(ValueError):
+        FrameBus().subscribe("x", "fifo", maxsize=2, max_bytes=max_bytes)  # type: ignore[arg-type]

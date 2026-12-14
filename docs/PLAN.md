@@ -67,7 +67,7 @@ Storage is the SD card only (D15). Raw Y at 120 fps is ~160 MB/s, far above SD w
 |---|---|---|---|
 | P1-T6 | Recorder (raw Y + H.264 HW) + stills | 0 recorder drops at a target set with the user (SD card only, D15) | 📷 |
 | P1-T7 | Preview stream from same process (replaces `rpicam-vid`) | VLC + recording together 10 min | 📷💻 |
-| P1-T8 | CLI `run/record/still/info`, watchdog, reconnect | simulated camera loss → `camera_error` → recovery | 📷 |
+| P1-T8 | CLI `run/record/still/info`, watchdog, recovery by supervised restart (A12) | simulated camera loss → `camera_error` → process exits → restart reopens the camera | 📷 |
 
 Gate extras: stream off by default, bound to configured interface; disk-full → clean stop.
 

@@ -194,9 +194,10 @@ def _signals_unwind() -> Iterator[_SignalGuard]:
     """Turn SIGINT/SIGTERM/SIGHUP into exceptions in the main thread, so ``with`` cleanup runs.
 
     Only the first signal counts; repeats are ignored. A signal that arrives after
-    ``guard.deferring`` is set is held and raised once the block has exited cleanly,
-    so it cannot cut the camera close short. Signals that were ignored (SIG_IGN, e.g.
-    SIGINT in a background job) stay ignored. Main thread only.
+    ``guard.deferring`` is set is held and raised once the block has exited (also when
+    the block failed), so it cannot cut the camera close short and is never lost.
+    Signals that were ignored (SIG_IGN, e.g. SIGINT in a background job) stay ignored.
+    Main thread only.
     """
     guard = _SignalGuard()
 
@@ -221,8 +222,10 @@ def _signals_unwind() -> Iterator[_SignalGuard]:
     finally:
         for sig, old in previous.items():
             signal.signal(sig, old if old is not None else signal.SIG_DFL)
-    if guard.pending is not None:  # only reached when the block exited without an error
-        raise _signal_exit(guard.pending)
+        if guard.pending is not None:
+            # Never lose a deferred signal (ISSUE-021): if the block failed, that error
+            # becomes the context of the exit.
+            raise _signal_exit(guard.pending)  # noqa: B012
 
 
 _live: list[tuple[CameraSource, CameraLock]] = []

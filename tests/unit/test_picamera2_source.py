@@ -576,7 +576,8 @@ def test_stop_reports_a_camera_that_does_not_close_in_time(
         with pytest.raises(SourceFailedError, match="did not close within"):
             source.stop()
         assert time.monotonic() - t0 < 2.0
-        source.stop()  # idempotent: nothing left to close, no error
+        with pytest.raises(CameraCloseError):
+            source.stop()  # permanent: a later stop() never pretends the camera is free
     finally:
         fake.stop_hang.set()
 
@@ -723,5 +724,66 @@ def test_failed_open_whose_camera_does_not_close_is_a_close_error(
     try:
         with pytest.raises(CameraCloseError, match="configure failed.*did not close"):
             _source(fake).start()
+    finally:
+        release.set()
+
+
+def test_second_stop_waits_for_a_close_running_on_another_thread() -> None:
+    """ISSUE-021: a stop() that finds the camera already taken must wait for that close."""
+    fake = FakePicamera2()
+    source = _source(fake)
+    source.start()
+    closing, release = threading.Event(), threading.Event()
+    original_close = fake.close
+
+    def slow_close() -> None:
+        closing.set()
+        release.wait(5)
+        original_close()
+
+    fake.close = slow_close  # type: ignore[method-assign]
+    first = threading.Thread(target=source.stop)
+    first.start()
+    assert closing.wait(5)
+    threading.Timer(0.3, release.set).start()
+    t0 = time.monotonic()
+    source.stop()  # must not return before the first close has finished
+    assert fake.closed
+    assert time.monotonic() - t0 >= 0.25
+    first.join(5)
+
+
+def test_every_stop_reports_a_close_stuck_on_another_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import iriskey.camera.picamera2_source as module
+
+    monkeypatch.setattr(module, "CLOSE_WAIT_S", 0.2)
+    fake = FakePicamera2()
+    source = _source(fake)
+    source.start()
+    closing, release = threading.Event(), threading.Event()
+
+    def stuck_close() -> None:
+        closing.set()
+        release.wait(5)
+
+    fake.close = stuck_close  # type: ignore[method-assign]
+    errors: list[BaseException] = []
+
+    def first_stop() -> None:
+        try:
+            source.stop()
+        except BaseException as exc:  # noqa: BLE001 - collected for the assert
+            errors.append(exc)
+
+    first = threading.Thread(target=first_stop)
+    first.start()
+    try:
+        assert closing.wait(5)
+        with pytest.raises(CameraCloseError):
+            source.stop()
+        first.join(5)
+        assert len(errors) == 1 and isinstance(errors[0], CameraCloseError)
     finally:
         release.set()

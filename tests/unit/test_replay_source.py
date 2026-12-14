@@ -77,7 +77,7 @@ def test_replay_is_a_camera_source_with_recorded_info(tmp_path: Path) -> None:
     assert read_header(rec)["version"] == 1
 
 
-def test_picamera2_style_metadata_comes_back_as_json_values(tmp_path: Path) -> None:
+def test_picamera2_style_metadata_comes_back_like_live_metadata(tmp_path: Path) -> None:
     meta = {
         "SensorTimestamp": np.int64(1_000),
         "ExposureTime": np.int32(3998),
@@ -94,9 +94,10 @@ def test_picamera2_style_metadata_comes_back_as_json_values(tmp_path: Path) -> N
         "ExposureTime": 3998,
         "AnalogueGain": 2.0,
         "AeLocked": True,
-        "ColourGains": [1.5, 2.25],
-        "ScalerCrop": [768, 432, 3072, 1728],
+        "ColourGains": (1.5, 2.25),
+        "ScalerCrop": (768, 432, 3072, 1728),
     }
+    assert dict(frame.metadata) == {k: v for k, v in _frame(0, 1_000, **meta).metadata.items()}
 
 
 def test_end_of_stream_and_single_use(tmp_path: Path) -> None:
@@ -150,14 +151,16 @@ def test_writer_rejects_bad_frames(tmp_path: Path) -> None:
         small = Frame(index=5, sensor_ts_ns=500, pixels=np.zeros((2, 2), np.uint8))
         with pytest.raises(ValueError, match="recording is"):
             writer.write(small)
-        with pytest.raises(TypeError, match="not JSON-safe"):
-            writer.write(_frame(2, 300, Thing=object()))
-        with pytest.raises(ValueError):
-            writer.write(_frame(3, 400, Gain=float("nan")))
+        writer.write(_frame(2, 300, Thing=object(), Gain=2.0))  # skipped, not fatal
+        writer.write(_frame(3, 400, Gain=float("nan")))
         writer.write(_frame(4, 500))
-        assert writer.count == 2
+        assert (writer.count, writer.skipped) == (4, 2)
     with FileReplaySource(tmp_path / "rec") as source:
-        assert [f.index for f in source] == [0, 4]  # refused frames left no trace
+        frames = list(source)
+    assert [f.index for f in frames] == [0, 2, 3, 4]  # refused frames left no trace
+    assert dict(frames[1].metadata) == {"Gain": 2.0, "ReplaySkippedKeys": ("Thing",)}
+    assert dict(frames[2].metadata) == {"ReplaySkippedKeys": ("Gain",)}
+    assert "ReplaySkippedKeys" not in frames[3].metadata
 
 
 @pytest.mark.parametrize(
@@ -188,7 +191,14 @@ def _raw(directory: Path, header: object, records: list[object], frames: int | N
     return directory
 
 
-GOOD = {"format": "iriskey-replay", "version": 1, "width": W, "height": H, "fps": 120.0}
+GOOD = {
+    "format": "iriskey-replay",
+    "version": 1,
+    "pixel_format": "Y8",
+    "width": W,
+    "height": H,
+    "fps": 120.0,
+}
 
 
 def _rec(i: int, ts: int) -> dict:
@@ -208,9 +218,15 @@ def _rec(i: int, ts: int) -> dict:
         {**GOOD, "fps": 0},
         {**GOOD, "fps": "120"},
         {**GOOD, "source": 7},
-        '{"format": "iriskey-replay", "version": 1, "width": 32, "width": 32, '
-        '"height": 16, "fps": 120.0}',
-        '{"format": "iriskey-replay", "version": 1, "width": 32, "height": 16, "fps": NaN}',
+        {**GOOD, "profile": ["x"]},
+        {**GOOD, "pixel_format": "RGB888"},
+        {k: v for k, v in GOOD.items() if k != "pixel_format"},
+        '{"format": "iriskey-replay", "version": 1, "pixel_format": "Y8", "width": 32, '
+        '"width": 32, "height": 16, "fps": 120.0}',
+        '{"format": "iriskey-replay", "version": 1, "pixel_format": "Y8", "width": 32, '
+        '"height": 16, "fps": NaN}',
+        '{"format": "iriskey-replay", "version": 1, "pixel_format": "Y8", "width": 32, '
+        '"height": 16, "fps": 1e999}',
     ],
 )
 def test_bad_header_is_rejected(tmp_path: Path, header: object) -> None:
@@ -231,6 +247,11 @@ def test_bad_header_is_rejected(tmp_path: Path, header: object) -> None:
         [{"index": 0, "sensor_ts_ns": 1, "metadata": []}],
         ['{"index": 0, "sensor_ts_ns": 1, "metadata": {"g": Infinity}}'],
         ['{"index": 0'],  # broken JSON
+        [{"index": 2**63, "sensor_ts_ns": 1, "metadata": {}}],  # too big
+        [{"index": 0, "sensor_ts_ns": 10**4000, "metadata": {}}],
+        ['{"index": 0, "sensor_ts_ns": 1, "metadata": {"g": 1e999}}'],  # parses as inf
+        [{**_rec(0, 1), "skipped": "Thing"}],
+        [{**_rec(0, 1), "skipped": [1]}],
     ],
 )
 def test_bad_frame_record_is_rejected(tmp_path: Path, records: list[object]) -> None:
@@ -343,3 +364,51 @@ def test_speed_is_validated(tmp_path: Path, speed: object) -> None:
     rec = _record(tmp_path / "rec", _synthetic(1))
     with pytest.raises(ValueError):
         FileReplaySource(rec, speed=speed)  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFOs")
+def test_fifo_in_place_of_a_file_is_refused_without_hanging(tmp_path: Path) -> None:
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    os.mkfifo(rec / INDEX_FILE)
+    (rec / FRAMES_FILE).write_bytes(b"")
+    with pytest.raises(ReplayFormatError, match="not a regular file"):
+        FileReplaySource(rec)
+
+
+def test_untrusted_source_name_is_cleaned(tmp_path: Path) -> None:
+    rec = _raw(tmp_path / "rec", {**GOOD, "source": "cam\nFAKE LOG LINE" + "x" * 500}, [])
+    name = FileReplaySource(rec).info.name
+    assert "\n" not in name and len(name) <= len("replay:") + 64
+
+
+def test_realtime_timeout_waits_the_timeout_first(tmp_path: Path) -> None:
+    rec = _paced(tmp_path / "rec", [2_000])
+    with FileReplaySource(rec, realtime=True) as source:
+        source.read()
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            source.read(timeout=0.2)
+        assert time.monotonic() - t0 >= 0.18  # waited, so a retry loop does not spin
+
+
+def test_writer_close_closes_both_files_even_if_one_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = ReplayWriter(tmp_path / "rec", width=W, height=H, fps=120.0)
+    writer.open()
+    writer.write(_frame(0, 1))
+    streams = (writer._frames, writer._index)
+    calls = {"n": 0}
+    real_fsync = os.fsync
+
+    def failing_fsync(fd: int) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError(28, "No space left on device")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    with pytest.raises(OSError, match="No space"):
+        writer.close()
+    assert all(stream is not None and stream.closed for stream in streams)
