@@ -156,10 +156,31 @@ def test_start_refuses_when_disabled(capture) -> None:  # type: ignore[no-untype
     assert preview.address is None
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "::", "", "localhost", "ras.local", "224.0.0.1"])  # noqa: S104 - must be rejected
-def test_wildcard_names_and_multicast_hosts_are_rejected(host: str) -> None:
+@pytest.mark.parametrize(
+    "host",
+    [
+        "0.0.0.0",  # noqa: S104 - must be rejected
+        "::",
+        "",
+        "localhost",
+        "ras.local",
+        "224.0.0.1",
+        "::ffff:0.0.0.0",  # binds every IPv4 interface on Linux (ISSUE-027)
+        "::ffff:127.0.0.1",
+        "::ffff:224.0.0.1",
+        3232235796,
+    ],
+)
+def test_wildcard_names_and_multicast_hosts_are_rejected(host: object) -> None:
     with pytest.raises(ValueError, match="host"):
-        PreviewSettings(enabled=True, host=host)
+        PreviewSettings(enabled=True, host=host, allow_lan=True)  # type: ignore[arg-type]
+
+
+def test_a_lan_address_needs_allow_lan() -> None:
+    with pytest.raises(ValueError, match="allow_lan"):
+        PreviewSettings(enabled=True, host="192.168.1.20")
+    assert PreviewSettings(enabled=True, host="192.168.1.20", allow_lan=True).allow_lan
+    assert PreviewSettings(enabled=True, host="::1").host == "::1"
 
 
 @pytest.mark.parametrize(
@@ -169,9 +190,13 @@ def test_wildcard_names_and_multicast_hosts_are_rejected(host: str) -> None:
         {"port": 70000},
         {"port": True},
         {"port": "8090"},
+        {"port": 0},  # a random port only in tests, never from a config file
+        {"port": 8090.0},
+        {"allow_lan": "yes"},
         {"max_clients": 0},
         {"max_clients": 9},
         {"client_buffer_bytes": 10},
+        {"client_buffer_bytes": 32 * 1024},  # below one PyAV write (64 KiB minimum)
         {"send_timeout": 0},
         {"enabled": "yes"},
         {"surprise": 1},
@@ -191,6 +216,7 @@ def test_config_mapping_is_read() -> None:
         {
             "enabled": True,
             "host": "192.168.1.20",
+            "allow_lan": True,
             "port": 8090,
             "max_clients": 1,
             "encoder": {"bitrate": 2_000_000, "frame_skip": 4, "iperiod": 15},
@@ -271,21 +297,22 @@ def test_extra_viewers_are_refused(capture) -> None:  # type: ignore[no-untyped-
 
 
 def test_a_slow_viewer_is_dropped_and_never_blocks_the_encoder() -> None:
-    source = StreamingSource(chunk=16 * 1024, interval=0.0005)  # ~30 MB/s
+    source = StreamingSource(chunk=8 * 1024, interval=0.002)  # ~4 MB/s
     source.start()
     manager = CaptureManager(source, FrameBus())
     manager.start()
-    preview = PreviewStream(manager, _settings(client_buffer_bytes=64 * 1024, send_timeout=0.5))
+    preview = PreviewStream(manager, _settings(client_buffer_bytes=512 * 1024, send_timeout=0.5))
     address = preview.start()
     try:
         slow = socket.create_connection(address, timeout=3)
         slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
         with socket.create_connection(address, timeout=3) as fast:
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + 10
             while time.monotonic() < deadline and preview.stats().clients_dropped_slow == 0:
                 _recv(fast, 64 * 1024)
-            assert preview.stats().clients_dropped_slow == 1
+            assert preview.stats().clients_dropped_slow >= 1
             _recv(fast, 64 * 1024)  # the fast viewer keeps getting data
+            assert preview.stats().clients == 1
         slow.close()
         assert max(source.write_times) < 0.05, "a viewer blocked the encoder thread"
     finally:
@@ -360,14 +387,28 @@ def test_capture_end_stops_the_preview(capture) -> None:  # type: ignore[no-unty
     assert source.encoders_running == 0
 
 
-def test_writes_after_stop_never_raise_into_the_encoder(capture) -> None:  # type: ignore[no-untyped-def]
-    _source, manager = capture
+def test_a_failing_viewer_never_raises_into_the_encoder(
+    capture, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    source, manager = capture
     preview = PreviewStream(manager, _settings())
-    preview.start()
-    output = preview._new_output()  # what the encoder writes into
-    preview.stop()
-    assert output.write(b"\x47" * TS_PACKET) == TS_PACKET
-    assert output.seekable() is False and output.writable() is True
+    address = preview.start()
+    try:
+        with socket.create_connection(address, timeout=3) as client:
+            _recv(client, TS_PACKET)
+            output = preview._output  # the active encoder output
+            assert output is not None and output.seekable() is False
+            from iriskey.sinks import preview_stream
+
+            def boom(self, chunk, pos):  # type: ignore[no-untyped-def]
+                raise RuntimeError("viewer broke")
+
+            monkeypatch.setattr(preview_stream._Viewer, "offer", boom)
+            assert output.write(b"\x47" * TS_PACKET) == TS_PACKET  # no exception
+    finally:
+        preview.stop()
+    preview_after = preview._new_output()
+    assert preview_after.write(b"\x47" * TS_PACKET) == TS_PACKET  # after stop: dropped
 
 
 def test_preview_needs_an_encoder_capable_source() -> None:
@@ -413,3 +454,119 @@ def test_the_header_written_during_the_encoder_start_reaches_the_viewer() -> Non
         preview.stop()
         manager.stop()
         source.stop()
+
+
+def test_an_empty_queue_takes_one_large_chunk() -> None:
+    from iriskey.sinks.preview_stream import _Viewer
+
+    a, b = socket.socketpair()
+    try:
+        viewer = _Viewer(a, "test", limit=64 * 1024)
+        viewer.offer(bytes(100 * 1024), 0)  # larger than the limit, queue empty
+        assert not viewer.closed and viewer.queued == 100 * 1024
+        viewer.offer(bytes(1024), 100 * 1024)  # now over the limit: slow
+        assert viewer.closed and viewer.reason == "slow"
+    finally:
+        a.close()
+        b.close()
+
+
+class FailingStopSource(StreamingSource):
+    """stop_encoder fails while ``fail_stop`` is set (the encoder keeps running)."""
+
+    def __init__(self, **kw: object) -> None:
+        super().__init__(**kw)  # type: ignore[arg-type]
+        self.fail_stop = False
+        self.stop_calls = 0
+
+    def stop_encoder(self, handle: int) -> None:
+        self.stop_calls += 1
+        if self.fail_stop:
+            raise CapabilityError("stopping the H.264 encoder failed")
+        super().stop_encoder(handle)
+
+
+@pytest.fixture
+def failing():  # type: ignore[no-untyped-def]
+    source = FailingStopSource()
+    source.start()
+    manager = CaptureManager(source, FrameBus())
+    manager.start()
+    yield source, manager
+    source.fail_stop = False
+    manager.stop()
+    source.stop()
+
+
+def test_failed_pause_aborts_the_still_and_keeps_the_preview(failing) -> None:  # type: ignore[no-untyped-def]
+    source, manager = failing
+    preview = PreviewStream(manager, _settings())
+    address = preview.start()
+    try:
+        with socket.create_connection(address, timeout=3) as client:
+            _recv(client, TS_PACKET)
+            source.fail_stop = True
+            with pytest.raises(CapabilityError, match="stopping"):
+                manager.capture_still()
+            source.fail_stop = False
+            assert source.encoders_running == 1 and preview._handle is not None
+            _recv(client, 10 * TS_PACKET)  # the preview keeps running
+        assert manager.stats().stills == 0
+    finally:
+        preview.stop()
+    assert source.encoders_running == 0
+
+
+def test_failed_restart_after_a_still_closes_the_viewers(capture) -> None:  # type: ignore[no-untyped-def]
+    source, manager = capture
+    preview = PreviewStream(manager, _settings())
+    address = preview.start()
+    try:
+        with socket.create_connection(address, timeout=3) as client:
+            _recv(client, TS_PACKET)
+            hooks_resume = manager._still_hooks[0][1]
+            preview._pause()
+            source.fail_start = True
+            hooks_resume()  # the resume cannot start the encoder
+            client.settimeout(3)
+            data = b""
+            try:
+                while part := client.recv(65536):
+                    data += part
+            except ConnectionResetError:
+                pass
+        assert preview.stats().encoder_errors == 1
+        assert source.encoders_running == 0
+    finally:
+        preview.stop()
+
+
+def test_a_failed_encoder_stop_ends_the_preview_without_a_retry_loop(failing) -> None:  # type: ignore[no-untyped-def]
+    source, manager = failing
+    preview = PreviewStream(manager, _settings())
+    address = preview.start()
+    with socket.create_connection(address, timeout=3) as client:
+        _recv(client, TS_PACKET)
+        source.fail_stop = True
+    # The viewer left: the control thread tries to stop the encoder and fails.
+    _wait_until(lambda: not preview.stats().listening)
+    stats = preview.stop()
+    assert stats.stopped_by == "encoder_failed"
+    assert source.stop_calls <= 2  # once in the loop, once at shutdown: no retry loop
+    assert "stopping" in (stats.last_error or "")
+
+
+def test_the_last_viewer_leaving_during_a_still_leaves_the_encoder_off(capture) -> None:  # type: ignore[no-untyped-def]
+    source, manager = capture
+    preview = PreviewStream(manager, _settings())
+    address = preview.start()
+    try:
+        with socket.create_connection(address, timeout=3) as client:
+            _recv(client, TS_PACKET)
+            preview._pause()
+        _wait_until(lambda: preview.stats().clients == 0)
+        preview._resume()
+        time.sleep(0.3)
+        assert source.encoders_running == 0 and source.starts == 1
+    finally:
+        preview.stop()

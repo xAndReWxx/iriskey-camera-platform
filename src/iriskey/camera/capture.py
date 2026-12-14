@@ -49,6 +49,14 @@ T = TypeVar("T")
 GAP_FACTOR = 1.5  # an interval over 1.5 frame periods counts as a sensor gap
 
 
+def _undo(done: Future[Any], undo: Callable[[Any], None]) -> None:
+    """Done-callback of a call whose caller timed out: undo a late success."""
+    if done.cancelled() or done.exception() is not None:
+        return
+    with contextlib.suppress(Exception):
+        undo(done.result())
+
+
 class CaptureStoppedError(SourceError):
     """The capture loop is not running (never started, stopped, or failed)."""
 
@@ -160,9 +168,12 @@ class CaptureManager:
         last_frame = time.monotonic()
         try:
             while not self._stop.is_set():
+                t_calls = time.monotonic()
                 if self._serve_calls():
-                    # A still or encoder start may take seconds: not a stall (ISSUE-024).
-                    last_frame = time.monotonic()
+                    # A still or encoder start may take seconds: that time is not a stall
+                    # (ISSUE-024). Only the time spent in calls is excused, so many short
+                    # calls never hide a real stall (ISSUE-027).
+                    last_frame += time.monotonic() - t_calls
                 try:
                     frame = self._source.read(timeout=self._read_timeout)
                 except TimeoutError:
@@ -222,8 +233,19 @@ class CaptureManager:
 
     # --- capability calls (any thread) ------------------------------------------------
 
-    def call(self, fn: Callable[[], T], timeout: float) -> T:
-        """Run ``fn`` on the capture thread between two reads; wait at most ``timeout``."""
+    def call(
+        self,
+        fn: Callable[[], T],
+        timeout: float,
+        *,
+        undo_late: Callable[[T], None] | None = None,
+    ) -> T:
+        """Run ``fn`` on the capture thread between two reads; wait at most ``timeout``.
+
+        If the wait times out while ``fn`` is already running, ``fn`` may still succeed
+        after the caller has given up: ``undo_late`` is then called with its result (on
+        the capture thread), e.g. to stop an encoder nobody holds a handle for (ISSUE-027).
+        """
         if threading.current_thread() is self._thread:
             return fn()
         if not self.running:
@@ -235,7 +257,8 @@ class CaptureManager:
         try:
             return future.result(timeout)
         except FutureTimeout:
-            future.cancel()
+            if not future.cancel() and undo_late is not None:
+                future.add_done_callback(lambda done: _undo(done, undo_late))
             raise TimeoutError(f"capture thread did not run the call within {timeout} s") from None
 
     def supports(self, capability: type) -> bool:
@@ -249,7 +272,11 @@ class CaptureManager:
     def start_video(self, settings: EncoderSettings, output: BinaryIO, timeout: float = 5.0) -> int:
         """Start a hardware encoder into ``output`` (owned by the caller); return its handle."""
         encoder = self._encoder()
-        return self.call(lambda: encoder.start_encoder(settings, output), timeout)
+        return self.call(
+            lambda: encoder.start_encoder(settings, output),
+            timeout,
+            undo_late=encoder.stop_encoder,  # a start that finished too late is undone
+        )
 
     def stop_video(self, handle: int, timeout: float = 5.0) -> None:
         """Stop that encoder. The caller then closes its output (not on this thread)."""
@@ -273,8 +300,9 @@ class CaptureManager:
             encoder.stop_encoder(handle)
 
     @property
-    def video_running(self) -> bool:
-        return isinstance(self._source, EncoderCapable) and self._source.encoders_running > 0
+    def encoders_running(self) -> int:
+        """Hardware encoders running now (recorder video, preview, ...)."""
+        return self._source.encoders_running if isinstance(self._source, EncoderCapable) else 0
 
     def still_guard(self) -> threading.Lock:
         """Hold this while a sink starts and registers its hooks, so a still that is in

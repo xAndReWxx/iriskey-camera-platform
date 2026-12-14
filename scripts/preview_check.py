@@ -8,7 +8,11 @@ shows the camera image). Prints one JSON summary with numbers only:
 - ``cc_errors``: continuity-counter jumps (packets lost inside the stream);
 - ``frames`` / ``keyframes``: video access units (PES starts) and random-access points;
 - ``fps``: video frames per second from the PTS (90 kHz clock);
-- ``max_stall_s``: longest wall-clock time without any data.
+- ``max_stall_s``: longest wall-clock time without any data;
+- ``table_errors``: PAT/PMT sections too short to parse.
+
+A still restarts the preview encoder, whose continuity counters restart too: a run that
+takes stills shows a few ``cc_errors`` per still that are not lost packets.
 
 Pure Python (no PyAV needed), so it runs on the laptop.
 
@@ -34,6 +38,7 @@ class TsStats:
     packets: int = 0
     sync_errors: int = 0
     cc_errors: int = 0
+    table_errors: int = 0
     frames: int = 0
     keyframes: int = 0
     video_pid: int | None = None
@@ -86,10 +91,16 @@ class TsStats:
         if not has_payload or pos >= TS_PACKET:
             return
         payload = pkt[pos:]
-        if pid == PAT_PID and pusi:
-            self._pat(payload)
-        elif pid in self._pmt_pids and pusi:
-            self._pmt(payload)
+        try:
+            if pid == PAT_PID and pusi:
+                self._pat(payload)
+            elif pid in self._pmt_pids and pusi:
+                self._pmt(payload)
+        except IndexError:
+            self.table_errors += 1
+            return
+        if pid in (PAT_PID, *self._pmt_pids):
+            return
         elif pid == self.video_pid:
             if rai:
                 self.keyframes += 1
@@ -102,6 +113,8 @@ class TsStats:
         start = 1 + payload[0]  # pointer field
         sec = payload[start:]
         length = ((sec[1] & 0x0F) << 8) | sec[2]
+        if len(sec) < 3 + length or length < 9:
+            raise IndexError("short section")
         return sec[: 3 + length]
 
     def _pat(self, payload: bytes) -> None:
@@ -189,6 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         not summary["closed_early"]
         and summary["sync_errors"] == 0
         and summary["cc_errors"] == 0
+        and summary["table_errors"] == 0
         and summary["frames"]
     )
     return 0 if ok else 1

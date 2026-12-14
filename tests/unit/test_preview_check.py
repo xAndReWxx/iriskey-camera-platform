@@ -120,3 +120,9 @@ def test_watch_reads_a_live_stream() -> None:
     threading.Thread(target=serve, daemon=True).start()
     summary = pc.watch("127.0.0.1", port, 3.0)
     assert summary["frames"] == 30 and summary["closed_early"] is True
+
+
+def test_a_short_table_is_counted_not_a_crash() -> None:
+    stats = pc.TsStats()
+    stats.feed(_packet(0, 0, bytes([0, 0x00, 0xB0, 0x40]), pusi=True))  # claims 64 bytes
+    assert stats.table_errors == 1 and stats.video_pid is None

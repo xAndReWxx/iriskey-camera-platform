@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--profile", default="eye-120")
     args = parser.parse_args(argv)
 
-    settings = PreviewSettings(enabled=True, host=args.host, port=args.port)
+    # The acceptance runs on the trusted LAN with a non-human target (allow_lan, ISSUE-027).
+    settings = PreviewSettings(enabled=True, host=args.host, port=args.port, allow_lan=True)
     work = Path(tempfile.mkdtemp(prefix="preview-acceptance-", dir=DATA_DIR))
     summary: dict[str, object] = {"profile": args.profile, "minutes": args.minutes}
     try:

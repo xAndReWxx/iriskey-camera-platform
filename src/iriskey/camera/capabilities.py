@@ -37,7 +37,9 @@ class EncoderSettings:
 
     ``frame_skip``: encode every n-th frame (1 = all). Default 2: on the Pi 4 encoding
     every 1536x864 frame cut capture by ~13 fps; every 2nd frame cost nothing (D16).
-    ``iperiod``: frames between I-frames (with SPS/PPS headers); None = encoder default.
+    ``iperiod``: **encoded** frames between I-frames (with SPS/PPS headers), so with
+    ``frame_skip`` 6 and ``iperiod`` 20 an I-frame comes every 120 sensor frames (measured
+    on the Pi: 6 keyframes in 106 frames); None = encoder default.
     A live viewer that joins late can start decoding only at an I-frame (P1-T7).
     """
 

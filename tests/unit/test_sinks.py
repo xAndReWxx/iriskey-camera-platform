@@ -250,7 +250,7 @@ def test_video_starts_inside_the_data_root_and_stops(data: DataDir) -> None:
     try:
         video = VideoRecorder(manager, data, check_interval=0.05)
         path = video.start(name="v1")
-        assert path == data.root / "v1.ts" and manager.video_running
+        assert path == data.root / "v1.ts" and manager.encoders_running
         with pytest.raises(RuntimeError):
             video.start()
         result = video.stop()
@@ -299,7 +299,7 @@ def test_video_refuses_a_bad_name(data: DataDir) -> None:
     try:
         with pytest.raises(DataDirError):
             VideoRecorder(manager, data).start(name="../escape")
-        assert not manager.video_running
+        assert not manager.encoders_running
     finally:
         manager.stop()
         source.stop()
@@ -413,7 +413,7 @@ def test_still_pauses_the_video_and_it_continues_in_a_new_segment(data: DataDir)
         video = VideoRecorder(manager, data, check_interval=0.05)
         first = video.start(name="vid")
         still = StillWriter(manager, data).capture(name="st")
-        assert manager.video_running  # resumed
+        assert manager.encoders_running  # resumed
         assert video.segments == (first, data.root / "vid-s1.ts")
         StillWriter(manager, data).capture(name="st2")
         result = video.stop()
@@ -437,7 +437,7 @@ def test_failed_resume_ends_the_video_cleanly(
         video.start(name="vid")
         monkeypatch.setattr(data, "free_bytes", lambda: 0)  # no room for a new segment
         manager.capture_still()
-        assert not manager.video_running
+        assert not manager.encoders_running
         assert video.result is not None and video.result.stopped_by == "resume_failed"
         assert video.result.error is not None and "DiskSpaceError" in video.result.error
         assert video.stop() is video.result
@@ -484,7 +484,7 @@ def test_failed_pause_aborts_the_still_and_keeps_the_video(data: DataDir) -> Non
         source.stop_encoder = failing_stop  # type: ignore[method-assign]
         with pytest.raises(CapabilityError, match="v4l2"):
             manager.capture_still()
-        assert manager.video_running and video.segments == (data.root / "vid.ts",)
+        assert manager.encoders_running and video.segments == (data.root / "vid.ts",)
         source.stop_encoder = real_stop  # type: ignore[method-assign]
         result = video.stop()
     finally:
@@ -506,7 +506,7 @@ def test_stop_while_a_still_is_in_progress(data: DataDir) -> None:
         result = video.stop()
         still.join(5)
         assert result is not None and result.segments == (data.root / "vid.ts",)
-        assert not manager.video_running  # the resume did not start a new segment
+        assert not manager.encoders_running  # the resume did not start a new segment
     finally:
         manager.stop()
         source.stop()

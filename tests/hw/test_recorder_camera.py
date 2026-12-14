@@ -135,7 +135,7 @@ def test_still_pauses_the_video_and_it_continues(capture) -> None:  # type: igno
     t0 = time.monotonic()
     still = StillWriter(manager, data).capture(timeout=5)
     paused_s = time.monotonic() - t0
-    assert manager.video_running
+    assert manager.encoders_running
     time.sleep(2.0)
     result = video.stop()
     assert result is not None and result.error is None and result.stopped_by == "user"

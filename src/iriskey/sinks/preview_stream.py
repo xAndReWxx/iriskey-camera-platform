@@ -7,24 +7,30 @@ an MPEG-TS stream.
 
 **Security (P1 gate):** the preview is **off by default** (``enabled: false``). When on,
 it listens only on the one configured IP address: wildcard addresses (``0.0.0.0``,
-``::``), host names and multicast are refused. The stream is **unauthenticated**: use it
-only on a trusted LAN and never with a human eye in front of the camera until stream
-authentication exists (S7-T2). At most ``max_clients`` viewers; viewers never send
-anything we read.
+``::``, IPv4-mapped forms), host names and multicast are refused. The default host is
+loopback: view it through an SSH tunnel (``ssh -L 8090:127.0.0.1:8090 <pi>``), which
+also gives encryption and login. A LAN address needs ``allow_lan: true`` as well. The
+stream is **unauthenticated**: LAN use only on a trusted network, and never with a human
+eye in front of the camera until stream authentication exists (S7-T2). At most
+``max_clients`` viewers; viewers never send anything we read.
 
 **The camera never waits for a viewer.** The encoder thread only appends to bounded
-per-viewer queues; each viewer has its own sender thread. A viewer whose queue is full
-(too slow) is disconnected. A viewer that joins late starts on an MPEG-TS packet boundary
-and can decode from the next I-frame (``iperiod``).
+per-viewer queues; each viewer has its own sender thread. Queue policy ``disconnect``: a
+viewer whose queue is full (too slow) is disconnected (H.264 bytes cannot be dropped in
+the middle of a stream without corrupting it). A viewer that joins late starts on an
+MPEG-TS packet boundary and can decode from the next I-frame (``iperiod``).
 
 **Encoder:** runs only while at least one viewer is connected (no load when nobody
 watches). A still pauses it (D17) and it restarts afterwards for the connected viewers.
-One control thread accepts viewers and starts/stops the encoder.
+One control thread accepts viewers and starts/stops the encoder. If stopping the
+encoder fails, the preview ends (``encoder_failed``) instead of retrying: the camera
+close stops any encoder left, and a real camera failure ends the capture (A12).
 """
 
 from __future__ import annotations
 
 import ipaddress
+import select
 import socket
 import threading
 from collections import deque
@@ -56,34 +62,47 @@ def _check_int(name: str, value: object, low: int, high: int) -> int:
 
 @dataclass(frozen=True)
 class PreviewSettings:
-    """``host`` must be one IP address of this machine (e.g. the Pi's LAN address);
-    ``port`` 0 picks a free port (tests)."""
+    """``host`` must be one IP address of this machine: loopback by default, a LAN
+    address only with ``allow_lan``. ``port`` 0 picks a free port (tests only; refused
+    from a config file)."""
 
     enabled: bool = False
     host: str = "127.0.0.1"
     port: int = DEFAULT_PORT
+    allow_lan: bool = False
     max_clients: int = 2
     client_buffer_bytes: int = 4 * 1024 * 1024  # ~16 s at 2 Mbit/s
     send_timeout: float = 5.0
     encoder: EncoderSettings = field(default_factory=lambda: PREVIEW_ENCODER)
 
     def __post_init__(self) -> None:
-        if not isinstance(self.enabled, bool):
-            raise ValueError("preview enabled must be true or false")
+        for name in ("enabled", "allow_lan"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"preview {name} must be true or false")
+        if not isinstance(self.host, str):
+            raise ValueError("preview host must be an IP address string")
         try:
             address = ipaddress.ip_address(self.host)
         except ValueError:
             raise ValueError(
                 f"preview host must be one IP address (no names, no wildcard), got {self.host!r}"
             ) from None
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            # ::ffff:0.0.0.0 binds every IPv4 interface on Linux (ISSUE-027).
+            raise ValueError(f"preview host must not be IPv4-mapped, got {self.host!r}")
         if address.is_unspecified or address.is_multicast:
             raise ValueError(f"preview host must be one interface address, got {self.host!r}")
+        if not address.is_loopback and not self.allow_lan:
+            raise ValueError(
+                f"preview host {self.host!r} is not loopback: the stream is unauthenticated; "
+                "set allow_lan: true for a trusted LAN, or use an SSH tunnel"
+            )
+        if type(self.port) is not int:
+            raise ValueError("preview port must be an int")
         if self.port != 0:
             _check_int("port", self.port, 1024, 65535)
-        elif isinstance(self.port, bool):
-            raise ValueError("preview port must be an int")
         _check_int("max_clients", self.max_clients, 1, 4)
-        _check_int("client_buffer_bytes", self.client_buffer_bytes, 16 * 1024, 64 * 1024 * 1024)
+        _check_int("client_buffer_bytes", self.client_buffer_bytes, 64 * 1024, 64 * 1024 * 1024)
         timeout = self.send_timeout
         if isinstance(timeout, bool) or not isinstance(timeout, int | float):
             raise ValueError("preview send_timeout must be a number")
@@ -98,11 +117,21 @@ class PreviewSettings:
         types are rejected (gate S7)."""
         if not isinstance(data, Mapping):
             raise ValueError("preview config must be a mapping")
-        known = {"enabled", "host", "port", "max_clients", "client_buffer_bytes", "send_timeout"}
+        known = {
+            "enabled",
+            "host",
+            "port",
+            "allow_lan",
+            "max_clients",
+            "client_buffer_bytes",
+            "send_timeout",
+        }
         unknown = set(data) - known - {"encoder"}
         if unknown:
             raise ValueError(f"unknown preview keys: {sorted(map(str, unknown))}")
         kwargs: dict[str, Any] = {k: data[k] for k in known if k in data}
+        if kwargs.get("port", DEFAULT_PORT) == 0:
+            raise ValueError("preview port must be in 1024..65535 in a config file")
         if "encoder" in data:
             enc = data["encoder"]
             if not isinstance(enc, Mapping):
@@ -130,7 +159,7 @@ class PreviewStats:
     encoder_starts: int
     encoder_errors: int
     bytes_sent: int
-    stopped_by: str | None = None  # user, capture_ended
+    stopped_by: str | None = None  # user, capture_ended, encoder_failed
     last_error: str | None = None  # type and reason only
 
 
@@ -160,7 +189,8 @@ class _Viewer:
                     return
                 chunk = chunk[skip:]
                 self.synced = True
-            if self.queued + len(chunk) > self.limit:
+            if self.queue and self.queued + len(chunk) > self.limit:
+                # An empty queue always takes one chunk (a muxer write may exceed the limit).
                 self._close_locked("slow")
                 return
             self.queue.append(chunk)
@@ -303,12 +333,21 @@ class PreviewStream:
         except BaseException:
             server.close()
             raise
-        self._server = server
-        self._address = (host, server.getsockname()[1])
-        with self._manager.still_guard():
-            self._remove_hooks = self._manager.add_still_hooks(self._pause, self._resume)
-        self._thread = threading.Thread(target=self._run, name="iriskey-preview", daemon=True)
-        self._thread.start()
+        try:
+            with self._manager.still_guard():
+                self._remove_hooks = self._manager.add_still_hooks(self._pause, self._resume)
+            thread = threading.Thread(target=self._run, name="iriskey-preview", daemon=True)
+            self._server = server
+            self._address = (host, server.getsockname()[1])
+            thread.start()
+        except BaseException:
+            self._server = None
+            if self._remove_hooks is not None:
+                self._remove_hooks()
+                self._remove_hooks = None
+            server.close()
+            raise
+        self._thread = thread
         return self._address
 
     def stop(self, timeout: float = 10.0) -> PreviewStats:
@@ -360,8 +399,10 @@ class PreviewStream:
                     pass
                 except OSError as exc:
                     self._last_error = error_text(exc)
+                    self._stop.wait(self._poll)  # e.g. EMFILE: do not spin
                 else:
                     self._add_viewer(sock, f"{peer[0]}:{peer[1]}")
+                self._reap_viewers()
                 self._reconcile()
         finally:
             self._shutdown()
@@ -384,6 +425,31 @@ class PreviewStream:
             target=viewer.run, args=(self._viewer_ended,), name="iriskey-preview-tx", daemon=True
         ).start()
 
+    def _reap_viewers(self) -> None:
+        """Notice viewers that left even while no data flows (e.g. during a still).
+        Viewers never send: a readable socket is a close (or junk, which is dropped)."""
+        with self._lock:
+            viewers = [v for v in self._viewers if not v.closed]
+        if not viewers:
+            return
+        try:
+            readable, _, _ = select.select([v.sock for v in viewers], [], [], 0)
+        except (OSError, ValueError):
+            return  # a socket closed meanwhile; its sender thread handles it
+        for viewer in viewers:
+            if viewer.sock not in readable:
+                continue
+            try:
+                data = viewer.sock.recv(
+                    4096, socket.MSG_DONTWAIT if hasattr(socket, "MSG_DONTWAIT") else 0
+                )
+            except BlockingIOError:
+                continue
+            except OSError:
+                data = b""
+            if not data:
+                viewer.close("disconnected")
+
     def _viewer_ended(self, viewer: _Viewer) -> None:
         with self._lock:
             if viewer in self._viewers:
@@ -403,7 +469,11 @@ class PreviewStream:
                 try:
                     self._stop_encoder()
                 except (SourceError, TimeoutError) as exc:
-                    self._encoder_failed(exc, close_viewers=False)
+                    # No retry loop (each retry is a capability call): end the preview.
+                    self._encoder_failed(exc, close_viewers=True)
+                    if self._stopped_by is None:
+                        self._stopped_by = "encoder_failed"
+                    self._stop.set()
 
     def _start_encoder(self) -> None:
         """Caller holds _enc_lock."""
@@ -453,15 +523,19 @@ class PreviewStream:
             viewer.offer(chunk, pos)
 
     def _shutdown(self) -> None:
+        # First: no still may resume us any more (same lock order as start()).
+        self._stop.set()
+        with self._manager.still_guard():
+            if self._remove_hooks is not None:
+                self._remove_hooks()
+                self._remove_hooks = None
         with self._enc_lock:
             try:
                 self._stop_encoder()
             except (SourceError, TimeoutError) as exc:
                 self._encoder_failed(exc, close_viewers=False)
+            # A failed stop keeps the handle; the camera close stops that encoder.
             self._output = None
-        if self._remove_hooks is not None:
-            self._remove_hooks()
-            self._remove_hooks = None
         server, self._server = self._server, None
         if server is not None:
             server.close()
@@ -469,7 +543,6 @@ class PreviewStream:
             viewers = list(self._viewers)
         for viewer in viewers:
             viewer.close("stopped")
-        self._stop.set()
         self._final = self.stats()
 
     # --- still hooks (D17; on the still caller's thread) ------------------------------

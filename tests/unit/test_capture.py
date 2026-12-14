@@ -5,6 +5,7 @@ Evidence: synthetic.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import threading
 import time
@@ -84,7 +85,7 @@ def test_capability_calls_run_on_the_capture_thread(tmp_path: Path) -> None:
     with source, CaptureManager(source, FrameBus()) as manager:
         assert manager.supports(EncoderCapable)
         handle = manager.start_video(EncoderSettings(), io.BytesIO())
-        assert manager.video_running
+        assert manager.encoders_running
         manager.stop_video(handle)
         manager.capture_still()
     assert source.threads == ["iriskey-capture"] * 3
@@ -272,3 +273,56 @@ def test_resume_runs_even_when_the_still_fails() -> None:
         with pytest.raises(CapabilityError):
             manager.capture_still()
     assert events == ["pause", "resume"]
+
+
+class SlowStartSource(CapableSource):
+    """start_encoder takes longer than the caller waits."""
+
+    def __init__(self, delay: float) -> None:
+        super().__init__()
+        self.delay = delay
+
+    def start_encoder(self, settings: EncoderSettings, output: BinaryIO) -> int:
+        time.sleep(self.delay)
+        return super().start_encoder(settings, output)
+
+
+def test_an_encoder_start_that_finishes_too_late_is_undone() -> None:
+    # ISSUE-027: the caller timed out, so nobody holds the handle; the late start is stopped.
+    source = SlowStartSource(delay=0.5)
+    with source, CaptureManager(source, FrameBus()) as manager:
+        with pytest.raises(TimeoutError):
+            manager.start_video(EncoderSettings(), io.BytesIO(), timeout=0.1)
+        _wait_until(lambda: source.threads.count("iriskey-capture") >= 2)
+        assert source.encoders_running == 0
+
+
+class StallAfterSource(CapableSource):
+    """Delivers frames, then none (a stalled camera)."""
+
+    def __init__(self, frames: int) -> None:
+        super().__init__()
+        self.left = frames
+
+    def read(self, timeout: float | None = None) -> Frame:
+        if self.left <= 0:
+            time.sleep(timeout or 0.1)
+            raise TimeoutError("no frame")
+        self.left -= 1
+        return super().read(timeout)
+
+
+def test_many_short_calls_never_hide_a_stall() -> None:
+    # ISSUE-027: every served call used to restart the stall timer.
+    source = StallAfterSource(frames=5)
+    with source:
+        manager = CaptureManager(source, FrameBus(), stall_timeout=0.5)
+        manager.start()
+        deadline = time.monotonic() + 5
+        while manager.running and time.monotonic() < deadline:
+            with contextlib.suppress(Exception):
+                manager.call(lambda: None, timeout=1.0)
+            time.sleep(0.05)
+        assert not manager.running, "the stall was hidden by the calls"
+        assert "stalled" in str(manager.error)
+        manager.stop()
