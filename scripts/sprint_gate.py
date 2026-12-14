@@ -38,6 +38,12 @@ UNSAFE_MODULES = {"pickle", "cPickle", "marshal", "shelve", "dill"}
 UNSAFE_BUILTINS = {"eval", "exec"}
 UNSAFE_YAML = {"load", "load_all", "unsafe_load", "unsafe_load_all", "full_load", "full_load_all"}
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+KILL_FUNCS = {("os", "kill"), ("os", "killpg"), ("signal", "pthread_kill")}
+KILL_METHODS = {"send_signal", "terminate", "kill"}
+KILL_PROGRAMS = {"kill", "pkill", "killall"}
+LOG_NAMES = {"logging", "log", "logger", "_log", "_logger"}
+LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
+LOG_EXEMPT = {"src/iriskey/envcheck.py"}  # CLI environment report, no camera data
 SKIP_DIRS = {".venv", "venv", ".cache", ".git", "node_modules", "__pycache__"}
 
 
@@ -144,6 +150,57 @@ def unsafe_calls(source: str, filename: str) -> list[str]:
                 if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value:
                     found.append(f"{where} shell=True")
     return found
+
+
+def process_kills(source: str, filename: str) -> list[str]:
+    """Calls that could stop another process: os.kill, .send_signal/.terminate/.kill,
+    or running kill/pkill/killall (Sprint 1 extra: ownership only reports others)."""
+    found = []
+    for node in ast.walk(ast.parse(source, filename)):
+        if not isinstance(node, ast.Call):
+            continue
+        where = f"{filename}:{node.lineno}"
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            base = func.value.id if isinstance(func.value, ast.Name) else None
+            if (base, func.attr) in KILL_FUNCS:
+                found.append(f"{where} {base}.{func.attr}()")
+            elif func.attr in KILL_METHODS:
+                found.append(f"{where} .{func.attr}()")
+        for arg in node.args:
+            items = arg.elts if isinstance(arg, ast.List | ast.Tuple) else [arg]
+            first = items[0] if items else None
+            if isinstance(first, ast.Constant) and str(first.value) in KILL_PROGRAMS:
+                found.append(f"{where} runs {first.value}")
+    return found
+
+
+def log_calls(source: str, filename: str) -> list[str]:
+    """print() and logging calls (S9: each one must be reviewed for biometric data)."""
+    found = []
+    for node in ast.walk(ast.parse(source, filename)):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == "print":
+            found.append(f"{filename}:{node.lineno} print()")
+        elif (
+            isinstance(func, ast.Attribute)
+            and func.attr in LOG_METHODS
+            and isinstance(func.value, ast.Name)
+            and func.value.id in LOG_NAMES
+        ):
+            found.append(f"{filename}:{node.lineno} {func.value.id}.{func.attr}()")
+    return found
+
+
+def _runtime_sources(root: Path) -> list[tuple[str, str]]:
+    files = [f for f in _git_files(root, "-co", "--exclude-standard") if f.endswith(".py")]
+    return [
+        (rel, (root / rel).read_text(encoding="utf-8"))
+        for rel in files
+        if rel.startswith("src/") and (root / rel).is_file()
+    ]
 
 
 def parse_listening(ss_output: str) -> set[tuple[str, int]]:
@@ -426,8 +483,38 @@ def check_s8(root: Path) -> Result:
     )
 
 
-def check_s9() -> Result:
-    return Result("S9", "N/A", "no runtime logging yet (from Sprint 1)")
+def check_s9(root: Path) -> Result:
+    try:
+        sources = _runtime_sources(root)
+    except RuntimeError as exc:
+        return Result("S9", "FAIL", f"git error: {exc}")
+    found = []
+    for rel, text in sources:
+        if rel not in LOG_EXEMPT:
+            found += log_calls(text, rel)
+    if found:
+        return Result("S9", "INFO", "review for images/templates/names: " + ", ".join(found))
+    return Result(
+        "S9",
+        "PASS",
+        f"{len(sources)} runtime files: no log or print output (nothing can leak yet; "
+        "envcheck CLI exempt)",
+    )
+
+
+def extra_no_process_kills(root: Path) -> Result:
+    try:
+        sources = _runtime_sources(root)
+    except RuntimeError as exc:
+        return Result("X1-kill", "FAIL", f"git error: {exc}")
+    found = [hit for rel, text in sources for hit in process_kills(text, rel)]
+    if found:
+        return Result("X1-kill", "FAIL", ", ".join(found))
+    return Result(
+        "X1-kill",
+        "PASS",
+        f"{len(sources)} runtime files never signal or kill a process (ownership only reports)",
+    )
 
 
 def check_tests(root: Path) -> Result:
@@ -515,10 +602,16 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         check_s6(_allowed_ports(root)),
         check_s7(root),
         check_s8(root),
-        check_s9(),
+        check_s9(root),
     ]
     if sprint == 0:
         results += [extra_ssh_password(), extra_stray_keys(Path.home())]
+    if sprint == 1:
+        s7 = results[6]
+        results += [
+            Result("X1-config", s7.status, f"config path traversal: covered by S7 ({s7.detail})"),
+            extra_no_process_kills(root),
+        ]
     if not skip_tests:
         results.append(check_tests(root))
     return results

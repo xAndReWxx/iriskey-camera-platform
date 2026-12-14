@@ -277,3 +277,54 @@ def test_home_paths_are_redacted_in_details() -> None:
     # Public repo: gate reports must not reveal the username through home paths.
     assert gate.redact_home(str(Path.home() / "iriskey-data")) == "~" + os.sep + "iriskey-data"
     assert gate.redact_home("/srv/data") == "/srv/data"
+
+
+# --- Sprint 1 extras and S9 -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import os\nos.kill(1, 15)",
+        "import os\nos.killpg(1, 9)",
+        "proc.send_signal(15)",
+        "proc.terminate()",
+        "proc.kill()",
+        "import subprocess\nsubprocess.run(['pkill', 'rpicam'])",
+        "import subprocess\nsubprocess.run(('kill', '-TERM', '12'))",
+    ],
+)
+def test_process_kills_are_flagged(source: str) -> None:
+    assert gate.process_kills(source, "x.py")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import signal\nsignal.signal(signal.SIGTERM, h)",
+        "signal.raise_signal(15)",
+        "subprocess.run(['rpicam-hello', '--list-cameras'])",
+        "raise KeyboardInterrupt",
+    ],
+)
+def test_own_signal_handling_is_not_a_kill(source: str) -> None:
+    assert gate.process_kills(source, "x.py") == []
+
+
+@pytest.mark.parametrize(
+    ("source", "hits"),
+    [
+        ("print(frame)", 1),
+        ("import logging\nlogging.info('x')", 1),
+        ("log.warning('x'); _log.error('y')", 2),
+        ("x = frame.info\nsource.stop()", 0),
+    ],
+)
+def test_log_calls_are_found(source: str, hits: int) -> None:
+    assert len(gate.log_calls(source, "x.py")) == hits
+
+
+def test_repo_runtime_code_kills_nothing_and_logs_nothing() -> None:
+    root = Path(__file__).resolve().parents[2]
+    assert gate.extra_no_process_kills(root).status == "PASS"
+    assert gate.check_s9(root).status == "PASS"
