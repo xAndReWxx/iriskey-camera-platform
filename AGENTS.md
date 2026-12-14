@@ -13,7 +13,7 @@ The platform **reports** events; it never controls a door or lock.
 | | |
 |---|---|
 | Phase | Sprint 1 (camera core) **approved 2026-12-14**; Sprint 2 next |
-| Current sprint / task | Sprint 1: P1-T1, P1-T2 approved; P1-T3 (ownership), P1-T4 (FrameBus), P1-T5 (replay) done, reviewed, gate PASS on laptop and Pi, **approved 2026-12-14** (`docs/reports/sprint-1.md`, branch `sprint1/p1-t5`, stacked). Decisions A6–A12 still proposed (user to confirm). Open: 120 fps mode delivers ~78 fps (ISSUE-015, decide after P2-T1). Next: Sprint 2 starts with P1-T6 (recorder; uses A11) |
+| Current sprint / task | Sprint 1: P1-T1, P1-T2 approved; P1-T3 (ownership), P1-T4 (FrameBus), P1-T5 (replay) done, reviewed, gate PASS on laptop and Pi, **approved 2026-12-14** (`docs/reports/sprint-1.md`, branch `sprint1/p1-t5`, stacked). Decisions A6–A12 approved 2026-12-14. Open: 120 fps mode delivers ~78 fps (ISSUE-015, decide after P2-T1). Next: Sprint 2 starts with P1-T6 (recorder; uses A11) |
 | Code written | Package skeleton, pytest + ruff (incl. `S`), `iriskey.envcheck`; Pi venv with apt opencv/scipy (see `docs/setup-pi.md`); Claude Code hooks, agents, skills in `.claude/`; sprint gate `scripts/sprint_gate.py`; `core.Frame`, `camera.CameraSource` port (contract in `camera/source.py`), `camera.SyntheticSource`; `camera.Picamera2Source` + validated YAML profiles in `config/profiles/` (eye-120, wide-56, full-14); `camera.ownership.owned_camera` (lock, busy check, signal/atexit cleanup; the real camera starts only inside it); `core.bus.FrameBus`; `camera.replay_source` (FileReplaySource + ReplayWriter) |
 | Last updated | 2026-12-14 |
 

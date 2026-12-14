@@ -4,7 +4,7 @@
 - Branch / commit: `sprint1/p1-t5` @ `8bf49ee` (code; this report and status docs are committed after it) (stack: P1-T1 → P1-T2 → P1-T3 → P1-T4 → P1-T5; nothing merged into `main`)
 - Gate command: `scripts/sprint_gate.sh --sprint 1`
 - **Result: PASS** on laptop and Pi. No open Critical/High finding. No biometric data outside `data/` / `~/iriskey-data`.
-- **Approved by the user on 2026-12-14.** Sprint 2 may start. Decisions A6–A12 stay *proposed* until the user confirms them.
+- **Approved by the user on 2026-12-14.** Sprint 2 may start. Decisions A6–A12 confirmed by the user on 2026-12-14.
 
 ## Tasks
 
@@ -124,7 +124,7 @@ The frame rates are the open ISSUE-015 (decision after P2-T1).
 ## Open items for the user
 
 1. **Approve Sprint 1** (or ask for changes).
-2. **Confirm decisions A6–A12** in `docs/DECISIONS.md`: lock path, signal policy, process restart on camera failure, Picamera2 0.3.39 pin, capture-thread rule, port capabilities, supervised restart (P1-T8 acceptance wording changed to match).
+2. ~~Confirm decisions A6–A12~~ **confirmed 2026-12-14** (`docs/DECISIONS.md`): lock path, signal policy, process restart on camera failure, Picamera2 0.3.39 pin, capture-thread rule, port capabilities, supervised restart (P1-T8 acceptance wording changed to match).
 3. Still open from Sprint 0: apt packages not vulnerability-audited (ISSUE-013), SSH password login enabled on the Pi, D12 team/branch rules, old laptop SSH key still in the Pi's `authorized_keys`.
 4. Branches: `sprint1/p1-t3`, `sprint1/p1-t4`, `sprint1/p1-t5` are pushed (stacked, no PRs opened yet). `backup/p1-t3-wip-20261212` is local only and can be deleted after approval.
 5. ISSUE-015 (frame rate) decision after P2-T1.
