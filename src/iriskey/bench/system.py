@@ -8,6 +8,9 @@ thread. Readers are injectable so the logic is tested off the Pi. Numbers only.
 - ``cpu_core_pct``: busy share of each core over the run, from ``/proc/stat``.
 - ``cpu_process_pct``: this process (all threads), 100 % = one full core.
 - ``rss_mb``: resident memory of this process; ``peak_hwm`` is the kernel's high-water mark.
+- ``arm_mhz`` / ``core_mhz``: ``vcgencmd measure_clock arm|core``. The ``ondemand`` CPU
+  governor lowers both under light load, and the ISP runs on the core clock, so the
+  camera's frame rate depends on them (ISSUE-033): record them with every result.
 """
 
 from __future__ import annotations
@@ -61,6 +64,17 @@ def parse_throttled(text: str) -> int | None:
         return None
 
 
+def parse_clock_hz(text: str) -> int | None:
+    """Hz of ``frequency(n)=...`` (vcgencmd measure_clock output)."""
+    _, sep, value = text.strip().partition("=")
+    if not sep:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
 def parse_temp_millic(text: str) -> float | None:
     try:
         return int(text.strip()) / 1000
@@ -80,6 +94,19 @@ def _read_throttled() -> int | None:
         [exe, "get_throttled"], capture_output=True, text=True, check=False, timeout=2
     )
     return parse_throttled(out.stdout)
+
+
+def _read_clocks() -> tuple[int | None, int | None]:
+    exe = shutil.which("vcgencmd")
+    if exe is None:
+        return None, None
+    found = []
+    for clock in ("arm", "core"):
+        out = subprocess.run(  # noqa: S603 - fixed executable and arguments
+            [exe, "measure_clock", clock], capture_output=True, text=True, check=False, timeout=2
+        )
+        found.append(parse_clock_hz(out.stdout))
+    return found[0], found[1]
 
 
 def _read_cpu_times() -> list[tuple[int, int]]:
@@ -104,6 +131,7 @@ class SystemReaders:
     cpu_times: Callable[[], list[tuple[int, int]]] = _read_cpu_times
     process_cpu_s: Callable[[], float] = _read_process_cpu
     memory_kb: Callable[[], tuple[int | None, int | None]] = _read_memory
+    clocks_hz: Callable[[], tuple[int | None, int | None]] = _read_clocks
     monotonic: Callable[[], float] = time.monotonic
 
 
@@ -113,6 +141,16 @@ def _safe(reader: Callable[[], object], errors: list[int]) -> object:
     except Exception:  # noqa: BLE001 - a missing reading never stops the benchmark
         errors[0] += 1
         return None
+
+
+def _spread(values: list[float]) -> dict[str, float] | None:
+    if not values:
+        return None
+    return {
+        "min": round(min(values), 1),
+        "mean": round(sum(values) / len(values), 1),
+        "max": round(max(values), 1),
+    }
 
 
 class SystemSampler:
@@ -133,6 +171,8 @@ class SystemSampler:
         self._rss_kb: list[int] = []
         self._hwm_kb = 0
         self._proc_pct: list[float] = []
+        self._arm_mhz: list[float] = []
+        self._core_mhz: list[float] = []
         self._first_cores: list[tuple[int, int]] | None = None
         self._last_cores: list[tuple[int, int]] | None = None
         self._last_proc: tuple[float, float] | None = None  # (wall, cpu seconds)
@@ -145,6 +185,7 @@ class SystemSampler:
         cores = _safe(self._r.cpu_times, errors)
         cpu = _safe(self._r.process_cpu_s, errors)
         memory = _safe(self._r.memory_kb, errors)
+        clocks = _safe(self._r.clocks_hz, errors)
         now = self._r.monotonic()
         with self._lock:
             self._samples += 1
@@ -161,6 +202,10 @@ class SystemSampler:
                     pct = 100.0 * (cpu - self._last_proc[1]) / (now - self._last_proc[0])
                     self._proc_pct.append(pct)
                 self._last_proc = (now, float(cpu))
+            if isinstance(clocks, tuple):
+                for value, store in zip(clocks, (self._arm_mhz, self._core_mhz), strict=False):
+                    if isinstance(value, int):
+                        store.append(value / 1e6)
             if isinstance(memory, tuple):
                 rss, hwm = memory
                 if rss is not None:
@@ -198,6 +243,8 @@ class SystemSampler:
                 bits |= value
             return {
                 "samples": self._samples,
+                "arm_mhz": _spread(self._arm_mhz),
+                "core_mhz": _spread(self._core_mhz),
                 "errors": self._errors[0],
                 "temp_c": (
                     {"min": min(self._temps), "max": max(self._temps), "last": self._temps[-1]}

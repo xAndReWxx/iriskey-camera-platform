@@ -11,6 +11,7 @@ import pytest
 from iriskey.bench.system import (
     SystemReaders,
     SystemSampler,
+    parse_clock_hz,
     parse_proc_stat,
     parse_status_memory,
     parse_temp_millic,
@@ -53,6 +54,14 @@ def test_parse_temp(text: str, value: float | None) -> None:
     assert parse_temp_millic(text) == value
 
 
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("frequency(48)=1800404352\n", 1800404352), ("frequency(1)=0", 0), ("x", None), ("", None)],
+)
+def test_parse_clock(text: str, value: int | None) -> None:
+    assert parse_clock_hz(text) == value
+
+
 class FakeSystem:
     def __init__(self) -> None:
         self.step = 0
@@ -68,6 +77,9 @@ class FakeSystem:
             cpu_times=self.cores,
             process_cpu_s=lambda: 0.25 * self.step,
             memory_kb=lambda: (100_000 + 1024 * self.step, 150_000),
+            clocks_hz=lambda: [(1_100_000_000, 325_000_000), (1_800_000_000, 500_000_000)][
+                min(self.step, 1)
+            ],
             monotonic=lambda: float(self.step),
         )
 
@@ -90,6 +102,10 @@ def test_sampler_summary_from_fake_readers() -> None:
     assert s["rss_mb"]["first"] == pytest.approx(100_000 / 1024, abs=0.01)
     assert s["rss_mb"]["last"] == pytest.approx((100_000 + 2048) / 1024, abs=0.01)
     assert s["rss_mb"]["peak_hwm"] == pytest.approx(150_000 / 1024, abs=0.01)
+    # ARM and core (ISP) clocks: they set the camera pipeline's speed (ISSUE-033).
+    assert s["arm_mhz"] == {"min": 1100.0, "mean": pytest.approx(1566.7, abs=0.1), "max": 1800.0}
+    assert s["core_mhz"]["min"] == 325.0
+    assert s["core_mhz"]["max"] == 500.0
 
 
 def test_missing_readings_are_reported_as_none() -> None:
@@ -99,11 +115,14 @@ def test_missing_readings_are_reported_as_none() -> None:
         cpu_times=list,
         process_cpu_s=lambda: 0.0,
         memory_kb=lambda: (None, None),
+        clocks_hz=lambda: (None, None),
         monotonic=lambda: 0.0,
     )
     sampler = SystemSampler(readers, interval=1.0)
     sampler.sample()
     s = sampler.summary()
+    assert s["arm_mhz"] is None
+    assert s["core_mhz"] is None
     assert s["temp_c"] is None
     assert s["throttled_any"] is None
     assert s["rss_mb"] is None
