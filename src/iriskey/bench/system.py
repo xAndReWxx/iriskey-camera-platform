@@ -7,7 +7,9 @@ thread. Readers are injectable so the logic is tested off the Pi. Numbers only.
 - ``throttled``: ``vcgencmd get_throttled`` bits (0 = never throttled or under-voltage).
 - ``cpu_core_pct``: busy share of each core over the run, from ``/proc/stat``.
 - ``cpu_process_pct``: this process (all threads), 100 % = one full core.
-- ``rss_mb``: resident memory of this process; ``peak_hwm`` is the kernel's high-water mark.
+- ``rss_mb``: resident memory of this process; ``peak_hwm`` is the kernel's high-water mark;
+  ``growth_mb_per_h``: least-squares slope of RSS after the first 60 s (start-up
+  allocations are not a leak; P2-T6 soak).
 - ``arm_mhz`` / ``core_mhz``: ``vcgencmd measure_clock arm|core``. The ``ondemand`` CPU
   governor lowers both under light load, and the ISP runs on the core clock, so the
   camera's frame rate depends on them (ISSUE-033): record them with every result.
@@ -143,6 +145,23 @@ def _safe(reader: Callable[[], object], errors: list[int]) -> object:
         return None
 
 
+RSS_SETTLE_S = 60.0
+
+
+def _rss_growth(times: list[float], rss_kb: list[int]) -> dict[str, float | None]:
+    late = [(t, kb) for t, kb in zip(times, rss_kb, strict=True) if t >= RSS_SETTLE_S]
+    after = late[0][1] / 1024 if late else None
+    if len(late) < 2 or late[-1][0] <= late[0][0]:
+        return {"after_60s": after, "growth_mb_per_h": None}
+    n = len(late)
+    mean_t = sum(t for t, _ in late) / n
+    mean_kb = sum(kb for _, kb in late) / n
+    cov = sum((t - mean_t) * (kb - mean_kb) for t, kb in late)
+    var = sum((t - mean_t) ** 2 for t, _ in late)
+    slope_kb_per_s = cov / var
+    return {"after_60s": after, "growth_mb_per_h": round(slope_kb_per_s * 3600 / 1024, 2)}
+
+
 def _spread(values: list[float]) -> dict[str, float] | None:
     if not values:
         return None
@@ -169,6 +188,8 @@ class SystemSampler:
         self._temps: list[float] = []
         self._throttled: list[int] = []
         self._rss_kb: list[int] = []
+        self._rss_t: list[float] = []
+        self._t0: float | None = None
         self._hwm_kb = 0
         self._proc_pct: list[float] = []
         self._arm_mhz: list[float] = []
@@ -189,6 +210,8 @@ class SystemSampler:
         now = self._r.monotonic()
         with self._lock:
             self._samples += 1
+            if self._t0 is None:
+                self._t0 = now
             if isinstance(temp, float | int):
                 self._temps.append(float(temp))
             if isinstance(throttled, int):
@@ -210,6 +233,7 @@ class SystemSampler:
                 rss, hwm = memory
                 if rss is not None:
                     self._rss_kb.append(rss)
+                    self._rss_t.append(now - self._t0)
                 if hwm is not None:
                     self._hwm_kb = max(self._hwm_kb, hwm)
 
@@ -267,6 +291,7 @@ class SystemSampler:
                         "first": self._rss_kb[0] / 1024,
                         "last": self._rss_kb[-1] / 1024,
                         "peak_hwm": max(self._hwm_kb, max(self._rss_kb)) / 1024,
+                        **_rss_growth(self._rss_t, self._rss_kb),
                     }
                     if self._rss_kb
                     else None

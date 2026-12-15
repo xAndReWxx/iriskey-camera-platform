@@ -160,3 +160,35 @@ def test_thread_start_stop() -> None:
 def test_interval_is_validated() -> None:
     with pytest.raises(ValueError, match="interval"):
         SystemSampler(FakeSystem().readers(), interval=0)
+
+
+def test_rss_growth_rate_ignores_the_first_minute() -> None:
+    """P2-T6: a leak shows as MB per hour after start-up (allocations in the first
+    minute are not a leak)."""
+    t = [0.0]
+    rss = [100_000]
+    readers = SystemReaders(
+        temp_c=lambda: None,
+        throttled=lambda: None,
+        cpu_times=list,
+        process_cpu_s=lambda: 0.0,
+        memory_kb=lambda: (rss[0], rss[0]),
+        clocks_hz=lambda: (None, None),
+        monotonic=lambda: t[0],
+    )
+    sampler = SystemSampler(readers, interval=1.0)
+    for second in range(0, 3601, 60):
+        t[0] = float(second)
+        # +50 MB in the first minute (start-up), then +1024 kB every 10 minutes.
+        rss[0] = 100_000 + (51_200 if second >= 60 else 0) + 1024 * (max(0, second - 60) // 600)
+        sampler.sample()
+    s = sampler.summary()
+    assert s["rss_mb"]["growth_mb_per_h"] == pytest.approx(6.0, abs=0.7)
+    assert s["rss_mb"]["after_60s"] == pytest.approx((100_000 + 51_200) / 1024, abs=0.01)
+
+
+def test_rss_growth_rate_needs_two_samples_after_the_first_minute() -> None:
+    fake = FakeSystem()
+    sampler = SystemSampler(fake.readers(), interval=1.0)
+    sampler.sample()
+    assert sampler.summary()["rss_mb"]["growth_mb_per_h"] is None
