@@ -115,8 +115,36 @@ def test_encode_presets_match_the_sprint_2_defaults() -> None:
     assert ft.ENCODE["video+preview"] == (ft.VIDEO, ft.PREVIEW)
 
 
+def test_fps_override_keeps_the_mode_and_controls() -> None:
+    from iriskey.camera.profiles import load_profile
+
+    base = load_profile("eye-120")
+    slower = ft.with_fps(base, 60.0)
+    assert slower.fps == 60.0
+    assert slower.libcamera_controls()["FrameDurationLimits"] == (16666, 16666)
+    assert (slower.width, slower.height, slower.exposure_time_us) == (
+        base.width,
+        base.height,
+        base.exposure_time_us,
+    )
+    assert ft.with_fps(base, None) is base
+
+
+@pytest.mark.parametrize("fps", [0.0, -1.0, 121.0, float("nan")])
+def test_fps_override_is_validated(fps: float) -> None:
+    from iriskey.camera.profiles import load_profile
+
+    with pytest.raises(ValueError, match="fps"):
+        ft.with_fps(load_profile("eye-120"), fps)
+
+
 def test_bad_arguments_are_refused() -> None:
     with pytest.raises(SystemExit):
         ft.main(["--seconds", "0"])
     with pytest.raises(SystemExit):
         ft.main(["--profile", "nope"])
+
+
+def test_an_fps_above_the_mode_is_refused_before_the_camera_opens() -> None:
+    with pytest.raises(SystemExit):
+        ft.main(["--profile", "eye-120", "--fps", "200"])

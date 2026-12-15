@@ -19,7 +19,9 @@ Prints one JSON document with numbers only (no frame data, no paths, no host nam
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
+import math
 import statistics
 import sys
 import time
@@ -32,6 +34,7 @@ from iriskey.bench.metrics import analyse_intervals, latency_stats
 from iriskey.bench.system import SystemSampler
 from iriskey.camera.capabilities import EncoderSettings
 from iriskey.camera.capture import CaptureManager
+from iriskey.camera.profiles import CameraProfile
 from iriskey.camera.source import CameraSource
 from iriskey.core.bus import FrameBus
 from iriskey.core.frame import Frame
@@ -174,6 +177,18 @@ def measure(
     return result
 
 
+def with_fps(profile: CameraProfile, fps: float | None) -> CameraProfile:
+    """The same mode and controls at a lower frame rate (diagnostic sweep, ISSUE-015).
+
+    Only lowering is allowed: the profile's rate is already the mode's limit, and a
+    longer period always fits the profile's exposure."""
+    if fps is None:
+        return profile
+    if not (isinstance(fps, int | float) and math.isfinite(fps) and 0 < fps <= profile.fps):
+        raise ValueError(f"fps must be in (0, {profile.fps}] for {profile.name}, got {fps!r}")
+    return dataclasses.replace(profile, fps=float(fps))
+
+
 def _camera_processes() -> list[str]:
     from iriskey.camera.ownership import foreign_camera_processes
 
@@ -189,7 +204,7 @@ def _runs(args: argparse.Namespace) -> Iterator[tuple[str, dict[str, Any]]]:
     for i, name in enumerate(args.profile or PROFILES):
         if i:
             time.sleep(args.pause)  # let the camera close fully before the next mode
-        profile = load_profile(name)
+        profile = with_fps(load_profile(name), args.fps)
         source = Picamera2Source(profile, max_encoders=max(1, len(encoders)))
         result = measure(
             source, owned_camera, seconds=args.seconds, warmup=args.warmup, encoders=encoders
@@ -200,7 +215,7 @@ def _runs(args: argparse.Namespace) -> Iterator[tuple[str, dict[str, Any]]]:
             "AnalogueGain": profile.analogue_gain,
             "LensPosition": profile.lens_position,
         }
-        yield name, result
+        yield (name if args.fps is None else f"{name}@{args.fps:g}"), result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -210,10 +225,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--warmup", type=float, default=2.0, help="seconds not measured")
     parser.add_argument("--encode", choices=sorted(ENCODE), default="none")
     parser.add_argument("--pause", type=float, default=5.0, help="seconds between modes")
+    parser.add_argument("--fps", type=float, help="lower frame rate, same mode (diagnostic)")
     parser.add_argument("--target", default="", help="what the camera looks at (non-human)")
     args = parser.parse_args(argv)
     if args.seconds <= 0 or args.warmup < 0:
         parser.error("--seconds must be > 0 and --warmup >= 0")
+    if args.fps is not None:
+        from iriskey.camera.profiles import load_profile
+
+        for name in args.profile or PROFILES:
+            try:
+                with_fps(load_profile(name), args.fps)
+            except ValueError as exc:
+                parser.error(str(exc))
     busy = _camera_processes()
     if busy:
         print(json.dumps({"error": "camera busy", "processes": len(busy)}))
