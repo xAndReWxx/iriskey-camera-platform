@@ -1072,3 +1072,50 @@ def test_failed_encoder_stop_keeps_the_handle() -> None:
         fake.stop_encoder = real_stop  # type: ignore[method-assign]
         source.stop_encoder(handle)
         assert source.encoders_running == 0
+
+
+# --- P2-T2: controls at run time (A11 ControlCapable) --------------------------------
+
+
+class ControlFake(FakePicamera2):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.controls: list[dict[str, Any]] = []
+
+    def set_controls(self, controls: dict[str, Any]) -> None:
+        self.check_open()
+        self.calls.append("set_controls")
+        if self.fail_on == "controls":
+            raise RuntimeError("control failed")
+        self.controls.append(dict(controls))
+
+
+def test_set_controls_passes_validated_controls_to_the_camera() -> None:
+    fake = ControlFake()
+    source = _source(fake)
+    with source:
+        source.set_controls({"ExposureTime": 2000.0, "LensPosition": 10.0})
+    assert fake.controls == [{"ExposureTime": 2000, "LensPosition": 10.0}]
+
+
+def test_set_controls_refuses_an_exposure_longer_than_the_frame() -> None:
+    fake = ControlFake()
+    source = _source(fake)  # eye-120: 8333 us frame
+    with source, pytest.raises(ValueError, match="frame"):
+        source.set_controls({"ExposureTime": 9000})
+    assert fake.controls == []
+
+
+def test_a_failed_set_controls_is_a_capability_error() -> None:
+    fake = ControlFake(fail_on="controls")
+    source = _source(fake)
+    with source:
+        with pytest.raises(CapabilityError, match="controls"):
+            source.set_controls({"AnalogueGain": 4.0})
+        source.read(timeout=1)  # the camera itself is fine
+
+
+def test_set_controls_needs_a_running_source() -> None:
+    source = _source(ControlFake())
+    with pytest.raises(SourceNotStartedError):
+        source.set_controls({"AnalogueGain": 4.0})

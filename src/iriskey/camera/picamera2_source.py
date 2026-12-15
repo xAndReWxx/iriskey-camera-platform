@@ -51,7 +51,7 @@ import gc
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError
 from importlib import metadata
 from typing import Any, BinaryIO
@@ -59,6 +59,7 @@ from typing import Any, BinaryIO
 import numpy as np
 
 from iriskey.camera.capabilities import CapabilityError, EncoderSettings
+from iriskey.camera.controls import validate_controls
 from iriskey.camera.profiles import CameraProfile
 from iriskey.camera.source import (
     CameraBusyError,
@@ -570,6 +571,23 @@ class Picamera2Source(CameraSource):
                 self._encoders.pop(handle, None)
         except SourceStoppedError:
             return  # the camera close already stopped every encoder
+        finally:
+            self._leave_busy()
+
+    def set_controls(self, controls: Mapping[str, float]) -> None:
+        """Run-time controls (P2-T2): validated, and ExposureTime must fit in the frame."""
+        if not self._running:
+            raise SourceNotStartedError("call start() before set_controls()")
+        clean = validate_controls(controls)
+        period_us = self._profile.frame_duration_us
+        if clean.get("ExposureTime", 0) > period_us:
+            raise ValueError(f"ExposureTime must not exceed the frame period ({period_us} us)")
+        try:
+            camera = self._enter_busy()
+            try:
+                camera.set_controls(clean)
+            except Exception as exc:
+                raise CapabilityError(f"setting controls failed: {exc}") from exc
         finally:
             self._leave_busy()
 

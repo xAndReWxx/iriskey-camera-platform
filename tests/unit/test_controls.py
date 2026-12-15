@@ -1,0 +1,156 @@
+"""Camera controls at run time (P2-T2, A11 ControlCapable). Evidence: synthetic.
+
+``validate_controls`` (allow-list and ranges), ``CaptureManager.set_controls`` (runs on
+the capture thread, reports the last frame read before the change and the first frame
+the measured delay says is affected) and ``Picamera2Source.set_controls`` (fake camera).
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+import time
+from collections.abc import Mapping
+
+import pytest
+
+from iriskey.camera.capabilities import CapabilityError, ControlCapable
+from iriskey.camera.capture import CaptureManager
+from iriskey.camera.controls import CONTROL_DELAY_FRAMES, ControlRequest, validate_controls
+from iriskey.camera.synthetic_source import SyntheticSource
+from iriskey.core.bus import FrameBus
+from iriskey.core.frame import Frame
+
+
+@pytest.mark.parametrize(
+    "controls",
+    [
+        {"ExposureTime": 2000},
+        {"AnalogueGain": 4.0},
+        {"LensPosition": 0.0},
+        {"LensPosition": 32.0, "AnalogueGain": 1.0, "ExposureTime": 100},
+    ],
+)
+def test_valid_controls_pass(controls: dict[str, float]) -> None:
+    assert validate_controls(controls) == controls
+
+
+def test_exposure_becomes_an_int() -> None:
+    assert validate_controls({"ExposureTime": 2000.0}) == {"ExposureTime": 2000}
+
+
+@pytest.mark.parametrize(
+    ("controls", "match"),
+    [
+        ({}, "at least one"),
+        ({"AeEnable": True}, "not allowed"),  # auto exposure stays off (fixed profiles)
+        ({"ScalerCrop": (0, 0, 10, 10)}, "not allowed"),
+        ({"ExposureTime": 0}, "ExposureTime"),
+        ({"ExposureTime": 2000.5}, "ExposureTime"),
+        ({"ExposureTime": 10**7}, "ExposureTime"),
+        ({"AnalogueGain": 0.5}, "AnalogueGain"),
+        ({"AnalogueGain": 16.5}, "AnalogueGain"),
+        ({"AnalogueGain": math.nan}, "AnalogueGain"),
+        ({"LensPosition": -0.1}, "LensPosition"),
+        ({"LensPosition": math.inf}, "LensPosition"),
+        ({"LensPosition": True}, "LensPosition"),
+        ({"LensPosition": "8"}, "LensPosition"),
+    ],
+)
+def test_invalid_controls_are_refused(controls: dict[str, object], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        validate_controls(controls)  # type: ignore[arg-type]
+
+
+def test_every_allowed_control_has_a_measured_delay() -> None:
+    assert set(CONTROL_DELAY_FRAMES) == {"ExposureTime", "AnalogueGain", "LensPosition"}
+    assert all(isinstance(v, int) and v >= 1 for v in CONTROL_DELAY_FRAMES.values())
+
+
+class ControlSource(SyntheticSource):
+    """Synthetic source whose metadata shows a control ``delay`` frames after the call."""
+
+    def __init__(self, delay: int = 2) -> None:
+        super().__init__(16, 8, 120.0, realtime=True)
+        self.delay = delay
+        self.calls: list[tuple[str, dict[str, float]]] = []
+        self.applied: dict[str, float] = {"ExposureTime": 4000}
+        self._pending: list[tuple[int, dict[str, float]]] = []
+        self._reads = 0
+
+    def set_controls(self, controls: Mapping[str, float]) -> None:
+        self.calls.append((threading.current_thread().name, dict(controls)))
+        self._pending.append((self._reads + self.delay, dict(controls)))
+
+    def read(self, timeout: float | None = None) -> Frame:
+        frame = super().read(timeout)
+        due = [c for at, c in self._pending if at <= self._reads]
+        self._pending = [(at, c) for at, c in self._pending if at > self._reads]
+        for c in due:
+            self.applied.update(c)
+        self._reads += 1
+        meta = {**frame.metadata, **self.applied}
+        return Frame(frame.index, frame.sensor_ts_ns, frame.pixels, meta)
+
+
+def test_set_controls_runs_on_the_capture_thread_and_reports_the_frame() -> None:
+    source = ControlSource()
+    assert isinstance(source, ControlCapable)
+    seen: list[Frame] = []
+    with source:
+        manager = CaptureManager(source, FrameBus(), on_frame=seen.append)
+        manager.start()
+        try:
+            deadline = time.monotonic() + 2
+            while len(seen) < 5 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            request = manager.set_controls({"ExposureTime": 2000})
+            time.sleep(0.2)
+        finally:
+            manager.stop()
+    assert isinstance(request, ControlRequest)
+    assert source.calls == [("iriskey-capture", {"ExposureTime": 2000})]
+    before = next(f for f in seen if f.index == request.after_index)
+    assert before.sensor_ts_ns == request.after_ts_ns
+    assert before.metadata["ExposureTime"] == 4000
+    assert request.effective_index == request.after_index + CONTROL_DELAY_FRAMES["ExposureTime"]
+    first_new = next(f for f in seen if f.metadata["ExposureTime"] == 2000)
+    assert first_new.index > request.after_index
+
+
+def test_effective_index_uses_the_slowest_control() -> None:
+    request = ControlRequest.after(10, 123, {"ExposureTime": 1, "LensPosition": 2.0})
+    slowest = max(CONTROL_DELAY_FRAMES["ExposureTime"], CONTROL_DELAY_FRAMES["LensPosition"])
+    assert request.effective_index == 10 + slowest
+
+
+def test_set_controls_validates_before_touching_the_camera() -> None:
+    source = ControlSource()
+    with source:
+        manager = CaptureManager(source, FrameBus())
+        manager.start()
+        try:
+            with pytest.raises(ValueError, match="not allowed"):
+                manager.set_controls({"AeEnable": True})
+        finally:
+            manager.stop()
+    assert source.calls == []
+
+
+def test_a_source_without_controls_is_a_capability_error() -> None:
+    source = SyntheticSource(16, 8, 120.0, realtime=True)
+    with source:
+        manager = CaptureManager(source, FrameBus())
+        manager.start()
+        try:
+            with pytest.raises(CapabilityError, match="controls"):
+                manager.set_controls({"ExposureTime": 2000})
+            assert manager.running  # the camera itself is fine
+        finally:
+            manager.stop()
+
+
+def test_set_controls_before_the_first_frame_has_no_after_frame() -> None:
+    request = ControlRequest.after(None, None, {"AnalogueGain": 2.0})
+    assert request.after_index is None
+    assert request.effective_index == CONTROL_DELAY_FRAMES["AnalogueGain"] - 1

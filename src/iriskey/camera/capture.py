@@ -21,7 +21,7 @@ import contextlib
 import queue
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
@@ -29,10 +29,12 @@ from typing import Any, BinaryIO, TypeVar
 
 from iriskey.camera.capabilities import (
     CapabilityError,
+    ControlCapable,
     EncoderCapable,
     EncoderSettings,
     StillCapable,
 )
+from iriskey.camera.controls import ControlRequest, validate_controls
 from iriskey.camera.source import (
     CameraSource,
     EndOfStream,
@@ -99,6 +101,7 @@ class CaptureManager:
         self._gaps = 0
         self._stills = 0
         self._last_ts: int | None = None
+        self._last_frame: tuple[int, int] | None = None  # (index, sensor ts) last read
         self._still_lock = threading.Lock()
         self._still_hooks: list[tuple[Callable[[], None], Callable[[], None]]] = []
 
@@ -202,6 +205,7 @@ class CaptureManager:
             if frame.sensor_ts_ns - self._last_ts > GAP_FACTOR * 1e9 / fps:
                 self._gaps += 1
         self._last_ts = frame.sensor_ts_ns
+        self._last_frame = (frame.index, frame.sensor_ts_ns)
         self._frames += 1
 
     def _serve_calls(self) -> bool:
@@ -298,6 +302,23 @@ class CaptureManager:
             if thread.is_alive():
                 raise
             encoder.stop_encoder(handle)
+
+    def set_controls(self, controls: Mapping[str, float], timeout: float = 2.0) -> ControlRequest:
+        """Change controls on the capture thread, between two reads (P2-T2). Returns
+        where the change sits: the last frame read before it and, from the measured delay,
+        the first frame that shows it. Validated before the camera is touched."""
+        clean = validate_controls(controls)
+        if not isinstance(self._source, ControlCapable):
+            raise CapabilityError(f"{self._source.info.name} has no run-time controls")
+        source = self._source
+
+        def apply() -> ControlRequest:
+            last = self._last_frame  # capture thread: no frame is read during this call
+            source.set_controls(clean)
+            index, ts = last if last is not None else (None, None)
+            return ControlRequest.after(index, ts, clean)
+
+        return self.call(apply, timeout)
 
     @property
     def encoders_running(self) -> int:

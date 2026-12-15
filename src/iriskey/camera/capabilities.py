@@ -11,6 +11,7 @@ call never races ``read()``. Sinks ask the CaptureManager, never the source.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import BinaryIO, Protocol, runtime_checkable
 
@@ -96,4 +97,17 @@ class StillCapable(Protocol):
         from 0 (it is not part of the video frame sequence). Video frames pause during
         the switch (~0.7-1 s on the Pi). Raises CapabilityError while encoding,
         SourceFailedError if the camera fails (the process should then exit, A12)."""
+        ...
+
+
+@runtime_checkable
+class ControlCapable(Protocol):
+    """Change ``ExposureTime``, ``AnalogueGain`` or ``LensPosition`` while capturing
+    (P2-T2). Names and ranges: ``camera.controls.validate_controls``. The change shows in
+    a later frame (``camera.controls.CONTROL_DELAY_FRAMES``); read the applied value from
+    the frame's metadata (ISSUE-006)."""
+
+    def set_controls(self, controls: Mapping[str, float]) -> None:
+        """Raises ValueError for a control that is not allowed or out of range,
+        CapabilityError if the camera refused it (the camera itself is fine)."""
         ...

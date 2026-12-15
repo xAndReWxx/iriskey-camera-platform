@@ -1,0 +1,202 @@
+"""P2-T2: control latency — sensor frames until ExposureTime, AnalogueGain and
+LensPosition take effect (Sprint 3; libcamera has no sensor delays for imx708_noir,
+ISSUE-006).
+
+Evidence: **physical camera** on the Pi, **non-human, constant-brightness target** (no
+person in front of the camera; keep the light steady during the run). Opens the camera
+only through ``owned_camera()``; controls change only through
+``CaptureManager.set_controls()`` (A11).
+
+Each control alternates between two values ``--steps`` times (default 50); after each
+change the script waits ``--settle`` seconds. The profile's value is restored after each
+control. For every step it reports, in sensor frames after the last frame read before
+the change (``iriskey.bench.control_latency``):
+- metadata delay: first frame whose metadata reports the new value;
+- image delay: first frame whose brightness (exposure, gain) or sharpness (lens) moved
+  past the midpoint. Not measurable on a dark or flat target (reported as missing).
+
+Prints one JSON document, numbers only (no frame data, no paths, no host names).
+
+    .venv/bin/python scripts/control_latency.py --steps 50
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import threading
+import time
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
+from typing import Any
+
+import numpy as np
+
+from iriskey.bench.control_latency import ControlCollector, analyse_step, summarise_delays
+from iriskey.bench.system import SystemSampler
+from iriskey.camera.capture import CaptureManager
+from iriskey.camera.controls import ControlRequest
+from iriskey.camera.source import CameraSource
+from iriskey.core.bus import FrameBus
+from iriskey.core.frame import Frame
+
+PROFILE = "eye-60"  # D18: no drops, so delivered frames = sensor frames
+# key -> (first value, second value, image view). The first value differs from the
+# profile's, so every step is a real change.
+STEPS: dict[str, tuple[float, float, str]] = {
+    "ExposureTime": (2000, 4000, "mean"),
+    "AnalogueGain": (4.0, 2.0, "mean"),
+    "LensPosition": (10.0, 6.0, "sharp"),
+}
+START_S = 1.0  # let the camera settle before the first step
+
+
+def _error_name(exc: BaseException) -> str:
+    return type(exc).__name__  # class only: no paths in reports
+
+
+class _FirstValues:
+    """Remembers the controls of the first frame (to restore them after each control)."""
+
+    def __init__(self, collector: ControlCollector) -> None:
+        self.collector = collector
+        self.values: dict[str, float] = {}
+        self.seen = threading.Event()
+
+    def __call__(self, frame: Frame) -> None:
+        if not self.seen.is_set():
+            self.values = {k: float(frame.metadata[k]) for k in STEPS if k in frame.metadata}
+            self.seen.set()
+        self.collector(frame)
+
+
+def measure(
+    source: CameraSource,
+    own: Callable[[CameraSource], AbstractContextManager[Any]],
+    *,
+    steps: int,
+    settle_s: float,
+    keys: Mapping[str, tuple[float, float, str]] = STEPS,
+    sampler: SystemSampler | None = None,
+) -> dict[str, Any]:
+    frames_needed = (START_S + len(keys) * (steps + 1) * settle_s + 5) * source.info.fps
+    collector = ControlCollector(math.ceil(frames_needed * 1.2))
+    hook = _FirstValues(collector)
+    sampler = sampler or SystemSampler()
+    plan: list[tuple[str, float, ControlRequest]] = []
+    errors: list[str] = []
+    stats = None
+    try:
+        with own(source):
+            manager = CaptureManager(source, FrameBus(), on_frame=hook)
+            manager.start()
+            sampler.start()
+            try:
+                hook.seen.wait(5)
+                time.sleep(START_S)
+                for key, (first, second, _) in keys.items():
+                    try:
+                        for n in range(steps):
+                            value = first if n % 2 == 0 else second
+                            plan.append((key, value, manager.set_controls({key: value})))
+                            time.sleep(settle_s)
+                    finally:
+                        if key in hook.values:  # restore the profile's value
+                            manager.set_controls({key: hook.values[key]})
+                            time.sleep(settle_s)
+            except Exception as exc:  # noqa: BLE001 - recorded; cleanup below
+                errors.append(_error_name(exc))
+            finally:
+                sampler.stop()
+                manager.stop()
+                stats = manager.stats()
+                if manager.error is not None:
+                    errors.insert(0, _error_name(manager.error))
+    except Exception as exc:  # noqa: BLE001 - open/close failure: still report the run
+        errors.append(_error_name(exc))
+    rec = collector.records()
+    result: dict[str, Any] = {
+        "source": source.info.name,
+        "steps": steps,
+        "settle_s": settle_s,
+        "error": errors[0] if errors else None,
+        "capture": None
+        if stats is None
+        else {"frames": stats.frames, "sensor_gaps": stats.sensor_gaps},
+        "collector_overflow": collector.overflow,
+        "start_values": hook.values,
+        "system": sampler.summary(),
+        "controls": {},
+    }
+    if len(rec["ts"]) < 2 or not plan:
+        return result
+    period_ns = float(np.median(np.diff(rec["ts"])))
+    result["period_ms"] = period_ns / 1e6
+    last_index = int(rec["index"][-1])
+    for key, (_, _, view) in keys.items():
+        mine = [(v, r) for k, v, r in plan if k == key]
+        steps_out = []
+        for n, (value, request) in enumerate(mine):
+            if request.after_index is None or request.after_ts_ns is None:
+                continue
+            nxt = mine[n + 1][1].after_index if n + 1 < len(mine) else None
+            end = nxt if nxt is not None else last_index
+            steps_out.append(
+                analyse_step(
+                    rec,
+                    after_index=request.after_index,
+                    after_ts=request.after_ts_ns,
+                    key=key,
+                    value=value,
+                    end_index=end,
+                    period_ns=period_ns,
+                    image=view,
+                )
+            )
+        changes = [abs(s.image_change) for s in steps_out if s.image_change is not None]
+        result["controls"][key] = {
+            "values": list(keys[key][:2]),
+            "image_view": view,
+            "metadata": summarise_delays([s.metadata_frames for s in steps_out]),
+            "image": summarise_delays([s.image_frames for s in steps_out]),
+            "image_change_median": float(np.median(changes)) if changes else None,
+            "metadata_minus_image": summarise_delays(
+                [
+                    s.image_frames - s.metadata_frames
+                    for s in steps_out
+                    if s.image_frames is not None and s.metadata_frames is not None
+                ]
+            ),
+        }
+    return result
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--steps", type=int, default=50, help="changes per control")
+    parser.add_argument("--settle", type=float, default=0.4, help="seconds after each change")
+    args = parser.parse_args(argv)
+    if not 1 <= args.steps <= 1000:
+        parser.error("--steps must be 1..1000")
+    if not (math.isfinite(args.settle) and 0 < args.settle <= 5):
+        parser.error("--settle must be in (0, 5] s")
+
+    from iriskey.camera.ownership import foreign_camera_processes, owned_camera
+    from iriskey.camera.picamera2_source import Picamera2Source
+    from iriskey.camera.profiles import load_profile
+
+    if foreign_camera_processes():
+        print(json.dumps({"error": "camera busy"}))
+        return 3
+    source = Picamera2Source(load_profile(PROFILE))
+    result = measure(source, owned_camera, steps=args.steps, settle_s=args.settle)
+    print(
+        json.dumps({"task": "P2-T2", "evidence": "physical camera", "profile": PROFILE, **result})
+    )
+    return 0 if result["error"] is None else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
