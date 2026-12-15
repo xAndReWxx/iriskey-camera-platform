@@ -8,7 +8,10 @@ Definitions (fixed before the measurement):
   So an interval of 1.4 periods is jitter, 1.5 or more is at least one missing frame.
 - **drop %**: ``missed / (delivered + missed) * 100``.
 - **late gaps**: intervals longer than 1.5 periods (same rule as the CaptureManager).
-- **jitter**: population standard deviation of the intervals (ms).
+  An interval of exactly 1.5 periods is a missed frame but not a late gap.
+- **jitter**: population standard deviation of all intervals (ms); with drops it
+  mostly measures the drops. **jitter on time**: the same over intervals that round to
+  one period (no frame missing), i.e. the timestamp jitter itself.
 - **fps**: ``(frames - 1) / span``, span = last - first timestamp.
 """
 
@@ -65,6 +68,7 @@ class IntervalStats:
     period_ms: float  # the period the drops are counted against
     interval_ms: Distribution
     jitter_ms: float
+    jitter_on_time_ms: float
     missed: int
     drop_pct: float
     late_gaps: int
@@ -92,6 +96,7 @@ def analyse_intervals(stamps_ns: Sequence[int], period_ns: float) -> IntervalSta
     # Round half up (np.rint rounds 2.5 to 2): 1.5 periods counts as one missing frame.
     periods = np.floor(gaps / period_ns + 0.5).astype(np.int64)
     missed = int(np.clip(periods - 1, 0, None).sum())
+    on_time = gaps[periods == 1]
     frames = len(stamps)
     span_ns = int(stamps[-1] - stamps[0])
     return IntervalStats(
@@ -101,11 +106,23 @@ def analyse_intervals(stamps_ns: Sequence[int], period_ns: float) -> IntervalSta
         period_ms=period_ns / 1e6,
         interval_ms=_distribution_ms(gaps),
         jitter_ms=float(gaps.astype(np.float64).std() / 1e6),
+        jitter_on_time_ms=float(on_time.astype(np.float64).std() / 1e6) if on_time.size else 0.0,
         missed=missed,
         drop_pct=100.0 * missed / (frames + missed),
         late_gaps=int((gaps > GAP_FACTOR * period_ns).sum()),
         longest_gap_periods=int(max(1, periods.max())),
     )
+
+
+SAME_CLOCK_LIMIT_NS = 1_000_000_000
+
+
+def same_clock(delays_ns: Sequence[int], limit_ns: int = SAME_CLOCK_LIMIT_NS) -> bool:
+    """True if every ``clock - SensorTimestamp`` delay is in (0, limit): only then are
+    the two clocks taken to be the same (CLOCK_MONOTONIC on the Pi) and the delays
+    reported as latency. An empty sequence is not evidence: False."""
+    arr = np.asarray(delays_ns, dtype=np.int64)
+    return bool(arr.size) and bool(((arr > 0) & (arr < limit_ns)).all())
 
 
 def latency_stats(latencies_ns: Sequence[int]) -> Distribution:

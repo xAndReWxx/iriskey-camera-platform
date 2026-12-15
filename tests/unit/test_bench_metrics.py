@@ -9,7 +9,7 @@ import math
 
 import pytest
 
-from iriskey.bench.metrics import analyse_intervals, latency_stats, percentile
+from iriskey.bench.metrics import analyse_intervals, latency_stats, percentile, same_clock
 
 PERIOD_NS = 8_333_333  # 120 fps
 
@@ -131,3 +131,30 @@ def test_latency_stats() -> None:
     assert lat.min == pytest.approx(1.0)
     with pytest.raises(ValueError, match="empty"):
         latency_stats([])
+
+
+def test_on_time_jitter_ignores_the_drop_gaps() -> None:
+    intervals = [PERIOD_NS + (100_000 if i % 2 else -100_000) for i in range(200)]
+    intervals[50] = 3 * PERIOD_NS  # a drop gap: large in jitter_ms, absent in on-time
+    stats = analyse_intervals(_stamps(intervals), PERIOD_NS)
+    assert stats.jitter_ms > 1.0
+    assert stats.jitter_on_time_ms == pytest.approx(0.1, rel=0.02)
+
+
+def test_on_time_jitter_is_zero_without_on_time_intervals() -> None:
+    stats = analyse_intervals(_stamps([3 * PERIOD_NS] * 5), PERIOD_NS)
+    assert stats.jitter_on_time_ms == 0.0
+
+
+@pytest.mark.parametrize(
+    ("delays", "same"),
+    [
+        ([5_000_000, 60_000_000], True),
+        ([], False),
+        ([0, 5_000_000], False),
+        ([-1, 5_000_000], False),
+        ([5_000_000, 2_000_000_000], False),
+    ],
+)
+def test_same_clock(delays: list[int], same: bool) -> None:
+    assert same_clock(delays) is same

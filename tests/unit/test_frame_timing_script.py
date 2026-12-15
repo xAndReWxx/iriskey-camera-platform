@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,8 +17,8 @@ from types import ModuleType
 import pytest
 
 from iriskey.bench.system import SystemReaders, SystemSampler
-from iriskey.camera.capabilities import EncoderSettings
-from iriskey.camera.source import CameraSource
+from iriskey.camera.capabilities import CapabilityError, EncoderSettings
+from iriskey.camera.source import CameraBusyError, CameraCloseError, CameraSource
 from iriskey.camera.synthetic_source import SyntheticSource
 
 PATH = Path(__file__).resolve().parents[2] / "scripts" / "frame_timing.py"
@@ -84,18 +85,88 @@ def test_latency_is_dropped_when_the_clocks_differ() -> None:
     assert result["latency_ms"] is None
 
 
-def test_an_encoder_on_a_source_without_encoders_fails_cleanly() -> None:
+def test_latency_is_reported_when_the_clocks_match() -> None:
+    # Timestamps on time.monotonic_ns (as SensorTimestamp on the Pi): small, positive.
+    source = SyntheticSource(64, 48, fps=100.0, realtime=True, start_ts_ns=time.monotonic_ns())
+    result = ft.measure(source, _own, seconds=0.3, warmup=0.0, sampler=_sampler())
+    assert result["latency_clock"].endswith("(same clock)")
+    assert 0 < result["latency_ms"]["p50"] < 1000
+
+
+def test_an_encoder_on_a_source_without_encoders_is_a_recorded_error() -> None:
     source = SyntheticSource(64, 48, fps=100.0, realtime=True)
-    with pytest.raises(Exception, match="(?i)encoder|capab"):
-        ft.measure(
-            source,
-            _own,
-            seconds=0.2,
-            warmup=0.0,
-            encoders=(EncoderSettings(),),
-            sampler=_sampler(),
-        )
+    result = ft.measure(
+        source,
+        _own,
+        seconds=0.2,
+        warmup=0.0,
+        encoders=(EncoderSettings(),),
+        sampler=_sampler(),
+    )
+    assert result["error"] == "CapabilityError"
+    assert result["timing"] is None  # never armed: nothing measured
     assert not source.is_running
+
+
+class EncodingSource(SyntheticSource):
+    """Synthetic source with fake encoders; the second start fails."""
+
+    def __init__(self, *args: object, fail_start: int | None = None, **kw: object) -> None:
+        super().__init__(*args, **kw)  # type: ignore[arg-type]
+        self.running: set[int] = set()
+        self.starts = 0
+        self.fail_start = fail_start
+
+    @property
+    def encoders_running(self) -> int:
+        return len(self.running)
+
+    def start_encoder(self, settings: EncoderSettings, output: object) -> int:
+        self.starts += 1
+        if self.starts == self.fail_start:
+            raise CapabilityError("fake encoder start failed")
+        self.running.add(self.starts)
+        output.write(b"x" * 1000)  # type: ignore[attr-defined]
+        return self.starts
+
+    def stop_encoder(self, handle: int) -> None:
+        self.running.discard(handle)
+
+
+def test_encoders_run_during_the_measurement_and_are_stopped() -> None:
+    source = EncodingSource(64, 48, fps=100.0, realtime=True)
+    result = ft.measure(
+        source, _own, seconds=0.3, warmup=0.0, encoders=(ft.VIDEO, ft.PREVIEW), sampler=_sampler()
+    )
+    assert result["error"] is None
+    assert [e["frame_skip"] for e in result["encoders"]] == [2, 6]
+    assert result["encoders"][0]["mb_out"] == 0.0  # 1000 bytes, rounded
+    assert source.running == set()
+    assert result["timing"]["frames"] > 10
+
+
+def test_a_failed_second_encoder_stops_the_first_and_releases_the_camera() -> None:
+    source = EncodingSource(64, 48, fps=100.0, realtime=True, fail_start=2)
+    result = ft.measure(
+        source, _own, seconds=0.3, warmup=0.0, encoders=(ft.VIDEO, ft.PREVIEW), sampler=_sampler()
+    )
+    assert result["error"] == "CapabilityError"
+    assert source.running == set()
+    assert not source.is_running
+
+
+def test_an_open_failure_is_reported_not_raised() -> None:
+    @contextmanager
+    def busy(source: CameraSource) -> Iterator[CameraSource]:
+        raise CameraBusyError("held by another process")
+        yield source  # pragma: no cover
+
+    result = ft.measure(
+        SyntheticSource(64, 48, fps=100.0), busy, seconds=0.1, warmup=0.0, sampler=_sampler()
+    )
+    assert result["error"] == "CameraBusyError"
+    assert result["startup_s"] is None
+    assert result["timing"] is None
 
 
 def test_discard_output_keeps_no_bytes() -> None:
@@ -138,11 +209,44 @@ def test_fps_override_is_validated(fps: float) -> None:
         ft.with_fps(load_profile("eye-120"), fps)
 
 
-def test_bad_arguments_are_refused() -> None:
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--seconds", "0"],
+        ["--seconds", "nan"],
+        ["--seconds", "inf"],
+        ["--warmup", "nan"],
+        ["--warmup", "-1"],
+        ["--pause", "-1"],
+        ["--profile", "nope"],
+        ["--target", "Printed Eye"],
+        ["--target", "host.local"],
+        ["--target", "x" * 41],
+    ],
+)
+def test_bad_arguments_are_refused(argv: list[str]) -> None:
+    def never(name: str, args: object) -> dict[str, object]:
+        raise AssertionError("the camera must not open")
+
     with pytest.raises(SystemExit):
-        ft.main(["--seconds", "0"])
-    with pytest.raises(SystemExit):
-        ft.main(["--profile", "nope"])
+        ft.main(argv, one_mode=never)
+
+
+def test_one_failed_mode_keeps_the_others(capsys: pytest.CaptureFixture[str]) -> None:
+    def one_mode(name: str, args: object) -> dict[str, object]:
+        if name == "wide-56":
+            raise CameraCloseError("/home/someone/secret path")
+        return {"error": None, "timing": {"frames": 3}}
+
+    code = ft.main(["--pause", "0", "--target", "printed eye"], one_mode=one_mode)
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert code == 1
+    assert len(lines) == 4  # one line per mode, then the summary
+    summary = json.loads(lines[-1])
+    assert summary["runs"]["eye-120"]["timing"] == {"frames": 3}
+    assert summary["runs"]["wide-56"] == {"error": "CameraCloseError"}
+    assert summary["runs"]["full-14"]["error"] is None
+    assert "secret" not in "".join(lines)
 
 
 def test_an_fps_above_the_mode_is_refused_before_the_camera_opens() -> None:

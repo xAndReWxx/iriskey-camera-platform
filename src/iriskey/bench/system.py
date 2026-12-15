@@ -175,6 +175,9 @@ class SystemSampler:
                 return
 
     def start(self) -> None:
+        """Single-use: one start(), then stop()."""
+        if self._thread is not None:
+            raise RuntimeError("SystemSampler is single-use and already started")
         self._thread = threading.Thread(target=self._run, name="iriskey-sampler", daemon=True)
         self._thread.start()
 

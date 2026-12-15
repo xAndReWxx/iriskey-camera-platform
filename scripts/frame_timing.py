@@ -2,15 +2,19 @@
 
 Evidence: **physical camera** on the Pi (non-human target only). Measures the platform's
 real path: ``owned_camera()`` → ``Picamera2Source`` → ``CaptureManager`` (capture thread).
-Timing comes from ``SensorTimestamp`` (``iriskey.bench.metrics``); temperature, throttle
-state, CPU and RSS are sampled every second (``iriskey.bench.system``).
+Timing comes from ``SensorTimestamp`` (``iriskey.bench``); temperature, throttle state,
+CPU and RSS are sampled every second.
 
 ``--encode`` adds the hardware H.264 encoders of Sprint 2 into a stream that **discards**
 every byte (nothing is written to disk or the network), to measure their cost on the
 capture rate (ISSUE-015, ISSUE-026): ``video`` = recorder settings (every 2nd frame,
-8 Mbit/s), ``preview`` = preview settings (every 6th frame, 2 Mbit/s).
+8 Mbit/s), ``preview`` = preview settings (every 6th frame, 2 Mbit/s). The measurement
+window starts after the encoders run and ends before they stop.
 
-Prints one JSON document with numbers only (no frame data, no paths, no host names).
+``--fps`` runs the same mode at a lower frame rate (diagnostic sweep, ISSUE-015).
+
+Prints one JSON line per mode as soon as it ends (a later failure loses nothing), then
+the summary. Numbers only: no frame data, no paths, no host names.
 
     .venv/bin/python scripts/frame_timing.py --seconds 600
     .venv/bin/python scripts/frame_timing.py --profile eye-120 --seconds 120 --encode video
@@ -22,29 +26,30 @@ import argparse
 import dataclasses
 import json
 import math
+import re
 import statistics
 import sys
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager
-from dataclasses import dataclass, field
 from typing import Any
 
-from iriskey.bench.metrics import analyse_intervals, latency_stats
+from iriskey.bench.collector import TimingCollector
+from iriskey.bench.metrics import analyse_intervals, latency_stats, same_clock
 from iriskey.bench.system import SystemSampler
 from iriskey.camera.capabilities import EncoderSettings
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.profiles import CameraProfile
 from iriskey.camera.source import CameraSource
 from iriskey.core.bus import FrameBus
-from iriskey.core.frame import Frame
 from iriskey.sinks.preview_stream import PREVIEW_ENCODER
 
 PROFILES = ("eye-120", "wide-56", "full-14")
 VIDEO = EncoderSettings()  # recorder default (D16)
 PREVIEW = PREVIEW_ENCODER  # A13
 ENCODE = {"none": (), "video": (VIDEO,), "preview": (PREVIEW,), "video+preview": (VIDEO, PREVIEW)}
-MAX_LATENCY_NS = 10_000_000_000  # outside (0, 10 s): the clocks differ, latency not reported
+TARGET = re.compile(r"[a-z0-9 _-]{0,40}")
+CAPACITY_MARGIN = 1.2  # collector room above (warm-up + seconds) x fps
 
 
 class DiscardOutput:
@@ -74,33 +79,8 @@ class DiscardOutput:
         return None
 
 
-@dataclass
-class Collector:
-    """Runs on the capture thread (``on_frame``): keeps only numbers."""
-
-    warmup_ns: int
-    clock: Callable[[], int] = time.monotonic_ns
-    first_ts: int | None = None
-    stamps: list[int] = field(default_factory=list)
-    latencies: list[int] = field(default_factory=list)
-    durations_us: list[float] = field(default_factory=list)
-    controls: dict[str, float] = field(default_factory=dict)
-
-    def __call__(self, frame: Frame) -> None:
-        now = self.clock()
-        if self.first_ts is None:
-            self.first_ts = frame.sensor_ts_ns
-        if frame.sensor_ts_ns - self.first_ts < self.warmup_ns:
-            return
-        self.stamps.append(frame.sensor_ts_ns)
-        self.latencies.append(now - frame.sensor_ts_ns)
-        m = frame.metadata
-        if "FrameDuration" in m:
-            self.durations_us.append(float(m["FrameDuration"]))
-        if not self.controls:
-            for key in ("ExposureTime", "AnalogueGain", "LensPosition"):
-                if key in m:
-                    self.controls[key] = round(float(m[key]), 3)
+def _error_name(exc: BaseException) -> str:
+    return type(exc).__name__  # class only: no paths or names in reports
 
 
 def measure(
@@ -113,67 +93,95 @@ def measure(
     sampler: SystemSampler | None = None,
     clock: Callable[[], int] = time.monotonic_ns,
 ) -> dict[str, Any]:
-    """One run: own and start ``source``, capture for ``warmup + seconds``, analyse."""
-    collector = Collector(warmup_ns=int(warmup * 1e9), clock=clock)
+    """One run: own and start ``source``, start the encoders, measure ``seconds`` after
+    ``warmup`` seconds of sensor time, stop. Always returns a result; ``error`` names
+    the first failure (exception class only). Every started part is stopped."""
+    capacity = max(2, math.ceil((warmup + seconds) * source.info.fps * CAPACITY_MARGIN))
+    collector = TimingCollector(capacity, warmup_ns=int(warmup * 1e9), clock=clock)
     sampler = sampler or SystemSampler()
     outputs = [DiscardOutput() for _ in encoders]
-    error: str | None = None
+    errors: list[str] = []
+    stats = None
+    startup_s: float | None = None
+    info = source.info
     t_open = time.monotonic()
-    with own(source):
-        startup_s = time.monotonic() - t_open
-        manager = CaptureManager(source, FrameBus(), on_frame=collector)
-        manager.start()
-        handles: list[int] = []
-        try:
-            for settings, out in zip(encoders, outputs, strict=True):
-                handles.append(manager.start_video(settings, out))  # type: ignore[arg-type]
-            sampler.start()
-            end = time.monotonic() + warmup + seconds
-            while time.monotonic() < end and manager.running:
-                time.sleep(0.2)
-            sampler.stop()
-            for handle in handles:
-                manager.stop_video(handle)
-        finally:
-            stats = manager.stats()
-            manager.stop()
-            if manager.error is not None:
-                error = type(manager.error).__name__
-        info = source.info
+    try:
+        with own(source):
+            startup_s = time.monotonic() - t_open
+            manager = CaptureManager(source, FrameBus(), on_frame=collector)
+            manager.start()
+            handles: list[int] = []
+            sampling = False
+            try:
+                for settings, out in zip(encoders, outputs, strict=True):
+                    handles.append(manager.start_video(settings, out))  # type: ignore[arg-type]
+                collector.arm()
+                sampler.start()
+                sampling = True
+                end = time.monotonic() + warmup + seconds
+                while time.monotonic() < end and manager.running:
+                    time.sleep(0.2)
+            except Exception as exc:  # noqa: BLE001 - recorded; cleanup below
+                errors.append(_error_name(exc))
+            finally:
+                collector.disarm()  # the encoder stop is not measured
+                if sampling:
+                    sampler.stop()
+                for handle in handles:
+                    try:
+                        manager.stop_video(handle)
+                    except Exception as exc:  # noqa: BLE001 - recorded; keep stopping
+                        errors.append(_error_name(exc))
+                info = manager.info
+                manager.stop()
+                stats = manager.stats()
+                if manager.error is not None:
+                    errors.insert(0, _error_name(manager.error))
+    except Exception as exc:  # noqa: BLE001 - open/close failure: still report the run
+        errors.append(_error_name(exc))
     result: dict[str, Any] = {
         "source": info.name,
         "size": [info.width, info.height],
         "applied_fps": round(info.fps, 3),
         "seconds": seconds,
         "warmup_s": warmup,
-        "startup_s": round(startup_s, 2),
+        "startup_s": None if startup_s is None else round(startup_s, 2),
         "encoders": [
             {"frame_skip": s.frame_skip, "bitrate": s.bitrate, "mb_out": round(o.bytes / 1e6, 1)}
             for s, o in zip(encoders, outputs, strict=True)
         ],
         "controls": collector.controls,
-        "capture": {"frames": stats.frames, "sensor_gaps": stats.sensor_gaps},
-        "error": error,
+        "capture": None
+        if stats is None
+        else {"frames": stats.frames, "sensor_gaps": stats.sensor_gaps},
+        "collector_overflow": collector.overflow,
+        "error": errors[0] if errors else None,
         "system": sampler.summary(),
+        "frame_duration_us": None,
+        "timing": None,
+        "latency_clock": None,
+        "latency_ms": None,
     }
-    if len(collector.stamps) >= 2:
-        if collector.durations_us:
-            period_ns = statistics.median(collector.durations_us) * 1000
+    stamps = collector.stamps()
+    if len(stamps) >= 2:
+        durations = collector.durations_us()
+        if durations.size:
+            period_ns = float(statistics.median(durations.tolist())) * 1000
+            result["frame_duration_us"] = {
+                "min": float(durations.min()),
+                "max": float(durations.max()),
+            }
         else:
             period_ns = 1e9 / info.fps
-        result["frame_duration_us"] = (
-            {"min": min(collector.durations_us), "max": max(collector.durations_us)}
-            if collector.durations_us
-            else None
-        )
-        result["timing"] = analyse_intervals(collector.stamps, period_ns).as_dict()
-        lat = collector.latencies
-        if all(0 < v < MAX_LATENCY_NS for v in lat):
-            result["latency_ms"] = vars(latency_stats(lat))
+        result["timing"] = analyse_intervals(stamps.tolist(), period_ns).as_dict()
+        delays = collector.delays()
+        # Delivery latency (SensorTimestamp -> capture thread, after the copy), reported
+        # only if the clocks are evidently the same (all delays in (0, 1 s)).
+        if same_clock(delays.tolist()):
+            result["latency_clock"] = "SensorTimestamp vs time.monotonic_ns (same clock)"
+            result["latency_ms"] = vars(latency_stats(delays.tolist()))
         else:
-            result["latency_ms"] = None  # SensorTimestamp is not on time.monotonic_ns here
-    else:
-        result["timing"] = None
+            result["latency_clock"] = "different clocks: latency not reported"
     return result
 
 
@@ -195,30 +203,45 @@ def _camera_processes() -> list[str]:
     return [str(p) for p in foreign_camera_processes()]
 
 
-def _runs(args: argparse.Namespace) -> Iterator[tuple[str, dict[str, Any]]]:
+def _one_mode(name: str, args: argparse.Namespace) -> dict[str, Any]:
     from iriskey.camera.ownership import owned_camera
     from iriskey.camera.picamera2_source import Picamera2Source
     from iriskey.camera.profiles import load_profile
 
     encoders = ENCODE[args.encode]
+    profile = with_fps(load_profile(name), args.fps)
+    source = Picamera2Source(profile, max_encoders=max(1, len(encoders)))
+    result = measure(
+        source, owned_camera, seconds=args.seconds, warmup=args.warmup, encoders=encoders
+    )
+    result["requested_fps"] = profile.fps
+    result["requested_controls"] = {
+        "ExposureTime": profile.exposure_time_us,
+        "AnalogueGain": profile.analogue_gain,
+        "LensPosition": profile.lens_position,
+    }
+    return result
+
+
+def _runs(
+    args: argparse.Namespace,
+    one_mode: Callable[[str, argparse.Namespace], dict[str, Any]] = _one_mode,
+) -> Iterator[tuple[str, dict[str, Any]]]:
     for i, name in enumerate(args.profile or PROFILES):
         if i:
             time.sleep(args.pause)  # let the camera close fully before the next mode
-        profile = with_fps(load_profile(name), args.fps)
-        source = Picamera2Source(profile, max_encoders=max(1, len(encoders)))
-        result = measure(
-            source, owned_camera, seconds=args.seconds, warmup=args.warmup, encoders=encoders
-        )
-        result["requested_fps"] = profile.fps
-        result["requested_controls"] = {
-            "ExposureTime": profile.exposure_time_us,
-            "AnalogueGain": profile.analogue_gain,
-            "LensPosition": profile.lens_position,
-        }
-        yield (name if args.fps is None else f"{name}@{args.fps:g}"), result
+        key = name if args.fps is None else f"{name}@{args.fps:g}"
+        try:
+            result = one_mode(name, args)
+        except Exception as exc:  # noqa: BLE001 - one failed mode never loses the others
+            result = {"error": _error_name(exc)}
+        yield key, result
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    one_mode: Callable[[str, argparse.Namespace], dict[str, Any]] = _one_mode,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--profile", action="append", choices=PROFILES, help="repeatable")
     parser.add_argument("--seconds", type=float, default=600.0, help="measured time per mode")
@@ -226,10 +249,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--encode", choices=sorted(ENCODE), default="none")
     parser.add_argument("--pause", type=float, default=5.0, help="seconds between modes")
     parser.add_argument("--fps", type=float, help="lower frame rate, same mode (diagnostic)")
-    parser.add_argument("--target", default="", help="what the camera looks at (non-human)")
+    parser.add_argument(
+        "--target", default="", help="what the camera looks at (non-human), e.g. 'printed eye'"
+    )
     args = parser.parse_args(argv)
-    if args.seconds <= 0 or args.warmup < 0:
-        parser.error("--seconds must be > 0 and --warmup >= 0")
+    numbers = (args.seconds, args.warmup, args.pause)
+    if not all(math.isfinite(v) for v in numbers) or args.seconds <= 0 or min(numbers) < 0:
+        parser.error("--seconds must be finite and > 0; --warmup and --pause finite and >= 0")
+    if not TARGET.fullmatch(args.target):
+        parser.error("--target: use 0-40 of a-z, 0-9, space, '-' or '_' (no names or hosts)")
     if args.fps is not None:
         from iriskey.camera.profiles import load_profile
 
@@ -243,9 +271,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"error": "camera busy", "processes": len(busy)}))
         return 3
     runs = {}
-    for name, result in _runs(args):
-        runs[name] = result
-        print(f"{name}: done", file=sys.stderr, flush=True)
+    for key, result in _runs(args, one_mode):
+        runs[key] = result
+        print(json.dumps({"mode": key, **result}), flush=True)
     summary = {
         "task": "P2-T1",
         "evidence": "physical camera",
@@ -253,8 +281,8 @@ def main(argv: list[str] | None = None) -> int:
         "encode": args.encode,
         "runs": runs,
     }
-    print(json.dumps(summary, indent=1))
-    return 0 if all(r["error"] is None for r in runs.values()) else 1
+    print(json.dumps(summary))
+    return 0 if all(r.get("error") is None for r in runs.values()) else 1
 
 
 if __name__ == "__main__":

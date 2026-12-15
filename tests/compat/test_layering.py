@@ -4,7 +4,8 @@ core/   may import nothing else from iriskey.
 camera/ may import only core/ (and itself); never modules/ or other layers.
 sinks/  may import core/ and camera/ (the CaptureManager, A11) and itself.
 app/    may import core/, camera/, sinks/ and itself (the CLI's runner, P1-T8).
-bench/  is pure measurement code: imports only itself (P2-T1).
+bench/  benchmark library, numbers only (no camera, no frame data): core/ and itself.
+        Drivers that open the camera live in scripts/ (A15). No layer imports bench/.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ ALLOWED = {
     "camera": {"core", "camera"},
     "sinks": {"core", "camera", "sinks"},
     "app": {"core", "camera", "sinks", "app"},  # P1-T8: runner, supervisor, config
-    "bench": {"bench"},  # P2-T1: metrics and system sampler (numbers only)
+    "bench": {"core", "bench"},  # P2-T1: metrics, collector, sampler (A15)
 }
 
 
@@ -120,3 +121,13 @@ def test_only_the_cli_imports_the_app_layer() -> None:
         package = path.parent.relative_to(PKG.parent).parts
         found = _imports_from_source(path.read_text(encoding="utf-8"), package)
         assert "app" not in found, f"{path.relative_to(PKG)} imports iriskey.app"
+
+
+def test_no_runtime_file_imports_bench() -> None:
+    """A15: the benchmark library is never part of the runtime path (cli.py included)."""
+    for path in sorted(PKG.rglob("*.py")):
+        if (PKG / "bench") in path.parents:
+            continue
+        package = path.parent.relative_to(PKG.parent).parts
+        found = _imports_from_source(path.read_text(encoding="utf-8"), package)
+        assert "bench" not in found, f"{path.relative_to(PKG)} imports iriskey.bench"

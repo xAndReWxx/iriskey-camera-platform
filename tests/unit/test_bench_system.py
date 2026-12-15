@@ -134,6 +134,8 @@ def test_thread_start_stop() -> None:
     sampler.start()
     sampler.stop()
     assert sampler.summary()["samples"] >= 1
+    with pytest.raises(RuntimeError, match="single-use"):
+        sampler.start()
 
 
 def test_interval_is_validated() -> None:
