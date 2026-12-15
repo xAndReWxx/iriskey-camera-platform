@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-035 — A control change shows in the metadata only 11–14 frames later (buffer_count)
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T2 (feeds P2-T5 LED sync, PLR, CaptureManager) · Severity: medium · Status: investigating
+- Symptom (physical camera, eye-60, `scripts/control_latency.py`, 10 steps each, frames counted from `SensorTimestamp` after the last frame read before the change): metadata delay with `buffer_count` 6: ExposureTime 11, AnalogueGain 12, LensPosition 14 (one step 12) frames; 4 buffers: 9 / 10 / 12; 3 buffers: 8 / 9 / 11 (0 drops); 2 buffers: 9 / 9–11 / 11–13 with ~50 % sensor gaps. libcamera assumes 2 frames ("unverified defaults", ISSUE-006).
+- Root cause (partly): a control rides on the next request queued to libcamera, behind every buffer already queued, so each buffer adds one frame. The remaining ~5 frames (at 3 buffers) are not explained yet (Picamera2 request recycling, IPA delays). Whether the **image** changes at the same frame as the metadata is not measured yet: the rig target is too dark (mean level 17/255; halving the exposure moved it by < 1 level).
+- Fix / workaround: `CaptureManager.set_controls()` returns `ControlRequest.effective_index` from `camera.controls.CONTROL_DELAY_FRAMES`, to be set from the full P2-T2 run (with a lit target). Whether to lower `buffer_count` to 3 in `eye-60` (−3 frames, 0 drops in a short run) is decided after the image delay is known and a longer drop check.
+- Regression test: `tests/unit/test_controls.py`, `tests/unit/test_control_latency_script.py` (synthetic delays are found exactly).
+- Evidence: physical camera.
+
 ### ISSUE-034 — Frames reach the capture thread 30–100 ms after SensorTimestamp (G1 latency rule)
 - Date: 2026-12-15 · Sprint/Task: S3/P2-T1 (feeds G1, P3-T1) · Severity: high (for G1) · Status: open (needs a user decision before G1)
 - Symptom (physical camera, `scripts/frame_timing.py`, delay = `time.monotonic_ns()` on the capture thread − `SensorTimestamp`, after the Y copy): eye-120 p50 77.8 / p99 96.7 ms (min 48.1); wide-56 p50 155.6 / p99 166.5 ms; full-14 p50 127.3 / p99 162.9 ms. Without overload it is still large: eye-120 at 60 fps p50 29.1 ms, at 30 fps 31.2 ms.
