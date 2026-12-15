@@ -20,6 +20,24 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-034 — Frames reach the capture thread 30–100 ms after SensorTimestamp (G1 latency rule)
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T1 (feeds G1, P3-T1) · Severity: high (for G1) · Status: open (needs a user decision before G1)
+- Symptom (physical camera, `scripts/frame_timing.py`, delay = `time.monotonic_ns()` on the capture thread − `SensorTimestamp`, after the Y copy): eye-120 p50 77.8 / p99 96.7 ms (min 48.1); wide-56 p50 155.6 / p99 166.5 ms; full-14 p50 127.3 / p99 162.9 ms. Without overload it is still large: eye-120 at 60 fps p50 29.1 ms, at 30 fps 31.2 ms.
+- Root cause: (1) when the pipeline cannot keep up, raw frames wait in libcamera's queue in front of the ISP: the minimum delay is about `buffer_count` (6) × period (eye-120 6 × 8.33 = 50 ms, min 48.1; wide-56 6 × 17.85 = 107 ms, min 96–106); Picamera2 keeps at most one finished request, so the queue is not in Python. (2) Without overload, the base delay is about one frame (readout of the whole frame, then the ISP), plus the copy. The clocks were checked to be the same (`same_clock()`: every delay in (0, 1 s)); which instant of the frame `SensorTimestamp` marks is not documented for this sensor (the 30 fps result fits "start of frame").
+- Impact: G1 rule "W3 at 120 fps, p95 < 8 ms latency SensorTimestamp → end of processing" cannot be met by **any** language: the frame arrives later than 8 ms after its timestamp before any processing starts. G1 needs a redefined latency (e.g. measured from delivery to the capture thread, or 8 ms on top of the measured base delay). **User decision before Sprint 4.**
+- Fix / workaround: none yet. Every benchmark reports this delay (`latency_ms`) with the clock check.
+- Regression test: `tests/unit/test_frame_timing_script.py::test_latency_is_reported_when_the_clocks_match`; numbers in `docs/reports/p2-t1.md`.
+- Evidence: physical camera.
+
+### ISSUE-033 — The `ondemand` CPU governor slows the camera pipeline (main cause of ISSUE-015)
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T1 · Severity: high (for G1) · Status: open (workaround needs a system change: user decision)
+- Symptom (physical camera, eye-120): the delivered rate stays at ~73–75 fps whatever is asked between 80 and 120 fps (asked 100 → 74.8, 90 → 73.7, 80 → 73.1; 60 → 60.06 with 0 drops). With the recorder's H.264 encoder on, the rate goes **up** (83.5 fps), with video + preview 75.8.
+- Root cause: the CPU governor is `ondemand` (ARM 600–1800 MHz); the GPU core clock follows (300–500 MHz), and the ISP runs on the core clock. The capture process uses only ~55 % of one core, so during capture the ARM stays mostly at 1.0–1.1 GHz and the core at ~325 MHz. Test (25 s each, same mode): normal run 74.1 fps, 38.3 % drops, delay p50 77.9 ms (ARM mostly 1.1 GHz, core 325 MHz); with a plain busy loop on one core (no camera code) **98.6 fps, 17.9 % drops**, delay p50 55.3 ms (ARM 1.8 GHz, core 500 MHz all the time). Extra load (an encoder) raises the clocks, which is why the encoder seemed to make capture faster.
+- Even at full clocks eye-120 reaches ~99 fps, not 120 (matches ISSUE-015's bare Picamera2 loop, 97.7 fps, and `rpicam-vid`, 88.7): the remaining limit is the ISP/pipeline at 500 MHz core.
+- Fix / workaround (not applied: system configuration, rule 5): (a) governor `performance` (or `ondemand` with a higher minimum) via a root-owned setting/service; (b) a fixed core/ARM clock in the boot config; (c) no change: run eye tracking at 60 fps (0 drops at any clock) and keep 120 fps for G1 experiments; (d) for > 99 fps: raw/lores stream or a native path (G1 options C/D). **User decision.**
+- Regression test: `tests/unit/test_bench_system.py::test_sampler_summary_from_fake_readers` (ARM/core clocks are now part of every benchmark result); hw evidence in `docs/reports/p2-t1.md`.
+- Evidence: physical camera.
+
 ### ISSUE-032 — P2-T1 review findings (lost results, measurement window, unbounded lists)
 - Date: 2026-12-15 · Sprint/Task: S3/P2-T1 · Severity: medium · Status: fixed
 - Symptom: read-only reviews of `sprint3/p2-t1` (commit 873da29). `code-reviewer`: 0 critical/high, 1 medium, 9 low. `architecture-reviewer`: 0 critical/high, 7 medium, 5 low.
@@ -94,6 +112,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Root cause: unknown yet. The cost grows with the number of frames handed to the encoders (encoder input path / memory bandwidth on the Pi 4); the base rate is itself unstable (ISSUE-015).
 - Fix / workaround: preview default is every 6th frame at 2 Mbit/s (`PREVIEW_ENCODER`); the encoder runs only while a viewer is connected. The hw guard is 20 % (gross regressions only). Options for P2-T1: encode the preview from a small `lores` stream, or one encoder with two outputs (file + network).
 - Regression test: `tests/hw/test_preview_camera.py::test_preview_while_recording` (prints the rates).
+- P2-T1 (2026-12-15, physical camera, eye-120, 120 s, encoders into a discarding stream): none 73.8 fps (10 min run), video 83.5, video + preview 75.8. The "cost" is mixed with clock scaling (ISSUE-033): an encoder raises the CPU load, the governor raises the clocks and capture gets faster. Compare encoder costs only at fixed clocks; decide together with ISSUE-033.
 - Evidence: physical camera.
 
 ### ISSUE-025 — D17 review: a failed pause lost the encoder handle; flaky test
@@ -229,6 +248,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Fix / workaround: none yet; outside P1-T2 acceptance (open, configure, metadata, controls). Candidates for P2-T1 (measure) and G1 (decide): (a) take frames from Picamera2's `post_callback` into a bounded queue (removes the per-frame round trip; fits FrameBus P1-T4); (b) bypass the ISP with the raw Bayer stream (unicam only) and build the grey image ourselves; (c) smaller output or lower frame rate; (d) a native capture path (G1 option C/D). Needs a user decision after P2-T1 numbers.
 - Sprint 1 gate runs (2026-12-14, same test, after the ownership hw tests in the same pytest run, Pi 45–52 °C, `throttled=0x0`): eye-120 77.4–78.4 fps (~35 % drops), wide-56 37.1–37.3 fps (~33.5 %), full-14 14.00 fps (0 %): 2–7 % below the P1-T2 numbers. The per-frame read path did not change in Sprint 1; not investigated (temperature, test order, noise). P2-T1 must measure with the `camera-benchmarking` method before any conclusion.
 - Regression test: `tests/hw/test_picamera2_camera.py` prints measured fps and drop % per mode; P2-T1 adds pass/fail thresholds.
+- P2-T1 (2026-12-15, physical camera, 10 min per mode, `scripts/frame_timing.py`): eye-120 73.8 fps (38.6 % drops), wide-56 36.1 fps (35.5 %), full-14 14.00 fps (0 %). **Main cause found: ISSUE-033** (the `ondemand` governor keeps the ARM/core clocks low; with full clocks eye-120 gives 98.6 fps). Status stays open until the user decides the ISSUE-033 options.
 - Evidence: physical camera.
 
 ### ISSUE-014 — P1-T1 architecture review: layering-check gap and an incomplete port contract
