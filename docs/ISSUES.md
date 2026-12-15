@@ -20,6 +20,30 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-038 — `test_latency_is_reported_when_the_clocks_match` is flaky on the Windows laptop
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T1 (test) · Severity: low · Status: open
+- Symptom: laptop full run: 1 failed, 740 passed, 40 skipped; `assert result["latency_clock"].endswith("(same clock)")` got `'different clocks: latency not reported'`. Alone: failed 1 of 3 runs.
+- Root cause (likely): on Windows `time.monotonic_ns` is `GetTickCount64()` with 15.6 ms resolution, so a delivery delay can be exactly 0 and `same_clock()` requires every delay > 0. On the Pi the clock is fine-grained.
+- Fix / workaround: not decided (options: skip when the monotonic clock resolution is coarse, or build the synthetic timestamps so the measured delay is always > 0). Needs user approval.
+- Regression test: the test itself, once fixed.
+- Evidence: synthetic.
+
+### ISSUE-037 — `rpicam-vid` cannot record 1536×864 @ 60 fps cleanly (H.264 level, encoder throughput)
+- Date: 2026-12-15 · Sprint/Task: outside the plan (IR light trial; relates to D18, ISSUE-026) · Severity: low · Status: workaround
+- Symptom: `rpicam-vid --codec libav` at 1536×864 @ 60: `output set status ON failed: err=No such process`, `VIDIOC_STREAMON failed`, `libav: error encoding frame: -3`; kernel log `bcm2835_codec_start_streaming: Failed enabling i/p port, ret -3`. With `--codec h264 --level 4.2` it runs, but a repack with `ffmpeg -framerate 60` played about 25 % too fast.
+- Root cause: 1536×864 @ 60 needs more than H.264 level 4.1 (the default); the `libav` (mp4) path ignores `--level`. Even at level 4.2 the Pi 4 encoder cannot keep up: 20 s runs with `--save-pts` gave about 50 fps with ~200 gaps over 25 ms (same with fixed focus). Without the encoder (`--codec yuv420 -o /dev/null`) the camera gives 60.1 fps with 0 gaps; H.264 at 1280×720 gives 58.1 fps with 19 gaps.
+- Fix / workaround: for manual recordings use `--codec h264 --level 4.2 --save-pts x.pts -o x.h264`, then `mkvmerge -o x.mkv --timestamps 0:x.pts x.h264` (true timing, no re-encode). `--save-pts` cannot be combined with `libav`. The runtime is not affected for tracking (frames are read directly); the app's own `VideoRecorder` at eye-60 is covered by the P2-T6 soak.
+- Regression test: n/a: manual `rpicam-vid` commands, not runtime code.
+- Evidence: physical camera.
+
+### ISSUE-036 — Manual test videos blocky (default bitrate); IR board light sensor turns IR on
+- Date: 2026-12-15 · Sprint/Task: outside the plan (IR light trial, Sprint 8 hardware) · Severity: high (safety part) · Status: open
+- Symptom: 20 s `rpicam-vid --codec libav` videos at 1536×864 @ 30 were heavily blocky (about 488 KB each) and soft (Laplacian variance 2–7). With room lights on, frames were grey with LED glints on the cornea.
+- Root cause: (1) `rpicam-vid` encoded at its default 200 kb/s (shown in its log); (2) focus not checked at the real distance. (3) Safety: the 3W 850 nm IR boards have a light sensor that switches the IR on when it is dark, and a face close to the camera shades the sensor. So "room lights on" does **not** mean "IR off".
+- Fix / workaround: record with `--bitrate 15000000` or more, `--saturation 0` on the NoIR sensor, `--shutter 8000` against motion blur; best frames then reach Laplacian variance about 50 and an iris of about 170–230 px at 10–15 cm. Remaining blur comes from head movement: needs a fixed rig. For any test without IR, physically disconnect the IR boards (power off first). D3 still applies; the ICNIRP check (P6-T1) needs the board's datasheet.
+- Regression test: n/a: manual hardware trial.
+- Evidence: physical camera.
+
 ### ISSUE-035 — A control change shows in the metadata only 11–14 frames later (buffer_count)
 - Date: 2026-12-15 · Sprint/Task: S3/P2-T2 (feeds P2-T5 LED sync, PLR, CaptureManager) · Severity: medium · Status: investigating
 - Symptom (physical camera, eye-60, `scripts/control_latency.py`, 10 steps each, frames counted from `SensorTimestamp` after the last frame read before the change): metadata delay with `buffer_count` 6: ExposureTime 11, AnalogueGain 12, LensPosition 14 (one step 12) frames; 4 buffers: 9 / 10 / 12; 3 buffers: 8 / 9 / 11 (0 drops); 2 buffers: 9 / 9–11 / 11–13 with ~50 % sensor gaps. libcamera assumes 2 frames ("unverified defaults", ISSUE-006).
