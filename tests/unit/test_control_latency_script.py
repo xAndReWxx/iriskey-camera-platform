@@ -118,3 +118,28 @@ def test_a_source_without_controls_reports_an_error() -> None:
 def test_bad_arguments_are_refused(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         cl.main(argv)
+
+
+def test_buffers_override_changes_only_the_buffer_count() -> None:
+    from iriskey.camera.profiles import load_profile
+
+    base = load_profile("eye-60")
+    fewer = cl.with_buffers(base, 3)
+    assert fewer.buffer_count == 3
+    assert fewer.fps == base.fps and fewer.exposure_time_us == base.exposure_time_us
+    assert cl.with_buffers(base, None) is base
+
+
+@pytest.mark.parametrize("buffers", [0, 1, 99, True])
+def test_buffers_override_is_validated(buffers: object) -> None:
+    from iriskey.camera.profiles import load_profile
+
+    with pytest.raises(ValueError, match="buffer"):
+        cl.with_buffers(load_profile("eye-60"), buffers)  # type: ignore[arg-type]
+
+
+def test_the_target_level_is_reported() -> None:
+    source = DelayedControlSource()
+    result = cl.measure(source, _own, steps=2, settle_s=0.05, keys=cl.STEPS)
+    assert result["image_level"]["mean"] > 50  # bright enough to see a step
+    assert result["image_level"]["sharp"] >= 0

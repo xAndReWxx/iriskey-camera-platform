@@ -23,6 +23,7 @@ Prints one JSON document, numbers only (no frame data, no paths, no host names).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import math
 import sys
@@ -38,6 +39,7 @@ from iriskey.bench.control_latency import ControlCollector, analyse_step, summar
 from iriskey.bench.system import SystemSampler
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.controls import ControlRequest
+from iriskey.camera.profiles import BUFFER_RANGE, CameraProfile
 from iriskey.camera.source import CameraSource
 from iriskey.core.bus import FrameBus
 from iriskey.core.frame import Frame
@@ -51,6 +53,17 @@ STEPS: dict[str, tuple[float, float, str]] = {
     "LensPosition": (10.0, 6.0, "sharp"),
 }
 START_S = 1.0  # let the camera settle before the first step
+
+
+def with_buffers(profile: CameraProfile, buffers: int | None) -> CameraProfile:
+    """The same profile with another ``buffer_count`` (diagnostic: libcamera queues every
+    buffer as a request, and a control rides on the next request queued, ISSUE-035)."""
+    if buffers is None:
+        return profile
+    low, high = BUFFER_RANGE
+    if isinstance(buffers, bool) or not isinstance(buffers, int) or not low <= buffers <= high:
+        raise ValueError(f"buffer_count must be an int in {low}..{high}, got {buffers!r}")
+    return dataclasses.replace(profile, buffer_count=buffers)
 
 
 def _error_name(exc: BaseException) -> str:
@@ -127,11 +140,18 @@ def measure(
         else {"frames": stats.frames, "sensor_gaps": stats.sensor_gaps},
         "collector_overflow": collector.overflow,
         "start_values": hook.values,
+        "image_level": None,
         "system": sampler.summary(),
         "controls": {},
     }
     if len(rec["ts"]) < 2 or not plan:
         return result
+    # How bright and how structured the target is: a dark or flat target cannot show
+    # the image delay (the levels are mean brightness 0-255 and the sharpness measure).
+    result["image_level"] = {
+        "mean": round(float(np.median(rec["mean"])), 2),
+        "sharp": round(float(np.median(rec["sharp"])), 3),
+    }
     period_ns = float(np.median(np.diff(rec["ts"])))
     result["period_ms"] = period_ns / 1e6
     last_index = int(rec["index"][-1])
@@ -177,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--steps", type=int, default=50, help="changes per control")
     parser.add_argument("--settle", type=float, default=0.4, help="seconds after each change")
+    parser.add_argument("--buffers", type=int, help="buffer_count override (diagnostic)")
     args = parser.parse_args(argv)
     if not 1 <= args.steps <= 1000:
         parser.error("--steps must be 1..1000")
@@ -190,11 +211,14 @@ def main(argv: list[str] | None = None) -> int:
     if foreign_camera_processes():
         print(json.dumps({"error": "camera busy"}))
         return 3
-    source = Picamera2Source(load_profile(PROFILE))
+    try:
+        profile = with_buffers(load_profile(PROFILE), args.buffers)
+    except ValueError as exc:
+        parser.error(str(exc))
+    source = Picamera2Source(profile)
     result = measure(source, owned_camera, steps=args.steps, settle_s=args.settle)
-    print(
-        json.dumps({"task": "P2-T2", "evidence": "physical camera", "profile": PROFILE, **result})
-    )
+    head = {"task": "P2-T2", "evidence": "physical camera", "profile": PROFILE}
+    print(json.dumps({**head, "buffer_count": profile.buffer_count, **result}))
     return 0 if result["error"] is None else 1
 
 
