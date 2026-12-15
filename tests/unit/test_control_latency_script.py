@@ -34,6 +34,7 @@ def _load() -> ModuleType:
 
 
 cl = _load()
+IN_FOCUS = 8.0  # the eye-60 profile's LensPosition (about 12.5 cm, the rig distance)
 
 
 class DelayedControlSource(SyntheticSource):
@@ -69,10 +70,12 @@ class DelayedControlSource(SyntheticSource):
                     self.image.update(c)
             self.reads += 1
             meta, image = dict(self.meta), dict(self.image)
-        level = int(min(250, image["ExposureTime"] * image["AnalogueGain"] / 80))
+        level = int(min(250, image["ExposureTime"] * image["AnalogueGain"] / 640))
         pixels = np.full((32, 64), level, dtype=np.uint8)
-        stripe = int(abs(image["LensPosition"] - 4.0) * 4)  # sharper away from 4.0
-        pixels[:, ::2] = min(255, level + stripe)
+        # A real lens: sharpest at the in-focus position (8.0 = the profile's), equally
+        # blurred on both sides of it (ISSUE-039).
+        stripe = int(max(0.0, 16 - abs(image["LensPosition"] - IN_FOCUS) * 4))
+        pixels[:, (np.arange(64) // 8) % 2 == 0] = min(255, level + stripe)  # coarse edges
         return Frame(frame.index, frame.sensor_ts_ns, pixels, {**frame.metadata, **meta})
 
 
@@ -93,16 +96,48 @@ def test_measure_finds_the_known_delays() -> None:
     json.dumps(result)
 
 
-def test_each_step_is_a_real_change_from_the_profile_value() -> None:
-    profile_values = {"ExposureTime": 4000, "AnalogueGain": 2.0, "LensPosition": 8.0}
+def test_each_step_is_a_real_change_from_the_base_value() -> None:
+    base = {**cl.BASE, "LensPosition": IN_FOCUS}
     for key, (first, second, _) in cl.STEPS.items():
-        assert first != profile_values[key] and first != second
+        assert first != base[key] and first != second
 
 
-def test_the_profile_value_is_restored_after_each_control() -> None:
+def test_default_base_is_brighter_than_the_profile() -> None:
+    """The profile's 4 ms x gain 2 left the rig target at level ~22/255 (P2-T2 run,
+    physical camera); the default base is 8 ms x gain 8 and each step halves one of them."""
+    assert cl.BASE == {"ExposureTime": 8000, "AnalogueGain": 8.0}
+    assert cl.STEPS["ExposureTime"][:2] == (4000, 8000)
+    assert cl.STEPS["AnalogueGain"][:2] == (4.0, 8.0)
+
+
+def test_steps_follow_the_base() -> None:
+    base, steps = cl.steps_for(6000, 4.0)
+    assert base == {"ExposureTime": 6000, "AnalogueGain": 4.0}
+    assert steps["ExposureTime"][:2] == (3000, 6000)
+    assert steps["AnalogueGain"][:2] == (2.0, 4.0)
+    assert steps["LensPosition"] == cl.STEPS["LensPosition"]
+
+
+@pytest.mark.parametrize("exposure_us, gain", [(199, 8.0), (16001, 8.0), (8000, 1.9), (8000, 16.1)])
+def test_base_values_are_validated(exposure_us: int, gain: float) -> None:
+    with pytest.raises(ValueError):
+        cl.steps_for(exposure_us, gain)
+
+
+def test_lens_steps_cross_the_focus_peak() -> None:
+    """One lens value must be the in-focus one: two values on opposite sides of the focus
+    blur the image about equally, so no image change is visible (ISSUE-039)."""
+    first, second, view = cl.STEPS["LensPosition"]
+    assert view == "sharp"
+    assert IN_FOCUS in (first, second)
+    assert abs(first - second) >= 4.0
+
+
+def test_the_base_value_is_restored_after_each_control() -> None:
     source = DelayedControlSource()
-    cl.measure(source, _own, steps=3, settle_s=0.05, keys=cl.STEPS)
-    assert source.meta == {"ExposureTime": 4000.0, "AnalogueGain": 2.0, "LensPosition": 8.0}
+    result = cl.measure(source, _own, steps=3, settle_s=0.05, keys=cl.STEPS)
+    assert source.meta == {"ExposureTime": 8000.0, "AnalogueGain": 8.0, "LensPosition": 8.0}
+    assert result["base"] == {"ExposureTime": 8000, "AnalogueGain": 8.0}
 
 
 def test_a_source_without_controls_reports_an_error() -> None:
@@ -113,7 +148,15 @@ def test_a_source_without_controls_reports_an_error() -> None:
 
 
 @pytest.mark.parametrize(
-    "argv", [["--steps", "0"], ["--steps", "1001"], ["--settle", "0"], ["--settle", "nan"]]
+    "argv",
+    [
+        ["--steps", "0"],
+        ["--steps", "1001"],
+        ["--settle", "0"],
+        ["--settle", "nan"],
+        ["--exposure-us", "50"],
+        ["--gain", "40"],
+    ],
 )
 def test_bad_arguments_are_refused(argv: list[str]) -> None:
     with pytest.raises(SystemExit):

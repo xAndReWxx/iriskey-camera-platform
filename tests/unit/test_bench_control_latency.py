@@ -19,8 +19,8 @@ PERIOD = 16_666_667  # 60 fps
 
 def _frame(i: int, level: int, exposure: int = 4000, sharp: bool = False) -> Frame:
     pixels = np.full((40, 64), level, dtype=np.uint8)
-    if sharp:
-        pixels[:, ::2] = min(255, level + 40)
+    if sharp:  # coarse structure (8-pixel columns), like printed text through a lens
+        pixels[:, (np.arange(64) // 8) % 2 == 0] = min(255, level + 40)
     meta = {"ExposureTime": exposure, "AnalogueGain": 2.0, "LensPosition": 8.0}
     return Frame(index=i, sensor_ts_ns=1_000_000_000 + i * PERIOD, pixels=pixels, metadata=meta)
 
@@ -31,6 +31,18 @@ def test_frame_levels_brightness_and_sharpness() -> None:
     assert flat[0] == pytest.approx(100.0)
     assert flat[1] == pytest.approx(0.0)
     assert sharp[1] > 10
+
+
+def test_sharpness_ignores_sensor_noise_but_sees_edges() -> None:
+    """At gain 8 pixel noise (sigma ~2) swamped the old neighbour-difference measure
+    (~1.9 whatever the focus, P2-T2 physical camera); real edges must still count."""
+    rng = np.random.default_rng(1)
+    noise = rng.normal(0, 2.0, (864, 1536))
+    flat = np.clip(60 + noise, 0, 255).astype(np.uint8)
+    blocks = np.where((np.arange(1536) // 16) % 2 == 0, 40, 90)[None, :]
+    edges = np.clip(blocks + noise, 0, 255).astype(np.uint8)
+    assert frame_levels(flat)[1] < 1.5  # the old pixel-difference measure gave ~2.3
+    assert frame_levels(edges)[1] > 3 * frame_levels(flat)[1] + 2
 
 
 def _collect(frames: list[Frame], capacity: int = 100) -> ControlCollector:

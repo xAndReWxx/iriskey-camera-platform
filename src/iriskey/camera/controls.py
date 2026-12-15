@@ -19,6 +19,8 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from iriskey.camera.profiles import BUFFER_RANGE
+
 # name -> (low, high); ExposureTime in microseconds (int), the others float.
 CONTROL_RANGES: dict[str, tuple[float, float]] = {
     "ExposureTime": (1, 1_000_000),
@@ -26,11 +28,34 @@ CONTROL_RANGES: dict[str, tuple[float, float]] = {
     "LensPosition": (0.0, 32.0),
 }
 
-# Provisional (libcamera's assumed defaults) until the P2-T2 numbers replace them.
+# Measured by P2-T2 (physical camera, eye-60, 50 steps per control, 0 drops): the delay
+# is buffer_count + a fixed offset, because every queued buffer is one request in front
+# of the change (ISSUE-035). 6 buffers: 11 / 12 / 14 frames; 3 buffers: 8 / 9 / 11, every
+# step the same. Exposure and gain show in the image on the same frame as in the
+# metadata; the lens image starts to change 1-2 frames before the metadata reports the
+# new LensPosition, so the metadata frame (lens in place) is used.
+CONTROL_DELAY_OFFSET: dict[str, int] = {
+    "ExposureTime": 5,
+    "AnalogueGain": 6,
+    "LensPosition": 8,
+}
+MEASURED_BUFFERS = 6  # buffer_count of the live-control profiles (eye-60, eye-120, wide-56)
+
+
+def control_delay_frames(name: str, buffer_count: int) -> int:
+    """Sensor frames until ``name`` takes effect with ``buffer_count`` buffers."""
+    low, high = BUFFER_RANGE
+    if isinstance(buffer_count, bool) or not isinstance(buffer_count, int):
+        raise ValueError(f"buffer_count must be an int, got {buffer_count!r}")
+    if not low <= buffer_count <= high:
+        raise ValueError(f"buffer_count must be in {low}..{high}, got {buffer_count}")
+    return buffer_count + CONTROL_DELAY_OFFSET[name]
+
+
+# Used by ControlRequest (the live-control profiles all have MEASURED_BUFFERS buffers;
+# full-14 has 3, so for it this is 3 frames late, i.e. on the safe side).
 CONTROL_DELAY_FRAMES: dict[str, int] = {
-    "ExposureTime": 2,
-    "AnalogueGain": 2,
-    "LensPosition": 2,
+    name: control_delay_frames(name, MEASURED_BUFFERS) for name in CONTROL_DELAY_OFFSET
 }
 
 

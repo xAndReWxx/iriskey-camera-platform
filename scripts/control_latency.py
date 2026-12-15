@@ -7,17 +7,21 @@ person in front of the camera; keep the light steady during the run). Opens the 
 only through ``owned_camera()``; controls change only through
 ``CaptureManager.set_controls()`` (A11).
 
-Each control alternates between two values ``--steps`` times (default 50); after each
-change the script waits ``--settle`` seconds. The profile's value is restored after each
-control. For every step it reports, in sensor frames after the last frame read before
-the change (``iriskey.bench.control_latency``):
+Exposure and gain are first set to a fixed manual base (default 8 ms x gain 8,
+``--exposure-us``/``--gain``; the profile's 4 ms x gain 2 left the rig target at level
+~22/255). Each control then alternates between half its base value and the base value
+(focus: 4.0 blurred and 8.0 in focus) ``--steps`` times (default 50); after each change
+the script waits ``--settle`` seconds. The base value is restored after each control.
+No automatic exposure or focus: they would change the same controls. For every step it
+reports, in sensor frames after the last frame read before the change
+(``iriskey.bench.control_latency``):
 - metadata delay: first frame whose metadata reports the new value;
 - image delay: first frame whose brightness (exposure, gain) or sharpness (lens) moved
   past the midpoint. Not measurable on a dark or flat target (reported as missing).
 
 Prints one JSON document, numbers only (no frame data, no paths, no host names).
 
-    .venv/bin/python scripts/control_latency.py --steps 50
+    .venv/bin/python scripts/control_latency.py --steps 50 [--exposure-us 8000 --gain 8]
 """
 
 from __future__ import annotations
@@ -45,13 +49,34 @@ from iriskey.core.bus import FrameBus
 from iriskey.core.frame import Frame
 
 PROFILE = "eye-60"  # D18: no drops, so delivered frames = sensor frames
-# key -> (first value, second value, image view). The first value differs from the
-# profile's, so every step is a real change.
-STEPS: dict[str, tuple[float, float, str]] = {
-    "ExposureTime": (2000, 4000, "mean"),
-    "AnalogueGain": (4.0, 2.0, "mean"),
-    "LensPosition": (10.0, 6.0, "sharp"),
-}
+EXPOSURE_RANGE_US = (200, 16000)  # the base; 16 ms still fits a 60 fps frame (16.7 ms)
+GAIN_RANGE = (2.0, 16.0)  # the base; half of it is still >= 1.0
+# Blurred <-> in focus: the profile's 8.0 is in focus at the rig distance; two values on
+# opposite sides of the focus blur the image equally and show no change (ISSUE-039).
+LENS_STEP: tuple[float, float, str] = (4.0, 8.0, "sharp")
+
+
+def steps_for(
+    exposure_us: int, gain: float
+) -> tuple[dict[str, float], dict[str, tuple[float, float, str]]]:
+    """(base controls, steps) for a manual exposure/gain base. Steps: key -> (first value,
+    second value, image view); the first value is half the base, so every step is a real
+    change."""
+    low, high = EXPOSURE_RANGE_US
+    if isinstance(exposure_us, bool) or not low <= exposure_us <= high:
+        raise ValueError(f"exposure must be {low}..{high} us, got {exposure_us!r}")
+    if not (math.isfinite(gain) and GAIN_RANGE[0] <= gain <= GAIN_RANGE[1]):
+        raise ValueError(f"gain must be {GAIN_RANGE[0]}..{GAIN_RANGE[1]}, got {gain!r}")
+    base: dict[str, float] = {"ExposureTime": exposure_us, "AnalogueGain": gain}
+    steps = {
+        "ExposureTime": (exposure_us // 2, exposure_us, "mean"),
+        "AnalogueGain": (gain / 2, gain, "mean"),
+        "LensPosition": LENS_STEP,
+    }
+    return base, steps
+
+
+BASE, STEPS = steps_for(8000, 8.0)
 START_S = 1.0  # let the camera settle before the first step
 
 
@@ -92,9 +117,10 @@ def measure(
     steps: int,
     settle_s: float,
     keys: Mapping[str, tuple[float, float, str]] = STEPS,
+    base: Mapping[str, float] = BASE,
     sampler: SystemSampler | None = None,
 ) -> dict[str, Any]:
-    frames_needed = (START_S + len(keys) * (steps + 1) * settle_s + 5) * source.info.fps
+    frames_needed = (START_S + (len(keys) * (steps + 1) + 1) * settle_s + 5) * source.info.fps
     collector = ControlCollector(math.ceil(frames_needed * 1.2))
     hook = _FirstValues(collector)
     sampler = sampler or SystemSampler()
@@ -108,6 +134,7 @@ def measure(
             sampler.start()
             try:
                 hook.seen.wait(5)
+                manager.set_controls(dict(base))
                 time.sleep(START_S)
                 for key, (first, second, _) in keys.items():
                     try:
@@ -116,8 +143,9 @@ def measure(
                             plan.append((key, value, manager.set_controls({key: value})))
                             time.sleep(settle_s)
                     finally:
-                        if key in hook.values:  # restore the profile's value
-                            manager.set_controls({key: hook.values[key]})
+                        restore = base.get(key, hook.values.get(key))
+                        if restore is not None:  # back to the base (or the profile's) value
+                            manager.set_controls({key: restore})
                             time.sleep(settle_s)
             except Exception as exc:  # noqa: BLE001 - recorded; cleanup below
                 errors.append(_error_name(exc))
@@ -140,6 +168,7 @@ def measure(
         else {"frames": stats.frames, "sensor_gaps": stats.sensor_gaps},
         "collector_overflow": collector.overflow,
         "start_values": hook.values,
+        "base": dict(base),
         "image_level": None,
         "system": sampler.summary(),
         "controls": {},
@@ -198,11 +227,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--steps", type=int, default=50, help="changes per control")
     parser.add_argument("--settle", type=float, default=0.4, help="seconds after each change")
     parser.add_argument("--buffers", type=int, help="buffer_count override (diagnostic)")
+    parser.add_argument("--exposure-us", type=int, default=8000, help="manual exposure base")
+    parser.add_argument("--gain", type=float, default=8.0, help="manual analogue gain base")
     args = parser.parse_args(argv)
     if not 1 <= args.steps <= 1000:
         parser.error("--steps must be 1..1000")
     if not (math.isfinite(args.settle) and 0 < args.settle <= 5):
         parser.error("--settle must be in (0, 5] s")
+    try:
+        base, keys = steps_for(args.exposure_us, args.gain)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     from iriskey.camera.ownership import foreign_camera_processes, owned_camera
     from iriskey.camera.picamera2_source import Picamera2Source
@@ -216,7 +251,9 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     source = Picamera2Source(profile)
-    result = measure(source, owned_camera, steps=args.steps, settle_s=args.settle)
+    result = measure(
+        source, owned_camera, steps=args.steps, settle_s=args.settle, keys=keys, base=base
+    )
     head = {"task": "P2-T2", "evidence": "physical camera", "profile": PROFILE}
     print(json.dumps({**head, "buffer_count": profile.buffer_count, **result}))
     return 0 if result["error"] is None else 1

@@ -16,7 +16,13 @@ import pytest
 
 from iriskey.camera.capabilities import CapabilityError, ControlCapable
 from iriskey.camera.capture import CaptureManager
-from iriskey.camera.controls import CONTROL_DELAY_FRAMES, ControlRequest, validate_controls
+from iriskey.camera.controls import (
+    CONTROL_DELAY_FRAMES,
+    MEASURED_BUFFERS,
+    ControlRequest,
+    control_delay_frames,
+    validate_controls,
+)
 from iriskey.camera.synthetic_source import SyntheticSource
 from iriskey.core.bus import FrameBus
 from iriskey.core.frame import Frame
@@ -65,6 +71,38 @@ def test_invalid_controls_are_refused(controls: dict[str, object], match: str) -
 def test_every_allowed_control_has_a_measured_delay() -> None:
     assert set(CONTROL_DELAY_FRAMES) == {"ExposureTime", "AnalogueGain", "LensPosition"}
     assert all(isinstance(v, int) and v >= 1 for v in CONTROL_DELAY_FRAMES.values())
+
+
+def test_delays_are_the_p2t2_measurements() -> None:
+    """P2-T2, physical camera, eye-60, 50 steps each (docs/reports/p2-t2.md)."""
+    assert CONTROL_DELAY_FRAMES == {"ExposureTime": 11, "AnalogueGain": 12, "LensPosition": 14}
+
+
+@pytest.mark.parametrize(
+    "buffers, expected",
+    [
+        (6, {"ExposureTime": 11, "AnalogueGain": 12, "LensPosition": 14}),
+        (3, {"ExposureTime": 8, "AnalogueGain": 9, "LensPosition": 11}),
+    ],
+)
+def test_delay_follows_the_buffer_count(buffers: int, expected: dict[str, int]) -> None:
+    # Each queued buffer is one request in front of the change (ISSUE-035).
+    assert {k: control_delay_frames(k, buffers) for k in expected} == expected
+
+
+@pytest.mark.parametrize("buffers", [1, 99, True])
+def test_delay_buffer_count_is_validated(buffers: object) -> None:
+    with pytest.raises(ValueError, match="buffer"):
+        control_delay_frames("ExposureTime", buffers)  # type: ignore[arg-type]
+
+
+def test_the_table_matches_the_eye_tracking_profiles() -> None:
+    """CONTROL_DELAY_FRAMES (used by ControlRequest) is for MEASURED_BUFFERS; changing a
+    live-control profile's buffer_count needs the table (or a re-measure) too."""
+    from iriskey.camera.profiles import load_profile
+
+    for name in ("eye-60", "eye-120", "wide-56"):
+        assert load_profile(name).buffer_count == MEASURED_BUFFERS, name
 
 
 class ControlSource(SyntheticSource):

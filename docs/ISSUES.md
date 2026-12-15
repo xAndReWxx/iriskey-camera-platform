@@ -20,11 +20,36 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-041 — Sharpness measure was dominated by sensor noise (lens image delay not found)
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T2 · Severity: medium · Status: fixed
+- Symptom (physical camera, eye-60, 8 ms x gain 8, printed pack with text in view): `frame_levels()` sharpness stayed at ~1.87 for every `LensPosition` 0–15, so no lens image delay was found. One frame of the (non-human) target, viewed with the user's OK and deleted afterwards, showed readable text: the camera and the image path were fine.
+- Root cause: the measure was the mean absolute difference of neighbouring pixels over the whole frame. At gain 8 the pixel noise (sigma ~2) gives ~1.9 by itself, and text edges cover too few pixels to move the mean.
+- Fix / workaround: `iriskey.bench.control_latency.frame_levels()` now uses the central half of the picture, 4x4 block means (noise / 4) and horizontal + vertical block differences; `MIN_IMAGE_CHANGE["sharp"]` 0.5 → 0.2. Synthetic: noise only 1.13, coarse edges 13.3 (old measure: ~2.3 for noise).
+- Regression test: `tests/unit/test_bench_control_latency.py::test_sharpness_ignores_sensor_noise_but_sees_edges`.
+- Evidence: physical camera (symptom), synthetic (test).
+
+### ISSUE-040 — `LensPosition` above 15 is clamped to 15 (AGENTS.md says 0–32)
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T2 (feeds P2-T3 focus sweep) · Severity: low · Status: open
+- Symptom (physical camera, eye-60, focus sweep): requested 20.0, metadata reports 15.00; 0–15 are reported as requested.
+- Root cause: unknown yet (likely the lens limits in the libcamera tuning/driver for imx708; 15 dioptres ≈ 6.7 cm, closer than the rig needs).
+- Fix / workaround: none needed for the rig (8.0 ≈ 12.5 cm). P2-T3 confirms the real range and AGENTS.md is corrected then.
+- Regression test: n/a until P2-T3 (hardware fact).
+- Evidence: physical camera.
+
+### ISSUE-039 — P2-T2 lens step 10 ↔ 6 cannot show an image change (equal blur on both sides of focus)
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T2 · Severity: medium · Status: fixed
+- Symptom (physical camera, eye-60, printed target at ~12–13 cm, `control_latency.py --steps 4`): exposure and gain image delays were found on every step, but the lens image delay on none (median sharpness change 0.01, threshold 0.5).
+- Root cause: the profile's `LensPosition` 8.0 is in focus at ~12.5 cm; the steps 10 and 6 are both 2 dioptres off, so both frames are about equally blurred. The synthetic test source modelled sharpness as rising away from 4.0 (monotonic), so the unit test could not see this.
+- Fix / workaround: lens steps changed to 4.0 ↔ 8.0 (blurred ↔ in focus) in `scripts/control_latency.py`; the synthetic source now peaks at the in-focus position.
+- Regression test: `tests/unit/test_control_latency_script.py::test_measure_finds_the_known_delays` (synthetic lens sharpness peaks at 8.0) and `test_lens_steps_cross_the_focus_peak`.
+- Evidence: physical camera (symptom), synthetic (test).
+
 ### ISSUE-038 — `test_latency_is_reported_when_the_clocks_match` is flaky on the Windows laptop
 - Date: 2026-12-15 · Sprint/Task: S3/P2-T1 (test) · Severity: low · Status: open
 - Symptom: laptop full run: 1 failed, 740 passed, 40 skipped; `assert result["latency_clock"].endswith("(same clock)")` got `'different clocks: latency not reported'`. Alone: failed 1 of 3 runs.
 - Root cause (likely): on Windows `time.monotonic_ns` is `GetTickCount64()` with 15.6 ms resolution, so a delivery delay can be exactly 0 and `same_clock()` requires every delay > 0. On the Pi the clock is fine-grained.
 - Fix / workaround: not decided (options: skip when the monotonic clock resolution is coarse, or build the synthetic timestamps so the measured delay is always > 0). Needs user approval.
+- Update 2026-12-15: `test_warmup_frames_are_not_measured` in the same file is flaky on the laptop too (got 68 frames, limit 62; 5 of 6 runs failed on the unchanged branch): `time.sleep` and the synthetic real-time source on Windows' coarse timer. Same fix decision as above.
 - Regression test: the test itself, once fixed.
 - Evidence: synthetic.
 
@@ -40,16 +65,18 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Date: 2026-12-15 · Sprint/Task: outside the plan (IR light trial, Sprint 8 hardware) · Severity: high (safety part) · Status: open
 - Symptom: 20 s `rpicam-vid --codec libav` videos at 1536×864 @ 30 were heavily blocky (about 488 KB each) and soft (Laplacian variance 2–7). With room lights on, frames were grey with LED glints on the cornea.
 - Root cause: (1) `rpicam-vid` encoded at its default 200 kb/s (shown in its log); (2) focus not checked at the real distance. (3) Safety: the 3W 850 nm IR boards have a light sensor that switches the IR on when it is dark, and a face close to the camera shades the sensor. So "room lights on" does **not** mean "IR off".
+- Update 2026-12-15 (video review): `data/ir-test/object-ir-v3.mp4`, named as an object recording, shows a human eye lit by the IR boards. (1) Possible IR exposure of a human eye before P6-T1 (D3); user informed. (2) A file name does not tell whether a recording is biometric: one frame was shown to the AI assistant because it was selected by name (`object-*`); the extracted frame was deleted. Rule from now: treat every trial recording as biometric (numbers-only analysis) unless the user confirms there is no person in it.
 - Fix / workaround: record with `--bitrate 15000000` or more, `--saturation 0` on the NoIR sensor, `--shutter 8000` against motion blur; best frames then reach Laplacian variance about 50 and an iris of about 170–230 px at 10–15 cm. Remaining blur comes from head movement: needs a fixed rig. For any test without IR, physically disconnect the IR boards (power off first). D3 still applies; the ICNIRP check (P6-T1) needs the board's datasheet.
 - Regression test: n/a: manual hardware trial.
 - Evidence: physical camera.
 
 ### ISSUE-035 — A control change shows in the metadata only 11–14 frames later (buffer_count)
-- Date: 2026-12-15 · Sprint/Task: S3/P2-T2 (feeds P2-T5 LED sync, PLR, CaptureManager) · Severity: medium · Status: investigating
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T2 (feeds P2-T5 LED sync, PLR, CaptureManager) · Severity: medium · Status: workaround (measured; buffer_count 3 needs a user decision)
 - Symptom (physical camera, eye-60, `scripts/control_latency.py`, 10 steps each, frames counted from `SensorTimestamp` after the last frame read before the change): metadata delay with `buffer_count` 6: ExposureTime 11, AnalogueGain 12, LensPosition 14 (one step 12) frames; 4 buffers: 9 / 10 / 12; 3 buffers: 8 / 9 / 11 (0 drops); 2 buffers: 9 / 9–11 / 11–13 with ~50 % sensor gaps. libcamera assumes 2 frames ("unverified defaults", ISSUE-006).
 - Root cause (partly): a control rides on the next request queued to libcamera, behind every buffer already queued, so each buffer adds one frame. The remaining ~5 frames (at 3 buffers) are not explained yet (Picamera2 request recycling, IPA delays). Whether the **image** changes at the same frame as the metadata is not measured yet: the rig target is too dark (mean level 17/255; halving the exposure moved it by < 1 level).
-- Fix / workaround: `CaptureManager.set_controls()` returns `ControlRequest.effective_index` from `camera.controls.CONTROL_DELAY_FRAMES`, to be set from the full P2-T2 run (with a lit target). Whether to lower `buffer_count` to 3 in `eye-60` (−3 frames, 0 drops in a short run) is decided after the image delay is known and a longer drop check.
-- Regression test: `tests/unit/test_controls.py`, `tests/unit/test_control_latency_script.py` (synthetic delays are found exactly).
+- Image delay (2026-12-15, P2-T2 full run, lit printed page, 8 ms × gain 8, 50 steps each): exposure and gain change the image on **the same frame** as the metadata, every step (6 buffers 11/12, 3 buffers 8/9; 0 drops); the lens image starts 1–2 frames before the metadata (6 buffers: 12–13 vs 14). All delays = buffer_count + 5 / 6 / 8 (`docs/reports/p2-t2.md`).
+- Fix / workaround: `camera.controls.control_delay_frames()` and `CONTROL_DELAY_FRAMES` = 11 / 12 / 14 (6 buffers) feed `ControlRequest.effective_index` from `CaptureManager.set_controls()`. Whether to lower `buffer_count` to 3 in `eye-60` (−3 frames, 0 drops in a short run) is decided after the image delay is known and a longer drop check.
+- Regression test: `tests/unit/test_controls.py` (`test_delays_are_the_p2t2_measurements`, `test_delay_follows_the_buffer_count`, `test_the_table_matches_the_eye_tracking_profiles`), `tests/unit/test_control_latency_script.py` (synthetic delays are found exactly).
 - Evidence: physical camera.
 
 ### ISSUE-034 — Frames reach the capture thread 30–100 ms after SensorTimestamp (G1 latency rule)

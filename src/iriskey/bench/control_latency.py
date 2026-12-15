@@ -26,18 +26,25 @@ from iriskey.core.frame import Frame
 KEYS = ("ExposureTime", "AnalogueGain", "LensPosition")
 # Metadata readback tolerance per control: (relative, absolute).
 TOLERANCE = {"ExposureTime": (0.02, 50.0), "AnalogueGain": (0.05, 0.0), "LensPosition": (0.0, 0.25)}
-MIN_IMAGE_CHANGE = {"mean": 3.0, "sharp": 0.5}  # smaller level changes are not measurable
+MIN_IMAGE_CHANGE = {"mean": 3.0, "sharp": 0.2}  # smaller level changes are not measurable
 LEVEL_FRAMES = 3  # frames averaged (median) for the level before and after a step
-SUBSAMPLE = 4  # use every 4th row and column: cheap on the capture thread
+SUBSAMPLE = 4  # brightness: every 4th row and column, cheap on the capture thread
+BIN = 4  # sharpness: 4x4 block means average out sensor noise (sigma / 4), keep edges
 
 
 def frame_levels(pixels: np.ndarray) -> tuple[float, float]:
-    """(mean brightness, sharpness) of a Y plane; sharpness = mean absolute difference of
-    horizontal neighbours (a cheap gradient measure)."""
-    sub = pixels[::SUBSAMPLE, ::SUBSAMPLE]
-    mean = float(sub.mean())
-    rows = pixels[::SUBSAMPLE].astype(np.int16)
-    sharp = float(np.abs(np.diff(rows, axis=1)).mean()) if rows.shape[1] > 1 else 0.0
+    """(mean brightness, sharpness) of a Y plane. Sharpness: in the central half of the
+    picture, mean absolute difference between neighbouring 4x4 block means (horizontal +
+    vertical). Pixel-to-pixel differences are mostly sensor noise at high gain and hardly
+    change with focus (ISSUE-041)."""
+    mean = float(pixels[::SUBSAMPLE, ::SUBSAMPLE].mean())
+    h, w = pixels.shape
+    roi = pixels[h // 4 : h - h // 4, w // 4 : w - w // 4]
+    bh, bw = roi.shape[0] // BIN, roi.shape[1] // BIN
+    if bh < 2 or bw < 2:
+        return mean, 0.0
+    blocks = roi[: bh * BIN, : bw * BIN].reshape(bh, BIN, bw, BIN).mean(axis=(1, 3))
+    sharp = float(np.abs(np.diff(blocks, axis=1)).mean() + np.abs(np.diff(blocks, axis=0)).mean())
     return mean, sharp
 
 
