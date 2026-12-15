@@ -241,7 +241,7 @@ def test_one_failed_mode_keeps_the_others(capsys: pytest.CaptureFixture[str]) ->
     code = ft.main(["--pause", "0", "--target", "printed eye"], one_mode=one_mode)
     lines = capsys.readouterr().out.strip().splitlines()
     assert code == 1
-    assert len(lines) == 4  # one line per mode, then the summary
+    assert len(lines) == len(ft.PROFILES) + 1  # one line per mode, then the summary
     summary = json.loads(lines[-1])
     assert summary["runs"]["eye-120"]["timing"] == {"frames": 3}
     assert summary["runs"]["wide-56"] == {"error": "CameraCloseError"}

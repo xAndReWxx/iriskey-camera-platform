@@ -44,7 +44,7 @@ from iriskey.camera.source import CameraSource
 from iriskey.core.bus import FrameBus
 from iriskey.sinks.preview_stream import PREVIEW_ENCODER
 
-PROFILES = ("eye-120", "wide-56", "full-14")
+PROFILES = ("eye-60", "eye-120", "wide-56", "full-14")
 VIDEO = EncoderSettings()  # recorder default (D16)
 PREVIEW = PREVIEW_ENCODER  # A13
 ENCODE = {"none": (), "video": (VIDEO,), "preview": (PREVIEW,), "video+preview": (VIDEO, PREVIEW)}

@@ -1,7 +1,7 @@
 # IrisKey application config (P1-T8). Read with yaml.safe_load; unknown keys are refused.
 # Machine-specific values (a LAN address) belong in a local copy passed with --config,
 # never in this public file.
-profile: eye-120          # config/profiles/<name>.yaml
+profile: eye-60           # config/profiles/<name>.yaml (D18: 60 fps, 0 drops)
 still_profile: full-14    # mode for stills (null: no stills)
 data_dir: ~/iriskey-data  # biometric data root: SD card on the Pi (D15), must be 0700
 reserve_mb: 1024          # always left free on the card

@@ -35,7 +35,7 @@ def _write(tmp_path: Path, text: str, name: str = "test-120") -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("name", ["eye-120", "wide-56", "full-14"])
+@pytest.mark.parametrize("name", ["eye-60", "eye-120", "wide-56", "full-14"])
 def test_shipped_profiles_load(name: str) -> None:
     profile = load_profile(name)
     assert isinstance(profile, CameraProfile)
@@ -144,3 +144,13 @@ def test_symlink_out_of_the_directory_is_rejected(tmp_path: Path) -> None:
         pytest.skip("symlinks not permitted on this machine")
     with pytest.raises(ProfileError, match="symlink"):
         load_profile("test-120", profiles_dir=inside)
+
+
+def test_eye_60_is_the_eye_120_mode_at_60_fps() -> None:
+    """D18: eye tracking runs at 60 fps (0 drops at default clocks, ISSUE-033)."""
+    eye60, eye120 = load_profile("eye-60"), load_profile("eye-120")
+    assert eye60.fps == 60.0
+    assert eye60.libcamera_controls()["FrameDurationLimits"] == (16666, 16666)
+    same = ("sensor_width", "sensor_height", "width", "height", "buffer_count")
+    same += ("exposure_time_us", "analogue_gain", "lens_position")
+    assert all(getattr(eye60, k) == getattr(eye120, k) for k in same)

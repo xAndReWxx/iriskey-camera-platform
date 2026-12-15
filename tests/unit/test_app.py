@@ -748,3 +748,12 @@ def test_bad_profile_and_supervisor_limits_are_usage_errors(tmp_path: Path) -> N
     assert result.returncode == 2 and "internal_error" not in result.stdout
     for args in (["--backoff", "60"], ["--max-restarts", "-1"], ["--window", "0"]):
         assert _cli("supervise", *args, "--", "run", *lock).returncode == 2
+
+
+def test_the_default_profile_is_eye_60() -> None:
+    """D18: the app runs eye tracking at 60 fps by default; the shipped file agrees."""
+    from iriskey.app.config import AppConfig
+
+    shipped = Path(__file__).resolve().parents[2] / "config" / "iriskey.yaml"
+    assert AppConfig().profile == "eye-60"
+    assert "profile: eye-60" in shipped.read_text(encoding="utf-8")

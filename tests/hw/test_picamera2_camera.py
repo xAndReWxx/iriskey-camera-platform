@@ -48,7 +48,7 @@ def free_camera() -> None:
 
 
 @pytest.mark.hw
-@pytest.mark.parametrize("name", ["eye-120", "wide-56", "full-14"])
+@pytest.mark.parametrize("name", ["eye-60", "eye-120", "wide-56", "full-14"])
 def test_profile_runs_with_complete_metadata_and_applied_controls(
     name: str, free_camera: None
 ) -> None:
@@ -93,6 +93,8 @@ def test_profile_runs_with_complete_metadata_and_applied_controls(
         f"AnalogueGain {gain_seen} (want {profile.analogue_gain}), "
         f"LensPosition {lens_seen} (want {profile.lens_position})"
     )
+    if name == "eye-60":  # D18: the operating rate must be reliable (P2-T1: 0 drops)
+        assert drop_pct < 1.0, f"eye-60 dropped {drop_pct:.2f} % of frames"
     assert not bad_exp, f"ExposureTime off: {sorted(set(bad_exp))[:5]}"
     assert not bad_gain, f"AnalogueGain off: {sorted(set(bad_gain))[:5]}"
     assert not bad_lens, f"LensPosition off: {sorted(set(bad_lens))[:5]}"

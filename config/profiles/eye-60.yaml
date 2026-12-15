@@ -1,0 +1,14 @@
+# Eye tracking (cropped mode) at 60 fps: the default for the app (D18).
+# The same mode as eye-120; at the Pi's default clocks the camera path delivers only
+# ~74 fps in this mode, but 60 fps with 0 drops (ISSUE-033, docs/reports/p2-t1.md).
+# Non-human targets only until the IR/ethics gate (Sprint 8). Values tuned in Sprint 3.
+schema_version: 1
+name: eye-60
+sensor_mode: {width: 1536, height: 864}
+output: {width: 1536, height: 864}
+fps: 60.0
+buffer_count: 6
+controls:
+  exposure_time_us: 4000
+  analogue_gain: 2.0
+  lens_position: 8.0  # dioptres; 8.0 = about 12.5 cm

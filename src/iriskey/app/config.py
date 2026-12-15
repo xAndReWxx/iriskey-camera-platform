@@ -7,7 +7,7 @@ The preview stream is off unless ``preview.enabled: true`` (P1 gate).
 
 Example (all keys optional)::
 
-    profile: eye-120
+    profile: eye-60
     still_profile: full-14
     data_dir: ~/iriskey-data
     reserve_mb: 1024
@@ -45,7 +45,7 @@ class VideoConfig:
 
 @dataclass(frozen=True)
 class AppConfig:
-    profile: str = "eye-120"
+    profile: str = "eye-60"  # D18
     still_profile: str | None = "full-14"
     data_dir: str = "~/iriskey-data"
     reserve_mb: int = 1024
