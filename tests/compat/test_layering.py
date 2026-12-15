@@ -4,6 +4,7 @@ core/   may import nothing else from iriskey.
 camera/ may import only core/ (and itself); never modules/ or other layers.
 sinks/  may import core/ and camera/ (the CaptureManager, A11) and itself.
 app/    may import core/, camera/, sinks/ and itself (the CLI's runner, P1-T8).
+bench/  is pure measurement code: imports only itself (P2-T1).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ ALLOWED = {
     "camera": {"core", "camera"},
     "sinks": {"core", "camera", "sinks"},
     "app": {"core", "camera", "sinks", "app"},  # P1-T8: runner, supervisor, config
+    "bench": {"bench"},  # P2-T1: metrics and system sampler (numbers only)
 }
 
 
