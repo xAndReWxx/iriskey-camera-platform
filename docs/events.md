@@ -69,6 +69,14 @@ fit in 64 bits.
 | Module | `event_type` | Payload | When |
 |---|---|---|---|
 | `frame_stats` | `frame_stats` | `module`, `frame_index`, `mean`, `std`, `frames` | Y-plane level every N frames (setting `every_n`) |
+| `eye` | `pupil_found` | `module`, `frame_index`, `diameter_mm` | first pupil, or again after `pupil_lost` |
+| `eye` | `pupil_lost` | `module`, `frame_index` | no pupil for longer than `max_blink_ms` |
+| `eye` | `blink` | `module`, `frame_index`, `duration_ms` | a short loss that ended (duration from `SensorTimestamp`) |
+| `eye` | `iris_quality_passed` | `module`, `frame_index`, `iris_px`, `edge_blur_px`, `occlusion` | quality result changed to pass |
+| `eye` | `iris_quality_failed` | the same + `reasons` (comma list: `iris_small`, `blur`, `occluded`, `pupil_ratio`, `glints`, `no_iris`) | quality result or reasons changed |
+| `eye` | `pupil_summary` | `module`, `frame_index`, `frames`, `found_pct`, `diameter_mm_median`, `diameter_mm_min`, `diameter_mm_max`, `occluded_pct`, `blinks`, `quality_pass_pct`, `scale` (`calculated`/`configured`) | every `summary_every` frames |
+
+The `eye` module never emits pupil positions per frame (A16).
 
 Exit codes: `src/iriskey/app/exit_codes.py` (decision A14).
 

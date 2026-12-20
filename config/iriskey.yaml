@@ -19,3 +19,6 @@ modules:                  # P4-T1: names from iriskey.modules.AVAILABLE only (no
   frame_stats:            # mean / spread of the Y plane every N frames (no image data)
     enabled: false
     settings: {every_n: 60}
+  eye:                    # Sprint 6: pupil detector -> tracker -> iris quality (synthetic-tested)
+    enabled: false
+    settings: {distance_mm: 125.0, px_per_mm: 0.0, summary_every: 60, quality_every: 6}
