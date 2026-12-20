@@ -18,6 +18,7 @@ from iriskey.core.module import ModuleEvent, ModuleManifest, VisionModule
 from iriskey.core.module_runner import ModuleRunner
 from iriskey.modules import AVAILABLE
 
+FRAME_STATS = {"frame_stats": frozenset({"frame_index", "mean", "std", "frames"})}
 PKG = Path(__file__).resolve().parents[2] / "src" / "iriskey"
 
 
@@ -39,6 +40,22 @@ def test_camera_never_imports_modules() -> None:
         assert "iriskey.modules" not in path.read_text(encoding="utf-8")  # no lazy import
 
 
+def test_modules_do_not_import_each_other() -> None:
+    """Isolation: a module never shares code or state with another module (only the
+    registry in modules/__init__.py imports them; shared helpers go to modules/_common/)."""
+    for path in sorted((PKG / "modules").rglob("*.py")):
+        if path.name == "__init__.py" and path.parent == PKG / "modules":
+            continue  # the registry
+        if "_common" in path.relative_to(PKG / "modules").parts:
+            continue
+        bad = {
+            n
+            for n in _imported_modules(path)
+            if n.startswith("iriskey.modules") and not n.startswith("iriskey.modules._common")
+        }
+        assert not bad, f"{path.name} imports {bad}"
+
+
 def test_every_registered_module_is_a_file_in_the_modules_package() -> None:
     for name, cls in AVAILABLE.items():
         assert cls.__module__ == f"iriskey.modules.{name}"
@@ -48,7 +65,7 @@ def test_every_registered_module_is_a_file_in_the_modules_package() -> None:
 class NewModule(VisionModule):
     """Stands for a module written later: only core/ interfaces, no camera access."""
 
-    manifest = ModuleManifest(name="new_module", version="0.1", emits=frozenset({"frame_stats"}))
+    manifest = ModuleManifest(name="new_module", version="0.1", emits=FRAME_STATS)
 
     def process(self, frame: Frame) -> Iterator[ModuleEvent]:
         yield ModuleEvent(

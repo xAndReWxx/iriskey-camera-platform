@@ -20,6 +20,20 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-047 — Sprint 5 gate review: module/event robustness gaps
+- Date: 2026-12-20 · Sprint/Task: S5/P4-T2, P4-T3 (code + architecture review) · Severity: medium · Status: fixed (L2, arch 7–9 open, see below)
+- Symptom (review, code reading; synthetic regression tests):
+  - M1: `ModuleRunner._publish` checked `event_type in manifest.emits` outside any `try`: an unhashable `event_type` (or a payload whose `items()` raises) killed the module thread with no `module_failed`.
+  - M2: integers of any size passed the schema: a 2048-bit IrisCode packed into one int would leave in an event.
+  - M3/L1: `EventBus.close()` used a blocking `put()`: with a stuck sink (a supervisor not reading stdout) it blocked forever after `begin_cleanup()`, so the camera was never released; on a join timeout the sinks were closed under the writer.
+  - L3: a module hung at shutdown made `stop()` return with neither `module_failed` nor `module_stopped`.
+  - L4: watchdog/worker race on `_busy_since`: results published around a `hang` for a call that finished.
+  - Architecture: lifecycle events shared one drop-new queue with module data events (a chatty module could push out `module_failed`); every new module event type needed an edit of core `EVENT_FIELDS` (breaks the P4-T4 rule); modules could import each other; no start hook with stream facts.
+- Fix / workaround: `_publish` fully guarded; ints limited to 64 bits; EventBus rewritten with two lanes (core lifecycle/error events first, never behind data; module data events bounded, drop-new) and a `close(timeout)` that never blocks (left-over events counted in `lost_on_close`, sinks left open if the writer is stuck); `stop()` reports a shutdown hang as `module_failed: hang`; `_busy_since` and `failed` checked under one lock. Modules declare `emits = {event: fields}` in their manifest; the runner registers them on the bus (`EventBus.register`, core names refused); `frame_stats` moved out of core. `VisionModule.open(ModuleContext)` (size, fps, profile, calibration numbers). Compatibility test forbids imports between modules (helpers only in `modules/_common/`).
+- Open: L2 (drops after close are counted in `dropped_after_close` but not reported in an event); arch 7 (fifo backlog/drop events for PLR, Sprint 11), arch 8 (LED stimulus port, Sprint 11), arch 9 (per-frame payloads carry `frame_index`/`sensor_ts_ns` by convention, docs/events.md).
+- Regression tests: `tests/unit/test_module_runner.py::test_a_malformed_event_object_fails_the_module_instead_of_killing_the_thread`, `::test_module_failed_survives_a_flood_of_module_events`, `::test_open_gets_the_stream_context_before_frames`, `::test_a_module_that_hangs_during_stop_is_reported`; `tests/unit/test_events.py::test_huge_integers_are_refused`, `::test_close_never_blocks_on_a_stuck_sink`, `::test_module_event_types_are_registered_on_the_bus`; `tests/compat/test_module_compat.py::test_modules_do_not_import_each_other`.
+- Evidence: synthetic.
+
 ### ISSUE-046 — `focus_distance.py` noticed a dead camera only after a long wait
 - Date: 2026-12-20 · Sprint/Task: S3/P2-T3 (Sprint 3–4 gate review) · Severity: low · Status: fixed
 - Symptom (review, code reading): `_Levels.collect()` set its deadline from the absolute frame index (`(first_index + count) / fps + 5` s), and never checked the capture loop: late in a sweep (index ~2000) a failed camera was noticed after ~40 s, with the camera still owned.

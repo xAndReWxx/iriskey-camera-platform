@@ -59,6 +59,7 @@ from iriskey.camera.source import CameraSource, SourceError, SourceFailedError
 from iriskey.core.bus import FrameBus
 from iriskey.core.events import EventBus, EventWriter
 from iriskey.core.frame import Frame
+from iriskey.core.module import ModuleContext
 from iriskey.core.module_runner import ModuleRunner
 from iriskey.core.recording import error_text
 from iriskey.modules import load_module_class
@@ -272,9 +273,13 @@ class Runner:
         if not enabled:
             return
         self._module_events = EventBus.for_writer(self._events)
+        info = manager.info
+        context = ModuleContext(
+            width=info.width, height=info.height, fps=info.fps, profile=self._config.profile
+        )
         for entry in enabled:
             module = load_module_class(entry.name)(entry.settings)
-            runner = ModuleRunner(module, manager.bus, self._module_events)
+            runner = ModuleRunner(module, manager.bus, self._module_events, context=context)
             runner.start()
             self._modules.append(runner)
 

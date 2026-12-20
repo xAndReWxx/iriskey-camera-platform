@@ -7,10 +7,19 @@ event type is one new entry there; the envelope never changes.
 
 - `EventWriter.emit()`: synchronous, main thread (runner, supervisor).
 - `EventBus.publish()`: capture thread and module threads. Checked in the caller's
-  thread, then a bounded queue and a writer thread deliver it to the sinks: the stream
+  thread, then queued and delivered by a writer thread to the sinks: the stream
   (stdout), `JsonlSink` (`src/iriskey/sinks/jsonl.py`, file mode 0600, no symlinks) and
-  `CallbackSink` (in-process). A full queue drops the event; the count follows as
-  `events_dropped`. A slow sink never blocks the camera.
+  `CallbackSink` (in-process). Two lanes: core events (lifecycle, errors) are delivered
+  first and never wait behind module data events; module data events are bounded and a
+  full queue drops new ones (count follows as `events_dropped`). A slow sink never
+  blocks the camera, and `close()` never blocks longer than its timeout.
+
+**Module events** are declared by each module in its manifest (`emits = {event:
+fields}`) and registered on the EventBus by the `ModuleRunner`; they are not in the
+core list and a module can never reuse a core name. Every module event has the field
+`module`. Per-frame payloads should carry `frame_index` (and `sensor_ts_ns` when
+timing matters): `ts_mono_ns` is the publish time, not the capture time. Per-frame
+results at the full frame rate do not belong in events (A16).
 
 ## Envelope
 
@@ -28,7 +37,8 @@ event type is one new entry there; the envelope never changes.
 
 No event may carry an image, template, frame data, a path or a subject name (rule 6,
 gate S9): arrays, bytes, lists, dicts, non-finite numbers and text longer than 200
-characters are refused (only `error` texts are cut to 200 characters).
+characters are refused (only `error` texts are cut to 200 characters); integers must
+fit in 64 bits.
 
 ## Events
 
@@ -52,8 +62,13 @@ characters are refused (only `error` texts are cut to 200 characters).
 | `module_started` | `module`, `version`, `policy`, `budget_ms` | a vision module's runner started (P4-T2) |
 | `module_stopped` | `module`, `frames`, `events`, `overruns`, `errors`, `bus_dropped`, `processing_p95_ms` | the runner stopped normally |
 | `module_failed` | `module`, `reason` (`exception`, `hang`, `budget`, `bad_event`), `error`, `frames` | the module was stopped; the camera keeps running |
-| `frame_stats` | `module`, `frame_index`, `mean`, `std`, `frames` | module `frame_stats`: Y-plane level every N frames |
-| `events_dropped` | `count` | the EventBus queue was full; this many events were lost |
+| `events_dropped` | `count` | the EventBus data queue was full; this many module events were lost |
+
+### Module events (declared in the module's manifest)
+
+| Module | `event_type` | Payload | When |
+|---|---|---|---|
+| `frame_stats` | `frame_stats` | `module`, `frame_index`, `mean`, `std`, `frames` | Y-plane level every N frames (setting `every_n`) |
 
 Exit codes: `src/iriskey/app/exit_codes.py` (decision A14).
 

@@ -15,7 +15,10 @@ from iriskey.core.module import ModuleEvent, ModuleManifest, Setting, VisionModu
 
 class FrameStats(VisionModule):
     manifest = ModuleManifest(
-        name="frame_stats", version="1.0", emits=frozenset({"frame_stats"}), budget_ms=4.0
+        name="frame_stats",
+        version="1.0",
+        emits={"frame_stats": frozenset({"frame_index", "mean", "std", "frames"})},
+        budget_ms=4.0,
     )
     SETTINGS = {"every_n": Setting(60, 1, 100_000)}
 

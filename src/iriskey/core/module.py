@@ -2,8 +2,12 @@
 
 A module receives frames from the FrameBus (through a ``ModuleRunner``, P4-T2) and
 returns events, never frames or images. It declares a manifest: its name, version,
-which events it may emit, how it subscribes to the bus and its per-frame time budget
-(D20: processing p95 < 8 ms at eye-60).
+the events it may emit **with their payload fields** (registered on the EventBus by
+the runner, so core never changes for a new module), how it subscribes to the bus and
+its per-frame time budget (D20: processing p95 < 8 ms at eye-60).
+
+Before the first frame the runner calls ``open(ctx)`` with a ``ModuleContext``: the
+stream's size, rate and profile, plus calibration numbers (never paths).
 
 Modules are found **only by name** in the package's allow-list
 (``iriskey.modules.AVAILABLE``); config can enable a listed module and set its
@@ -45,7 +49,7 @@ class ModuleError(ValueError):
 class ModuleManifest:
     name: str
     version: str
-    emits: frozenset[str]
+    emits: Mapping[str, frozenset[str]]  # event type -> payload fields (not "module")
     policy: Policy = "latest"
     queue: int = 1
     budget_ms: float = DEFAULT_BUDGET_MS
@@ -55,10 +59,16 @@ class ModuleManifest:
             raise ModuleError(f"module name {self.name!r} is not allowed")
         if not isinstance(self.version, str) or not VERSION_RE.fullmatch(self.version):
             raise ModuleError(f"module version {self.version!r} is not allowed")
-        if not isinstance(self.emits, frozenset) or not all(
-            isinstance(e, str) and EVENT_RE.fullmatch(e) for e in self.emits
-        ):
-            raise ModuleError("emits must be a frozenset of event names")
+        if not isinstance(self.emits, Mapping):
+            raise ModuleError("emits must map event names to frozensets of field names")
+        for event, fields in self.emits.items():
+            if not isinstance(event, str) or not EVENT_RE.fullmatch(event):
+                raise ModuleError(f"event name {event!r} is not allowed")
+            if not isinstance(fields, frozenset) or not all(
+                isinstance(f, str) and EVENT_RE.fullmatch(f) and f != "module" for f in fields
+            ):
+                raise ModuleError(f"fields of {event} must be a frozenset of field names")
+        object.__setattr__(self, "emits", MappingProxyType(dict(self.emits)))
         if self.policy not in get_args(Policy):
             raise ModuleError(f"policy must be one of {get_args(Policy)}")
         if isinstance(self.queue, bool) or not isinstance(self.queue, int):
@@ -70,6 +80,17 @@ class ModuleManifest:
             raise ModuleError("budget_ms must be a number")
         if not (math.isfinite(budget) and 0 < budget <= 1000):
             raise ModuleError("budget_ms must be in (0, 1000]")
+
+
+@dataclass(frozen=True)
+class ModuleContext:
+    """What a module knows about the stream before the first frame (from ``app/``)."""
+
+    width: int
+    height: int
+    fps: float
+    profile: str
+    calibration: Mapping[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -129,6 +150,9 @@ class VisionModule(ABC):
 
     def __init__(self, settings: Mapping[str, Any] | None = None) -> None:
         self.settings = check_settings(self.SETTINGS, settings or {})
+
+    def open(self, ctx: ModuleContext) -> None:  # noqa: B027 - optional hook
+        """Called once on the module's thread before the first frame."""
 
     @abstractmethod
     def process(self, frame: Frame) -> Iterable[ModuleEvent]: ...

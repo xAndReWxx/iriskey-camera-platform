@@ -27,12 +27,14 @@ def _frame(i: int = 0, value: int = 100) -> Frame:
 
 
 class Echo(VisionModule):
-    manifest = ModuleManifest(name="echo", version="1.0", emits=frozenset({"frame_stats"}))
+    manifest = ModuleManifest(
+        name="echo", version="1.0", emits={"echo_count": frozenset({"frames"})}
+    )
     SETTINGS = {"every_n": Setting(2, 1, 100), "label": Setting("x")}
 
     def process(self, frame: Frame) -> Iterable[ModuleEvent]:
         if frame.index % self.settings["every_n"] == 0:
-            yield ModuleEvent("frame_stats", {"frames": frame.index})
+            yield ModuleEvent("echo_count", {"frames": frame.index})
 
 
 # --- manifest -----------------------------------------------------------------------
@@ -48,17 +50,20 @@ class Echo(VisionModule):
         {"queue": 0},
         {"budget_ms": 0},
         {"budget_ms": float("nan")},
-        {"emits": frozenset({"Not An Event"})},
+        {"emits": frozenset({"x"})},  # a set: fields must be declared
+        {"emits": {"Not An Event": frozenset()}},
+        {"emits": {"ok_event": frozenset({"Bad Field"})}},
+        {"emits": {"ok_event": frozenset({"module"})}},  # added by the runner
     ],
 )
 def test_bad_manifests_are_refused(kwargs: dict) -> None:
-    base = {"name": "ok", "version": "1.0", "emits": frozenset()}
+    base = {"name": "ok", "version": "1.0", "emits": {}}
     with pytest.raises(ModuleError):
         ModuleManifest(**{**base, **kwargs})
 
 
 def test_manifest_defaults_follow_d20() -> None:
-    m = ModuleManifest(name="ok", version="1.0", emits=frozenset())
+    m = ModuleManifest(name="ok", version="1.0", emits={})
     assert m.policy == "latest" and m.queue == 1
     assert m.budget_ms == 8.0  # D20: processing p95 < 8 ms
 

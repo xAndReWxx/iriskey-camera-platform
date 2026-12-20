@@ -31,7 +31,7 @@ import numpy as np
 
 from iriskey.core.bus import BusClosedError, FrameBus, Subscription
 from iriskey.core.events import EventBus, EventError
-from iriskey.core.module import VisionModule
+from iriskey.core.module import ModuleContext, VisionModule
 
 GET_TIMEOUT_S = 0.2
 TIMING_WINDOW = 1000  # recent frames kept for processing_p95_ms
@@ -48,6 +48,7 @@ class ModuleRunner:
         hang_timeout_s: float | None = None,
         overrun_limit: int = DEFAULT_OVERRUN_LIMIT,
         clock: Callable[[], int] = time.perf_counter_ns,
+        context: ModuleContext | None = None,
     ) -> None:
         if overrun_limit < 1:
             raise ValueError("overrun_limit must be >= 1")
@@ -62,6 +63,7 @@ class ModuleRunner:
         self._budget_ns = int(self.manifest.budget_ms * 1e6)
         self._overrun_limit = overrun_limit
         self._clock = clock
+        self._context = context
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._sub: Subscription | None = None
@@ -88,6 +90,8 @@ class ModuleRunner:
             if self._worker is not None:
                 raise RuntimeError(f"module {self.name} was already started")
             m = self.manifest
+            for event_type, fields in m.emits.items():
+                self._events.register(event_type, fields)  # EventError: a bad manifest
             self._sub = self._bus.subscribe(f"module:{m.name}", m.policy, m.queue)
             self._worker = threading.Thread(
                 target=self._run, name=f"iriskey-module-{m.name}", daemon=True
@@ -119,7 +123,10 @@ class ModuleRunner:
         if watchdog is not None:
             watchdog.join(timeout)
         if worker.is_alive():
-            return  # hung: its module is not closed (it may still be inside process())
+            # Hung during shutdown: report it; the module is not closed (it may still be
+            # inside process()). ISSUE-047.
+            self._fail("hang", f"did not stop within {timeout:g} s")
+            return
         try:
             self.module.close()
         except Exception:  # noqa: BLE001 - counted; stopping must go on
@@ -162,16 +169,31 @@ class ModuleRunner:
     def _watch(self) -> None:
         step = min(0.05, self._hang_s / 4)
         while not self._stop.wait(step):
-            since = self._busy_since
-            if since is not None and time.monotonic() - since > self._hang_s:
+            with self._lock:  # the worker clears _busy_since under the same lock
+                since = self._busy_since
+                hung = since is not None and time.monotonic() - since > self._hang_s
+            if hung:
                 self._fail("hang", f"process() longer than {self._hang_s:g} s")
                 return
+
+    def _done(self) -> bool:
+        """End of one process() call; True if the watchdog already gave up on it."""
+        with self._lock:
+            self._busy_since = None
+            return self.failed
 
     # --- the module thread --------------------------------------------------------------
 
     def _run(self) -> None:
         sub = self._sub
         assert sub is not None  # noqa: S101 - set in start()
+        if self._context is not None:
+            try:
+                self.module.open(self._context)
+            except Exception as exc:  # noqa: BLE001 - isolate the module from the camera
+                self.errors += 1
+                self._fail("exception", type(exc).__name__)
+                return
         while not self._stop.is_set():
             try:
                 frame = sub.get(timeout=GET_TIMEOUT_S)
@@ -179,18 +201,18 @@ class ModuleRunner:
                 continue
             except BusClosedError:
                 return
-            self._busy_since = time.monotonic()
+            with self._lock:
+                self._busy_since = time.monotonic()
             t0 = self._clock()
             try:
                 results = list(self.module.process(frame))
             except Exception as exc:  # noqa: BLE001 - isolate the module from the camera
                 self.errors += 1
-                self._busy_since = None
-                self._fail("exception", type(exc).__name__)
+                if not self._done():
+                    self._fail("exception", type(exc).__name__)
                 return
             elapsed = self._clock() - t0
-            self._busy_since = None
-            if self.failed:  # the watchdog gave up on this call: ignore its results
+            if self._done():  # the watchdog gave up on this call: ignore its results
                 return
             self.frames += 1
             self._times.append(elapsed)
@@ -208,18 +230,25 @@ class ModuleRunner:
                     return
 
     def _publish(self, event: object) -> bool:
-        event_type = getattr(event, "event_type", None)
-        payload = getattr(event, "payload", None)
-        if event_type not in self.manifest.emits or not isinstance(payload, Mapping):
-            self._fail("bad_event", "event not declared in the manifest")
-            return False
-        if "module" in payload:
-            self._fail("bad_event", "a module must not set the field module")
-            return False
+        """Publish one module event; any malformed object fails the module instead of
+        killing its thread (ISSUE-047)."""
         try:
-            self._events.publish(event_type, module=self.name, **payload)
+            event_type = getattr(event, "event_type", None)
+            payload = getattr(event, "payload", None)
+            if not isinstance(event_type, str) or not isinstance(payload, Mapping):
+                raise TypeError("not a ModuleEvent")
+            if event_type not in self.manifest.emits:
+                self._fail("bad_event", "event not declared in the manifest")
+                return False
+            fields = dict(payload.items())
+            if "module" in fields:
+                raise TypeError("a module must not set the field module")
+            self._events.publish(event_type, module=self.name, **fields)
         except (EventError, TypeError):
             self._fail("bad_event", "event refused by the schema")
+            return False
+        except Exception as exc:  # noqa: BLE001 - e.g. a payload whose items() raises
+            self._fail("bad_event", type(exc).__name__)
             return False
         self.events_out += 1
         return True

@@ -25,7 +25,7 @@ from iriskey.modules.frame_stats import FrameStats
 
 
 def _manifest(name: str, **kw: object) -> ModuleManifest:
-    return ModuleManifest(name=name, version="1.0", emits=frozenset({"frame_stats"}), **kw)
+    return ModuleManifest(name=name, version="1.0", emits={"tick": frozenset({"n"})}, **kw)
 
 
 class Crash(VisionModule):
@@ -58,7 +58,7 @@ class Leaky(VisionModule):
     manifest = _manifest("leaky")
 
     def process(self, frame: Frame) -> Iterator[ModuleEvent]:
-        yield ModuleEvent("frame_stats", {"pixels": frame.pixels})  # type: ignore[dict-item]
+        yield ModuleEvent("tick", {"n": frame.pixels})  # type: ignore[dict-item]
 
 
 class Undeclared(VisionModule):
@@ -176,7 +176,7 @@ def test_a_forbidden_event_stops_the_module_and_is_not_published(module: type) -
         types = cam.types()
         assert cam.failed()["reason"] == "bad_event"
     assert "camera_error" not in types
-    assert "frame_stats" not in types
+    assert "tick" not in types
 
 
 def test_stop_unsubscribes_from_the_bus() -> None:
@@ -199,3 +199,97 @@ def test_start_twice_is_refused() -> None:
         runner.start()
     runner.stop()
     events.close()
+
+
+class Unhashable(VisionModule):
+    manifest = _manifest("unhashable")
+
+    def process(self, frame: Frame) -> Iterator[ModuleEvent]:
+        yield ModuleEvent(["tick"], {})  # type: ignore[arg-type]
+
+
+def test_a_malformed_event_object_fails_the_module_instead_of_killing_the_thread() -> None:
+    """ISSUE-047: an unhashable event_type raised outside any try: no module_failed."""
+    with Camera() as cam:
+        runner = ModuleRunner(Unhashable(), cam.manager.bus, cam.bus_events)
+        runner.start()
+        _wait(lambda: runner.failed)
+        runner.stop()
+        assert cam.failed()["reason"] == "bad_event"
+
+
+class Chatty(VisionModule):
+    manifest = _manifest("chatty")
+
+    def process(self, frame: Frame) -> Iterator[ModuleEvent]:
+        for i in range(50):
+            yield ModuleEvent("tick", {"n": i})
+        if frame.index >= 5:
+            raise RuntimeError("after flooding")
+
+
+def test_module_failed_survives_a_flood_of_module_events() -> None:
+    """Architecture review: lifecycle events must never be dropped behind data events."""
+    gate = threading.Event()
+    seen: list[dict] = []
+
+    def slow(record: dict) -> None:
+        gate.wait(5)
+        seen.append(record)
+
+    events = EventBus([CallbackSink(slow)], source="test", maxsize=8)
+    source = SyntheticSource(32, 24, 200.0, realtime=True)
+    source.start()
+    manager = CaptureManager(source, FrameBus())
+    manager.start()
+    runner = ModuleRunner(Chatty(), manager.bus, events)
+    runner.start()
+    try:
+        _wait(lambda: runner.failed)
+    finally:
+        runner.stop()
+        manager.stop()
+        source.stop()
+        gate.set()
+        events.close()
+    types = [r["event_type"] for r in seen]
+    assert events.dropped > 0  # data events were dropped ...
+    assert "module_started" in types and "module_failed" in types  # ... lifecycle never
+    assert "events_dropped" in types
+
+
+class SeesContext(VisionModule):
+    manifest = _manifest("sees_context")
+    got: list = []
+
+    def open(self, ctx: object) -> None:
+        SeesContext.got.append(ctx)
+
+    def process(self, frame: Frame) -> Iterable[ModuleEvent]:
+        return ()
+
+
+def test_open_gets_the_stream_context_before_frames() -> None:
+    from iriskey.core.module import ModuleContext
+
+    SeesContext.got.clear()
+    ctx = ModuleContext(width=64, height=48, fps=200.0, profile="synthetic")
+    with Camera() as cam:
+        runner = ModuleRunner(SeesContext(), cam.manager.bus, cam.bus_events, context=ctx)
+        runner.start()
+        _wait(lambda: runner.frames > 2)
+        runner.stop()
+    assert SeesContext.got == [ctx]
+
+
+def test_a_module_that_hangs_during_stop_is_reported() -> None:
+    """ISSUE-047 (L3): stop() returned with neither module_failed nor module_stopped."""
+    Hang.release.clear()
+    with Camera() as cam:
+        runner = ModuleRunner(Hang(), cam.manager.bus, cam.bus_events, hang_timeout_s=30)
+        runner.start()
+        _wait(lambda: runner._busy_since is not None)
+        runner.stop(timeout=0.2)
+        Hang.release.set()
+        failed = cam.failed()
+    assert failed["reason"] == "hang"

@@ -30,8 +30,9 @@ from iriskey.sinks.jsonl import JsonlSink
 def test_schema_is_v1_and_every_event_declares_its_fields() -> None:
     assert SCHEMA == "iriskey.event/v1"
     assert set(EVENT_FIELDS) == EVENT_NAMES
-    for name in ("module_started", "module_stopped", "module_failed", "frame_stats"):
+    for name in ("module_started", "module_stopped", "module_failed", "events_dropped"):
         assert name in EVENT_NAMES
+    assert "frame_stats" not in EVENT_NAMES  # declared by its module (P4-T4 rule)
 
 
 def test_envelope_is_unchanged_from_v0() -> None:
@@ -87,7 +88,9 @@ def test_error_text_is_cut_not_refused() -> None:
 
 
 def _bus(*sinks: object, maxsize: int = 100) -> EventBus:
-    return EventBus(list(sinks), source="test", maxsize=maxsize)  # type: ignore[arg-type]
+    bus = EventBus(list(sinks), source="test", maxsize=maxsize)  # type: ignore[arg-type]
+    bus.register("frame_stats", frozenset({"frame_index", "mean", "std", "frames"}))
+    return bus
 
 
 def test_bus_delivers_to_every_sink_in_order() -> None:
@@ -190,3 +193,51 @@ def test_jsonl_sink_tightens_an_existing_file(tmp_path: Path) -> None:
     JsonlSink(path).close()
     if os.name == "posix":
         assert path.stat().st_mode & 0o777 == 0o600
+
+
+# --- review fixes (ISSUE-047) -------------------------------------------------------
+
+
+def test_huge_integers_are_refused() -> None:
+    """A 2048-bit IrisCode packed into one int must not pass (code review M2)."""
+    code = int.from_bytes(b"\x01" * 256, "big")
+    with pytest.raises(EventError):
+        EventWriter(io.StringIO()).emit("camera_stopped", exit_code=0, frames=code)
+    EventWriter(io.StringIO()).emit("camera_stopped", exit_code=0, frames=2**63 - 1)
+
+
+def test_close_never_blocks_on_a_stuck_sink() -> None:
+    """Code review M3: close() blocked forever when the queue was full and the sink stuck."""
+    stuck = threading.Event()
+
+    def never(_: dict) -> None:
+        stuck.wait(10)
+
+    bus = _bus(CallbackSink(never), maxsize=2)
+    for i in range(20):
+        bus.publish("module_started", module=f"m{i}", version="1", policy="latest", budget_ms=1.0)
+    t0 = time.monotonic()
+    bus.close(timeout=0.3)
+    assert time.monotonic() - t0 < 2.0
+    stuck.set()
+
+
+def test_module_event_types_are_registered_on_the_bus() -> None:
+    seen: list[dict] = []
+    bus = _bus(CallbackSink(seen.append))
+    bus.register("pupil_lost", frozenset({"frames"}))
+    bus.register("pupil_lost", frozenset({"frames"}))  # same again: fine
+    with pytest.raises(EventError):
+        bus.register("pupil_lost", frozenset({"other"}))  # a different schema: refused
+    with pytest.raises(EventError):
+        bus.register("camera_error", frozenset({"x"}))  # a core event: refused
+    bus.publish("pupil_lost", module="m", frames=3)
+    with pytest.raises(EventError):
+        bus.publish("pupil_lost", module="m", pixels=1)
+    bus.close()
+    assert seen[0]["payload"] == {"module": "m", "frames": 3}
+
+
+def test_module_events_are_unknown_to_the_synchronous_writer() -> None:
+    with pytest.raises(EventError):
+        EventWriter(io.StringIO()).emit("frame_stats", frames=1)

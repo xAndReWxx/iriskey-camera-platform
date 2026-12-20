@@ -15,6 +15,13 @@ float, bool, None), finite, and text is short and printable: arrays, bytes, list
 dicts and long strings are refused, so no image, template (IrisCode) or frame data can
 leave in an event (rule 6, gate S9). Only ``error`` texts are cut instead of refused.
 
+Module event types (e.g. ``frame_stats``) are not listed here: each module declares
+its events and their fields in its manifest, and the ``ModuleRunner`` registers them on
+the ``EventBus`` (``EventBus.register``). A new module therefore never edits this file
+(P4-T4). A module event type cannot reuse a core name, and every module event gets the
+field ``module``. Integers must fit in 64 bits (a template packed into one big int is
+refused).
+
 Two ways to emit:
 
 - ``EventWriter.emit()``: synchronous, for the main thread (the runner, the supervisor).
@@ -23,7 +30,9 @@ Two ways to emit:
   writer thread hands it to the sinks (stream, ``JsonlSink``, ``CallbackSink``). A full
   queue drops the event and counts it; the count is reported later as
   ``events_dropped``. So a slow stdout or disk never blocks the camera (ISSUE-029,
-  the ISSUE-023 failure mode).
+  the ISSUE-023 failure mode). Core events (lifecycle and errors, e.g.
+  ``module_failed``) use their own lane, which is delivered first and is not shared
+  with module data events, so a chatty module cannot push them out (ISSUE-047).
 """
 
 from __future__ import annotations
@@ -31,12 +40,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
-import queue
 import re
 import secrets
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Protocol, TextIO
 
@@ -44,6 +53,8 @@ SCHEMA = "iriskey.event/v1"
 MAX_TEXT = 200
 CUT_FIELDS = frozenset({"error"})  # cut to MAX_TEXT instead of refused
 FIELD_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+INT_MIN, INT_MAX = -(2**63), 2**63 - 1
+CORE_LANE_SIZE = 4096  # lifecycle/error events: far more than a session emits
 
 _MODULE = frozenset({"module"})
 EVENT_FIELDS: Mapping[str, frozenset[str]] = {
@@ -70,7 +81,6 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     "module_stopped": _MODULE
     | {"frames", "events", "overruns", "errors", "bus_dropped", "processing_p95_ms"},
     "module_failed": _MODULE | {"reason", "error", "frames"},
-    "frame_stats": _MODULE | {"frame_index", "mean", "std", "frames"},
     "events_dropped": frozenset({"count"}),
 }
 EVENT_NAMES = frozenset(EVENT_FIELDS)
@@ -84,8 +94,12 @@ class EventError(ValueError):
 
 
 def _clean(name: str, value: object) -> Scalar:
-    if value is None or isinstance(value, bool | int):
-        return value  # type: ignore[return-value]
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if not INT_MIN <= value <= INT_MAX:
+            raise EventError(f"field {name} must fit in 64 bits")
+        return int(value)
     if isinstance(value, float):
         if not math.isfinite(value):
             raise EventError(f"field {name} must be a finite number")
@@ -100,8 +114,16 @@ def _clean(name: str, value: object) -> Scalar:
     raise EventError(f"field {name} must be str, int, float, bool or None, not {type(value)}")
 
 
-def check_payload(event_type: str, payload: Mapping[str, object]) -> dict[str, Scalar]:
-    allowed = EVENT_FIELDS.get(event_type) if isinstance(event_type, str) else None
+def check_payload(
+    event_type: str,
+    payload: Mapping[str, object],
+    extra: Mapping[str, frozenset[str]] | None = None,
+) -> dict[str, Scalar]:
+    allowed = None
+    if isinstance(event_type, str):
+        allowed = EVENT_FIELDS.get(event_type)
+        if allowed is None and extra is not None:
+            allowed = extra.get(event_type)
     if allowed is None:
         raise EventError(f"unknown event {event_type!r}")
     clean: dict[str, Scalar] = {}
@@ -213,9 +235,6 @@ class StreamSink:
         return None
 
 
-_STOP = object()
-
-
 class EventBus:
     """Bounded, non-blocking event queue with a writer thread (see module docstring)."""
 
@@ -232,10 +251,15 @@ class EventBus:
             raise ValueError("maxsize must be >= 1")
         self._sinks = list(sinks)
         self._id = _Identity(source, run_id, attempt)
-        self._queue: queue.Queue[object] = queue.Queue(maxsize)
-        self._lock = threading.Lock()
+        self._maxsize = maxsize
+        self._core: deque[Record] = deque()  # lifecycle and errors: delivered first
+        self._data: deque[Record] = deque()  # module data events
+        self._extra: dict[str, frozenset[str]] = {}
+        self._cond = threading.Condition()
         self._closed = False
         self.dropped = 0
+        self.dropped_after_close = 0
+        self.lost_on_close = 0
         self._reported_drops = 0
         self.sink_errors = 0
         self._thread = threading.Thread(target=self._loop, name="iriskey-events", daemon=True)
@@ -254,53 +278,91 @@ class EventBus:
             maxsize=maxsize,
         )
 
+    def register(self, event_type: str, fields: frozenset[str]) -> None:
+        """Allow a module event type with these payload fields (plus ``module``).
+        A core name, or the same name with other fields, is refused."""
+        if not isinstance(event_type, str) or not FIELD_RE.fullmatch(event_type):
+            raise EventError(f"event name {event_type!r} is not allowed")
+        if event_type in EVENT_FIELDS:
+            raise EventError(f"{event_type!r} is a core event")
+        if not isinstance(fields, frozenset) or not all(
+            isinstance(f, str) and FIELD_RE.fullmatch(f) for f in fields
+        ):
+            raise EventError("fields must be a frozenset of field names")
+        full = fields | {"module"}
+        with self._cond:
+            known = self._extra.get(event_type)
+            if known is not None and known != full:
+                raise EventError(f"{event_type!r} is already registered with other fields")
+            self._extra[event_type] = full
+
     def publish(self, event_type: str, /, **payload: object) -> None:
         """Check the event now (raises ``EventError``), queue it, never block."""
-        record = self._id.record(event_type, check_payload(event_type, payload))
-        with self._lock:
+        with self._cond:
+            extra = dict(self._extra)
+        record = self._id.record(event_type, check_payload(event_type, payload, extra))
+        core = event_type in EVENT_FIELDS
+        with self._cond:
             if self._closed:
                 self.dropped += 1
+                self.dropped_after_close += 1
                 return
-            try:
-                self._queue.put_nowait(record)
-            except queue.Full:
+            lane, limit = (self._core, CORE_LANE_SIZE) if core else (self._data, self._maxsize)
+            if len(lane) >= limit:
                 self.dropped += 1
+                return
+            lane.append(record)
+            self._cond.notify()
 
     def _deliver(self, record: Record) -> None:
         for sink in self._sinks:
             try:
                 sink.write(record)
             except Exception:  # noqa: BLE001 - one bad sink never stops the others
-                with self._lock:
+                with self._cond:
                     self.sink_errors += 1
 
     def _report_drops(self) -> None:
-        with self._lock:
-            new = self.dropped - self._reported_drops
-            self._reported_drops = self.dropped
+        with self._cond:
+            new = self.dropped - self.dropped_after_close - self._reported_drops
+            self._reported_drops += max(new, 0)
         if new > 0:
             self._deliver(self._id.record("events_dropped", {"count": new}))
 
     def _loop(self) -> None:
         while True:
-            item = self._queue.get()
-            if item is _STOP:
-                self._report_drops()
-                return
+            with self._cond:
+                while not (self._core or self._data or self._closed):
+                    self._cond.wait()
+                if self._core:
+                    record = self._core.popleft()
+                elif self._data:
+                    record = self._data.popleft()
+                else:  # closed and empty
+                    record = None
             self._report_drops()
-            self._deliver(item)  # type: ignore[arg-type]
+            if record is None:
+                return
+            self._deliver(record)
 
     def close(self, timeout: float = 5.0) -> None:
-        """Deliver what is queued, stop the writer thread, close the sinks. Idempotent."""
-        with self._lock:
+        """Deliver what is queued (at most ``timeout`` s), stop the writer, close the
+        sinks. Never blocks longer than ``timeout``: if a sink is stuck, the rest is
+        counted in ``lost_on_close`` and the sinks are left open (the writer may still
+        be inside one). Idempotent."""
+        with self._cond:
             if self._closed:
                 return
             self._closed = True
-        self._queue.put(_STOP)  # blocks only if full: the writer is draining it
+            self._cond.notify_all()
         self._thread.join(timeout)
+        if self._thread.is_alive():
+            with self._cond:
+                self.lost_on_close = len(self._core) + len(self._data)
+            return
         for sink in self._sinks:
             try:
                 sink.close()
             except Exception:  # noqa: BLE001 - closing must not raise
-                with self._lock:
+                with self._cond:
                     self.sink_errors += 1
