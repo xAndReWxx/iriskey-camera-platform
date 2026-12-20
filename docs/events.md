@@ -1,14 +1,22 @@
-# Events (v0)
+# Events (v1)
 
-Written by `src/iriskey/core/events.py`, one JSON object per line on stdout (P1-T8).
-The envelope already has the shape planned for schema v1 (P4-T3); P4-T3 adds schema
-validation, the EventBus and sinks (JSONL file, callbacks).
+Written by `src/iriskey/core/events.py`, one JSON object per line (stdout by default;
+P1-T8). Schema v1 (P4-T3) keeps the v0 envelope and adds a field list per event:
+**unknown event types and unknown payload fields are refused** (`EVENT_FIELDS`). A new
+event type is one new entry there; the envelope never changes.
+
+- `EventWriter.emit()`: synchronous, main thread (runner, supervisor).
+- `EventBus.publish()`: capture thread and module threads. Checked in the caller's
+  thread, then a bounded queue and a writer thread deliver it to the sinks: the stream
+  (stdout), `JsonlSink` (`src/iriskey/sinks/jsonl.py`, file mode 0600, no symlinks) and
+  `CallbackSink` (in-process). A full queue drops the event; the count follows as
+  `events_dropped`. A slow sink never blocks the camera.
 
 ## Envelope
 
 | Key | Type | Meaning |
 |---|---|---|
-| `schema` | str | `iriskey.event/v0` |
+| `schema` | str | `iriskey.event/v1` (v0 had the same envelope) |
 | `event_type` | str | one of the names below |
 | `event_id` | str | 32 hex characters, unique per event |
 | `ts_wall` | str | UTC, ISO-8601 with `Z` |
@@ -19,7 +27,8 @@ validation, the EventBus and sinks (JSONL file, callbacks).
 | `payload` | object | the fields below; **scalars only** (str, int, float, bool, null) |
 
 No event may carry an image, template, frame data, a path or a subject name (rule 6,
-gate S9): arrays, bytes, lists and dicts are refused by the writer.
+gate S9): arrays, bytes, lists, dicts, non-finite numbers and text longer than 200
+characters are refused (only `error` texts are cut to 200 characters).
 
 ## Events
 
@@ -40,10 +49,14 @@ gate S9): arrays, bytes, lists and dicts are refused by the writer.
 | `process_restarted` | `attempt`, `exit_code`, `delay_s` | the supervisor starts the child again |
 | `supervisor_stopped` | `reason` (`child_exited`, `too_many_restarts`, `interrupted`), `exit_code`, (`restarts`, `window_s`) | the supervisor ends |
 
+| `module_started` | `module`, `version`, `policy`, `budget_ms` | a vision module's runner started (P4-T2) |
+| `module_stopped` | `module`, `frames`, `events`, `overruns`, `errors`, `bus_dropped`, `processing_p95_ms` | the runner stopped normally |
+| `module_failed` | `module`, `reason` (`exception`, `hang`, `budget`, `bad_event`), `error`, `frames` | the module was stopped; the camera keeps running |
+| `frame_stats` | `module`, `frame_index`, `mean`, `std`, `frames` | module `frame_stats`: Y-plane level every N frames |
+| `events_dropped` | `count` | the EventBus queue was full; this many events were lost |
+
 Exit codes: `src/iriskey/app/exit_codes.py` (decision A14).
 
-## Known limits of v0
-- `emit()` is synchronous and for the main thread only. Events from the capture thread
-  or module threads (`frames_dropped`, `module_failed`) need the bounded queue and
-  writer thread of P4-T3 first.
-- No schema file yet; the field lists above are the contract until P4-T3.
+## Known limits
+- Fields are checked by name and type (scalar), not by value range; required fields are
+  not enforced (emitters are in this repo and covered by tests).

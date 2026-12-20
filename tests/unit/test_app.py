@@ -64,17 +64,17 @@ def _names(stream: io.StringIO) -> list[object]:
 def test_events_are_json_lines_with_version_and_scalars_only() -> None:
     out = io.StringIO()
     writer = EventWriter(out, source="test")
-    writer.emit("camera_error", reason="failed", error="SourceFailedError: x\nnew line", n=3)
+    writer.emit("camera_error", reason="failed", error="SourceFailedError: x\nnew line")
     writer.emit("camera_stopped", exit_code=3)
     first, second = (json.loads(x) for x in out.getvalue().splitlines())
-    assert first["schema"] == "iriskey.event/v0" and first["event_type"] == "camera_error"
+    assert first["schema"] == "iriskey.event/v1" and first["event_type"] == "camera_error"
     assert first["source"] == "test" and first["attempt"] == 0
     assert first["payload"]["error"] == "SourceFailedError: xnew line"  # non-printable removed
     assert first["run_id"] == second["run_id"] and first["event_id"] != second["event_id"]
     assert str(first["ts_wall"]).endswith("Z") and isinstance(first["ts_mono_ns"], int)
-    # Payload keys can never collide with the envelope (they live under "payload").
-    writer.emit("camera_error", schema="x", event_type="y")
-    assert json.loads(out.getvalue().splitlines()[-1])["event_type"] == "camera_error"
+    # v1: fields not declared for the event (e.g. envelope names) are refused.
+    with pytest.raises(EventError):
+        writer.emit("camera_error", schema="x", event_type="y")
 
 
 @pytest.mark.parametrize(
