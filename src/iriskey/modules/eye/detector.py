@@ -26,7 +26,7 @@ of ``tests/fixtures/synth_eye.py`` is an upper bound, not real performance.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -56,6 +56,7 @@ class PupilResult:
     angle: float  # degrees, direction of the major axis, 0..180
     coverage: float  # share of rays with an accepted edge point
     contrast: float  # outside level - pupil level (grey levels)
+    edge_blur_px: float  # Gaussian sigma of the pupil edge (optics + motion), px
 
     @property
     def diameter(self) -> float:
@@ -125,9 +126,27 @@ class PupilDetector:
 
     # --- 3. + 4. sub-pixel edge and robust fit ------------------------------------------
 
-    def detect(self, y: np.ndarray) -> PupilResult | None:
+    def detect(
+        self, y: np.ndarray, region: tuple[int, int, int, int] | None = None
+    ) -> PupilResult | None:
+        """The pupil in ``y``, or None. ``region`` = (x0, y0, x1, y1): search only there
+        (the tracker's window around the last pupil); the result is in frame
+        coordinates either way."""
         if y.ndim != 2 or y.dtype != np.uint8:
             raise ValueError("detect() takes a 2-D uint8 Y plane")
+        if region is not None:
+            h, w = y.shape
+            rx0, ry0 = max(0, int(region[0])), max(0, int(region[1]))
+            rx1, ry1 = min(w, int(region[2])), min(h, int(region[3]))
+            if rx1 - rx0 < self.min_d * 2 or ry1 - ry0 < self.min_d * 2:
+                return None
+            found = self._detect(y[ry0:ry1, rx0:rx1])
+            if found is None:
+                return None
+            return replace(found, cx=found.cx + rx0, cy=found.cy + ry0)
+        return self._detect(y)
+
+    def _detect(self, y: np.ndarray) -> PupilResult | None:
         cand = self._candidate(y)
         if cand is None:
             return None
@@ -192,6 +211,11 @@ class PupilDetector:
             return None
         major, minor = (a, b) if a >= b else (b, a)
         coverage = float(keep.sum() / RAYS)
+        # Edge width: a Gaussian step of height C has a peak slope C / (sigma sqrt(2 pi));
+        # the detector's own smoothing is removed in quadrature.
+        slope = float(np.median(d1[keep]))
+        sigma = contrast / (slope * math.sqrt(2 * math.pi)) if slope > 0 else math.inf
+        edge_blur = math.sqrt(max(0.0, sigma**2 - SMOOTH_SIGMA**2))
         if coverage < MIN_COVERAGE or minor < MIN_AXIS_RATIO * major:
             return None
         angle = ang if a >= b else ang + 90.0
@@ -202,6 +226,7 @@ class PupilDetector:
             minor=float(minor),
             angle=float(angle % 180.0),
             coverage=coverage,
+            edge_blur_px=round(edge_blur, 2),
             contrast=round(contrast, 1),
         )
 

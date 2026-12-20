@@ -97,3 +97,22 @@ def test_a_flat_frame_gives_none() -> None:
 def test_refuses_non_y_frames() -> None:
     with pytest.raises(ValueError):
         DET.detect(np.zeros((10, 10, 3), np.uint8))
+
+
+def test_a_region_search_gives_the_same_pupil_in_frame_coordinates() -> None:
+    img, truth = make_eye(EyeParams(pupil_center=(700.4, 400.6)))
+    full = DET.detect(img)
+    part = DET.detect(img, region=(600, 300, 820, 520))
+    assert full is not None and part is not None
+    assert part.cx == pytest.approx(full.cx, abs=0.05)
+    assert part.cy == pytest.approx(full.cy, abs=0.05)
+    assert DET.detect(img, region=(0, 0, 200, 200)) is None  # no pupil there
+
+
+@pytest.mark.parametrize(
+    ("blur", "low", "high"), [(0.8, 0.4, 1.3), (2.0, 1.6, 2.6), (3.0, 2.5, 3.6)]
+)
+def test_edge_blur_estimates_the_blur(blur: float, low: float, high: float) -> None:
+    img, _ = make_eye(EyeParams(blur_sigma=blur, noise_sigma=1.0, glints=()))
+    r = DET.detect(img)
+    assert r is not None and low <= r.edge_blur_px <= high

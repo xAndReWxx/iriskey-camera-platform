@@ -1,0 +1,123 @@
+"""P5-T4: ``IrisQuality``: is this frame good enough for iris recognition?
+
+Measured around a found pupil (numbers only):
+
+- ``iris_px``: iris diameter. ``RAYS`` rays from the pupil centre; on each, the iris
+  border is the strongest step up from a wide "before" window to a wide "after" window
+  (``STEP_WINDOW_PX`` each side), so iris texture and small glints do not count as the
+  border. The diameter is twice the median border radius of the rays within 45° of
+  horizontal (lids usually cover the top and bottom, not the sides).
+- ``occlusion``: share of the iris ring (pupil edge → iris border) hidden on average
+  over all rays: a ray whose border comes early (a lid's skin) is partly hidden.
+- ``edge_blur_px``: blur of the pupil edge (from the detector: optics + motion).
+- ``glint_fraction``: share of the iris disc that is saturated-bright (reflections).
+- ``pupil_iris_ratio``: pupil / iris diameter (very small or very large pupils hide or
+  squeeze the iris pattern).
+
+Pass when every value is inside its limit; otherwise the reasons are named
+(``iris_small``, ``blur``, ``occluded``, ``pupil_ratio``, ``glints``, ``no_pupil``,
+``no_iris``). Limits are starting values for the rig (iris ≈ 166 px at 12.5 cm,
+``docs/reports/p2-t3.md``), to be tuned on real eyes in Sprint 7.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from iriskey.modules.eye.detector import PupilResult
+
+RAYS = 72
+STEP_PX = 0.5
+STEP_WINDOW_PX = 6.0
+MAX_IRIS_RADIUS_PX = 160.0
+GLINT_LEVEL = 230
+
+MIN_IRIS_PX = 120.0
+MAX_EDGE_BLUR_PX = 2.5
+MAX_OCCLUSION = 0.3
+PUPIL_IRIS_RATIO = (0.2, 0.7)
+MAX_GLINT_FRACTION = 0.02
+
+
+@dataclass(frozen=True)
+class QualityResult:
+    passed: bool
+    reasons: tuple[str, ...]
+    iris_px: float | None = None
+    edge_blur_px: float | None = None
+    occlusion: float | None = None
+    pupil_iris_ratio: float | None = None
+    glint_fraction: float | None = None
+
+
+class IrisQuality:
+    def __init__(self) -> None:
+        angles = np.linspace(0, 2 * np.pi, RAYS, endpoint=False)
+        self._cos = np.cos(angles).astype(np.float32)
+        self._sin = np.sin(angles).astype(np.float32)
+        self._side = np.abs(self._cos) >= math.cos(math.radians(45))
+
+    def assess(self, y: np.ndarray, pupil: PupilResult | None) -> QualityResult:
+        if pupil is None:
+            return QualityResult(False, ("no_pupil",))
+        rp = pupil.diameter / 2
+        h, w = y.shape
+        r_max = MAX_IRIS_RADIUS_PX
+        x0, y0 = max(0, int(pupil.cx - r_max - 2)), max(0, int(pupil.cy - r_max - 2))
+        x1, y1 = min(w, int(pupil.cx + r_max + 3)), min(h, int(pupil.cy + r_max + 3))
+        roi = cv2.GaussianBlur(y[y0:y1, x0:x1].astype(np.float32), (0, 0), 1.5)
+        t = np.arange(rp + 2.0, r_max, STEP_PX, dtype=np.float32)
+        win = int(STEP_WINDOW_PX / STEP_PX)
+        if len(t) < 2 * win + 2:
+            return QualityResult(False, ("no_iris",))
+        mx = (pupil.cx - x0) + self._cos[:, None] * t[None, :]
+        my = (pupil.cy - y0) + self._sin[:, None] * t[None, :]
+        prof = cv2.remap(roi, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        csum = np.concatenate([np.zeros((RAYS, 1), np.float32), np.cumsum(prof, axis=1)], 1)
+        j = np.arange(win, len(t) - win)
+        before = (csum[:, j] - csum[:, j - win]) / win
+        after = (csum[:, j + win] - csum[:, j]) / win
+        step = after - before
+        best = np.argmax(step, axis=1)
+        border = t[j[best]]
+        rise = step[np.arange(RAYS), best]
+        good = rise > 15.0
+        side = good & self._side
+        if side.sum() < 4:
+            return QualityResult(False, ("no_iris",), edge_blur_px=pupil.edge_blur_px)
+        r_iris = float(np.median(border[side]))
+        iris_px = 2 * r_iris
+        ring = max(1.0, r_iris - rp)
+        hidden = np.clip((r_iris - border) / ring, 0.0, 1.0)
+        hidden = np.where(good, np.where(border < 0.9 * r_iris, hidden, 0.0), 1.0)
+        occlusion = float(hidden.mean())
+        # glints: saturated pixels inside the iris disc
+        yy, xx = np.ogrid[y0:y1, x0:x1]
+        disc = (xx - pupil.cx) ** 2 + (yy - pupil.cy) ** 2 <= r_iris**2
+        area = int(disc.sum())
+        glint = float((y[y0:y1, x0:x1][disc] >= GLINT_LEVEL).sum() / max(1, area))
+        ratio = pupil.diameter / iris_px
+        reasons = []
+        if iris_px < MIN_IRIS_PX:
+            reasons.append("iris_small")
+        if pupil.edge_blur_px > MAX_EDGE_BLUR_PX:
+            reasons.append("blur")
+        if occlusion > MAX_OCCLUSION:
+            reasons.append("occluded")
+        if not PUPIL_IRIS_RATIO[0] <= ratio <= PUPIL_IRIS_RATIO[1]:
+            reasons.append("pupil_ratio")
+        if glint > MAX_GLINT_FRACTION:
+            reasons.append("glints")
+        return QualityResult(
+            passed=not reasons,
+            reasons=tuple(reasons),
+            iris_px=round(iris_px, 1),
+            edge_blur_px=pupil.edge_blur_px,
+            occlusion=round(occlusion, 3),
+            pupil_iris_ratio=round(ratio, 3),
+            glint_fraction=round(glint, 4),
+        )
