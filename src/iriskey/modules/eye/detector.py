@@ -156,7 +156,8 @@ class PupilDetector:
         rows = np.arange(RAYS)
         d0, d1, d2 = deriv[rows, i - 1], deriv[rows, i], deriv[rows, i + 1]
         denom = d0 - 2 * d1 + d2
-        frac = np.where(np.abs(denom) > 1e-6, 0.5 * (d0 - d2) / denom, 0.0)
+        safe = np.abs(denom) > 1e-6
+        frac = np.divide(0.5 * (d0 - d2), denom, out=np.zeros_like(denom), where=safe)
         edge_r = t[i] + np.clip(frac, -0.5, 0.5) * STEP
         # level just outside the edge (2..6 px) on each ray
         window = np.arange(int(2 / STEP), int(6 / STEP))
