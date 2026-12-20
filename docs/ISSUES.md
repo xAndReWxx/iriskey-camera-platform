@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-048 — SIGKILL of a streaming camera process can wedge the ISP driver until reboot
+- Date: 2026-12-20 · Sprint/Task: S5 gate (Pi) · Severity: high (Pi needs a reboot) · Status: workaround
+- Symptom (physical camera, Sprint 5 gate, second run): 9 failed / 6 errors, every camera test "busy"; a test child process (camera holder) stayed as a zombie with its `CameraManager` thread in state D. Kernel: `task:CameraManager state:D … vb2_wait_for_all_buffers ← bcm2835_isp_node_stop_streaming ← vb2_core_queue_release ← v4l2_release ← do_exit ← get_signal`. A later `rpicam-hello` and pytest also hung in state D. The first gate run the same evening passed (910 tests).
+- Root cause: kernel driver (`bcm2835_isp` / videobuf2): when a process that is streaming is killed, the release path waits for ISP buffers that never come back. Intermittent. Triggered by `tests/hw/test_camera_ownership.py::test_ten_open_read_kill_cycles_never_report_busy`, which sends SIGKILL to a camera holder mid-stream (3 times per run). Not caused by IrisKey code (the process was SIGKILLed); a process in state D cannot be killed: only a reboot frees the camera.
+- Fix / workaround: SIGKILL cycles are opt-in (`IRISKEY_HW_SIGKILL=1`, run right after a reboot); the routine gate uses SIGINT/SIGTERM only (both close the camera cleanly through `owned_camera`). The service (P10-T1) must never stop the camera with SIGKILL (`KillMode`/`TimeoutStopSec` long enough for a clean close, A14). Report upstream if it repeats.
+- Regression test: n/a (kernel driver); the opt-in test above documents it.
+- Evidence: physical camera.
+
 ### ISSUE-047 — Sprint 5 gate review: module/event robustness gaps
 - Date: 2026-12-20 · Sprint/Task: S5/P4-T2, P4-T3 (code + architecture review) · Severity: medium · Status: fixed (L2, arch 7–9 open, see below)
 - Symptom (review, code reading; synthetic regression tests):
