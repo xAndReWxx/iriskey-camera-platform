@@ -57,9 +57,11 @@ from iriskey.camera.ownership import (
 )
 from iriskey.camera.source import CameraSource, SourceError, SourceFailedError
 from iriskey.core.bus import FrameBus
-from iriskey.core.events import EventWriter
+from iriskey.core.events import EventBus, EventWriter
 from iriskey.core.frame import Frame
+from iriskey.core.module_runner import ModuleRunner
 from iriskey.core.recording import error_text
+from iriskey.modules import load_module_class
 from iriskey.sinks.burst import DEFAULT_MAX_SECONDS as MAX_BURST_SECONDS
 from iriskey.sinks.burst import Burst, RawBurstRecorder
 from iriskey.sinks.datadir import DataDir, DataDirError
@@ -133,6 +135,8 @@ class Runner:
         self._video: VideoRecorder | None = None
         self._preview: PreviewStream | None = None
         self._burst: Burst | None = None
+        self._modules: list[ModuleRunner] = []
+        self._module_events: EventBus | None = None
 
     # --- checks before the camera opens -------------------------------------------------
 
@@ -261,8 +265,32 @@ class Runner:
         self._events.emit("storage_error", error=error_text(exc))
         return EXIT_STORAGE
 
+    def _start_modules(self, manager: CaptureManager) -> None:
+        """P4-T2: every enabled module on its own thread and bus subscription. Its events
+        go through an EventBus on the same stream (never blocking the camera)."""
+        enabled = self._config.enabled_modules
+        if not enabled:
+            return
+        self._module_events = EventBus.for_writer(self._events)
+        for entry in enabled:
+            module = load_module_class(entry.name)(entry.settings)
+            runner = ModuleRunner(module, manager.bus, self._module_events)
+            runner.start()
+            self._modules.append(runner)
+
+    def _stop_modules(self) -> None:
+        runners, self._modules = self._modules, []
+        try:
+            for runner in runners:
+                runner.stop()
+        finally:
+            bus, self._module_events = self._module_events, None
+            if bus is not None:
+                bus.close()  # module events are written before camera_stopped
+
     def _work(self, manager: CaptureManager, data: DataDir | None, request: RunRequest) -> int:
         cfg = self._config
+        self._start_modules(manager)
         recorder = None
         if request.burst_seconds is not None:
             assert data is not None  # noqa: S101 - needs_data
@@ -356,7 +384,14 @@ class Runner:
         )
 
     def _finish(self, manager: CaptureManager) -> None:
-        """Stop every sink, then the manager; each step runs even if one before failed."""
+        """Stop the modules and every sink, then the manager; each step runs even if one
+        before failed."""
+        try:
+            self._stop_modules()
+        finally:
+            self._finish_sinks(manager)
+
+    def _finish_sinks(self, manager: CaptureManager) -> None:
         try:
             burst, self._burst = self._burst, None
             if burst is not None:

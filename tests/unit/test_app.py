@@ -213,6 +213,32 @@ def test_run_for_seconds_exits_zero(tmp_path: Path) -> None:
     assert _events(out)[-1]["exit_code"] == EXIT_OK
 
 
+def test_enabled_modules_run_beside_the_camera(tmp_path: Path) -> None:
+    """P4-T2: a module enabled in config starts after the camera and stops before it."""
+    from iriskey.app.config import parse_config
+
+    modules = parse_config(
+        {"modules": {"frame_stats": {"enabled": True, "settings": {"every_n": 5}}}}
+    ).modules
+    out = io.StringIO()
+    code = _runner(tmp_path, out, _synthetic, modules=modules).run(RunRequest(seconds=0.4))
+    assert code == EXIT_OK
+    names = _names(out)
+    assert names[0] == "camera_started" and names[-1] == "camera_stopped"
+    assert names[1] == "module_started" and names[-2] == "module_stopped"
+    assert "frame_stats" in names
+    assert _find(out, "module_stopped")["frames"] > 5
+
+
+def test_disabled_modules_do_not_run(tmp_path: Path) -> None:
+    from iriskey.app.config import parse_config
+
+    modules = parse_config({"modules": {"frame_stats": {"enabled": False}}}).modules
+    out = io.StringIO()
+    _runner(tmp_path, out, _synthetic, modules=modules).run(RunRequest(seconds=0.2))
+    assert _names(out) == ["camera_started", "camera_stopped"]
+
+
 def test_simulated_camera_loss_emits_camera_error_and_exit_3(tmp_path: Path) -> None:
     out = io.StringIO()
     code = _runner(tmp_path, out, _synthetic).run(RunRequest(seconds=5, simulate_loss_after=10))
