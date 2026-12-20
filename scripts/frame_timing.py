@@ -198,6 +198,8 @@ def measure(
             result["latency_ms"] = vars(latency_stats(delays.tolist()))
         else:
             result["latency_clock"] = "different clocks: latency not reported"
+            if workload is not None:
+                result["workload"]["end_latency_ms"] = None  # same clock rule (ISSUE-045)
     return result
 
 

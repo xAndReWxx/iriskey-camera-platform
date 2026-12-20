@@ -291,3 +291,20 @@ def test_the_summary_names_the_g1_task_and_workload(capsys: pytest.CaptureFixtur
 def test_an_fps_above_the_mode_is_refused_before_the_camera_opens() -> None:
     with pytest.raises(SystemExit):
         ft.main(["--profile", "eye-120", "--fps", "200"])
+
+
+def test_workload_end_latency_needs_the_same_clock() -> None:
+    """ISSUE-045: end latency is reported only when SensorTimestamp is our clock."""
+    source = SyntheticSource(64, 48, fps=100.0, realtime=True)
+    result = ft.measure(
+        source,
+        _own,
+        seconds=0.3,
+        warmup=0.0,
+        sampler=_sampler(),
+        clock=lambda: 10**18,  # a different clock: delays far outside (0, 1 s)
+        workload=("noop", lambda _p: None),
+    )
+    assert result["latency_ms"] is None
+    assert result["workload"]["end_latency_ms"] is None
+    assert result["workload"]["processing_ms"] is not None

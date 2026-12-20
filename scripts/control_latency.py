@@ -1,4 +1,4 @@
-"""P2-T2: control latency — sensor frames until ExposureTime, AnalogueGain and
+"""P2-T2: control latency â€” sensor frames until ExposureTime, AnalogueGain and
 LensPosition take effect (Sprint 3; libcamera has no sensor delays for imx708_noir,
 ISSUE-006).
 
@@ -125,6 +125,7 @@ def measure(
     hook = _FirstValues(collector)
     sampler = sampler or SystemSampler()
     plan: list[tuple[str, float, ControlRequest]] = []
+    restores: dict[str, Any] = {}
     errors: list[str] = []
     stats = None
     try:
@@ -145,7 +146,7 @@ def measure(
                     finally:
                         restore = base.get(key, hook.values.get(key))
                         if restore is not None:  # back to the base (or the profile's) value
-                            manager.set_controls({key: restore})
+                            restores[key] = manager.set_controls({key: restore})
                             time.sleep(settle_s)
             except Exception as exc:  # noqa: BLE001 - recorded; cleanup below
                 errors.append(_error_name(exc))
@@ -190,7 +191,10 @@ def measure(
         for n, (value, request) in enumerate(mine):
             if request.after_index is None or request.after_ts_ns is None:
                 continue
-            nxt = mine[n + 1][1].after_index if n + 1 < len(mine) else None
+            if n + 1 < len(mine):
+                nxt = mine[n + 1][1].after_index
+            else:  # the last step ends where the base value is restored (ISSUE-044)
+                nxt = restores[key].after_index if key in restores else None
             end = nxt if nxt is not None else last_index
             steps_out.append(
                 analyse_step(

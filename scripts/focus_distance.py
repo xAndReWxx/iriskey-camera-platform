@@ -69,6 +69,7 @@ class _Levels:
         self.rows: deque[tuple[int, float, float, float]] = deque(maxlen=HISTORY)
         self.last: Frame | None = None
         self.fps = 60.0
+        self.alive: Callable[[], bool] = lambda: True  # the capture loop still runs
 
     def __call__(self, frame: Frame) -> None:
         mean, sharp = frame_levels(frame.pixels)
@@ -80,16 +81,20 @@ class _Levels:
 
     def collect(self, first_index: int, count: int) -> tuple[list[float], list[float], Frame]:
         """Means and sharpness of ``count`` frames from ``first_index`` on."""
-        deadline = time.monotonic() + (first_index + count) / self.fps + 5.0
+        with self.cond:
+            newest = self.rows[-1][0] if self.rows else 0
+        # From now, not from frame 0 (ISSUE-046): the frames still to come, plus 5 s.
+        ahead = max(0, first_index - newest) + count
+        deadline = time.monotonic() + ahead / self.fps + 5.0
         with self.cond:
             while True:
                 got = [r for r in self.rows if r[0] >= first_index][:count]
                 if len(got) >= count and self.last is not None:
                     return [r[2] for r in got], [r[3] for r in got], self.last
                 remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                if remaining <= 0 or not self.alive():
                     raise TimeoutError("frames did not arrive")
-                self.cond.wait(remaining)
+                self.cond.wait(min(remaining, 0.5))
 
 
 def _settled(manager: CaptureManager, controls: Mapping[str, float], extra: int) -> int:
@@ -120,6 +125,7 @@ def measure(
     try:
         with own(source):
             manager = CaptureManager(source, FrameBus(), on_frame=levels)
+            levels.alive = lambda: manager.running  # noqa: B023 - this manager only
             manager.start()
             sampler.start()
             try:
@@ -197,6 +203,7 @@ def density_at(
     try:
         with own(source):
             manager = CaptureManager(source, FrameBus(), on_frame=levels)
+            levels.alive = lambda: manager.running  # noqa: B023 - this manager only
             manager.start()
             try:
                 levels.collect(0, 1)

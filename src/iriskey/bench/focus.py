@@ -10,6 +10,7 @@ covers only part of the picture; no OpenCV needed).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import numpy as np
@@ -23,7 +24,7 @@ ROW_STEP = 4  # every 4th row (or column): enough rows, cheap
 def sweep_positions(low: float, high: float, step: float, n: int) -> list[float]:
     """LensPosition values of sweep ``n``: upwards for even ``n``, downwards for odd
     (alternating directions show lens hysteresis)."""
-    count = round((high - low) / step) + 1
+    count = math.floor((high - low) / step + 1e-9) + 1  # never above high (ISSUE-043)
     up = [round(low + i * step, 3) for i in range(count)]
     return up if n % 2 == 0 else up[::-1]
 

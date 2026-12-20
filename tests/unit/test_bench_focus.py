@@ -100,3 +100,10 @@ def test_period_when_the_board_covers_half_the_picture() -> None:
     img[190:670, 420:1120] = board
     assert pattern_period_px(img, 1) == pytest.approx(34.0, rel=0.02)
     assert pattern_period_px(img, 0) == pytest.approx(34.0, rel=0.02)
+
+
+def test_sweep_never_passes_the_top_of_the_range() -> None:
+    """ISSUE-043: step 1.3 used to give 15.6 > 15 (the lens stops at 15, ISSUE-040)."""
+    for step in (0.3, 0.5, 0.7, 1.3, 2.0):
+        positions = sweep_positions(0, 15, step, 0)
+        assert max(positions) <= 15 and positions[0] == 0

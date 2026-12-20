@@ -186,3 +186,11 @@ def test_the_target_level_is_reported() -> None:
     result = cl.measure(source, _own, steps=2, settle_s=0.05, keys=cl.STEPS)
     assert result["image_level"]["mean"] > 50  # bright enough to see a step
     assert result["image_level"]["sharp"] >= 0
+
+
+def test_an_odd_step_count_measures_the_last_step_too() -> None:
+    """ISSUE-044: the last step ended at the end of the recording, not at the restore."""
+    source = DelayedControlSource(meta_delay=2, image_delay=3)
+    result = cl.measure(source, _own, steps=3, settle_s=0.12, keys=cl.STEPS)
+    for key in ("ExposureTime", "AnalogueGain"):
+        assert result["controls"][key]["image"]["counts"] == {"3": 3}, key

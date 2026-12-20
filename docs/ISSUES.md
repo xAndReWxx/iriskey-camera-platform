@@ -20,6 +20,35 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-046 — `focus_distance.py` noticed a dead camera only after a long wait
+- Date: 2026-12-20 · Sprint/Task: S3/P2-T3 (Sprint 3–4 gate review) · Severity: low · Status: fixed
+- Symptom (review, code reading): `_Levels.collect()` set its deadline from the absolute frame index (`(first_index + count) / fps + 5` s), and never checked the capture loop: late in a sweep (index ~2000) a failed camera was noticed after ~40 s, with the camera still owned.
+- Root cause: deadline counted from frame 0, not from now.
+- Fix / workaround: deadline = frames still to come / fps + 5 s from now; the wait wakes every 0.5 s and stops when `manager.running` is false.
+- Regression test: `tests/unit/test_focus_distance_script.py::test_collect_stops_waiting_when_the_capture_loop_ended`.
+- Evidence: synthetic.
+
+### ISSUE-045 — Workload end latency reported even when the clocks differ
+- Date: 2026-12-20 · Sprint/Task: S4/P3-T1 (Sprint 3–4 gate review) · Severity: low · Status: fixed
+- Symptom (review): `frame_timing.py` reports `latency_ms` only when `same_clock()` passes, but `workload.end_latency_ms` was always reported, meaningless on a replay or other clock.
+- Fix / workaround: `measure()` sets `workload.end_latency_ms` to null when the clock check fails. The G1 physical-camera numbers are unaffected (same clock).
+- Regression test: `tests/unit/test_frame_timing_script.py::test_workload_end_latency_needs_the_same_clock`.
+- Evidence: synthetic.
+
+### ISSUE-044 — `control_latency.py`: the last step of each control was analysed up to the end of the recording
+- Date: 2026-12-20 · Sprint/Task: S3/P2-T2 (Sprint 3–4 gate review) · Severity: low · Status: fixed
+- Symptom (review): the restore request was not kept, so the last step's "after" window ran to the final frames; with an odd `--steps` the last exposure/gain step got a wrong image change (`image_frames` None). The P2-T2 runs used 50 steps (even) and are not affected.
+- Fix / workaround: the restore request per control is kept; the last step ends at its `after_index`.
+- Regression test: `tests/unit/test_control_latency_script.py::test_an_odd_step_count_measures_the_last_step_too`.
+- Evidence: synthetic.
+
+### ISSUE-043 — `sweep_positions` could go above the top of the lens range
+- Date: 2026-12-20 · Sprint/Task: S3/P2-T3 (Sprint 3–4 gate review) · Severity: low · Status: fixed
+- Symptom (review): `round((high - low) / step) + 1` positions: `--step 1.3` swept up to 15.6, above 15 where the lens stops (ISSUE-040), so the sweep reported a position the lens never reached. The P2-T3 run used step 0.5 and is not affected.
+- Fix / workaround: `floor((high - low) / step) + 1` positions.
+- Regression test: `tests/unit/test_bench_focus.py::test_sweep_never_passes_the_top_of_the_range`.
+- Evidence: synthetic.
+
 ### ISSUE-042 — `focus_distance.py` crashes with `KeyError: 'error'` after printing its report
 - Date: 2026-12-20 · Sprint/Task: S3/P2-T3 · Severity: low · Status: fixed
 - Symptom (physical camera, first run, `--distance-cm 12.5`): the JSON report was printed, then `KeyError: 'error'` at the exit-code line, so the exit code was wrong (data not lost).
@@ -37,10 +66,11 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Evidence: physical camera (symptom), synthetic (test).
 
 ### ISSUE-040 — `LensPosition` above 15 is clamped to 15 (AGENTS.md says 0–32)
-- Date: 2026-12-15 · Sprint/Task: S3/P2-T2 (feeds P2-T3 focus sweep) · Severity: low · Status: open
+- Date: 2026-12-15 · Sprint/Task: S3/P2-T2 (feeds P2-T3 focus sweep) · Severity: low · Status: workaround
 - Symptom (physical camera, eye-60, focus sweep): requested 20.0, metadata reports 15.00; 0–15 are reported as requested.
 - Root cause: unknown yet (likely the lens limits in the libcamera tuning/driver for imx708; 15 dioptres ≈ 6.7 cm, closer than the rig needs).
 - Fix / workaround: none needed for the rig (8.0 ≈ 12.5 cm). P2-T3 confirms the real range and AGENTS.md is corrected then.
+- Update 2026-12-20 (P2-T3, physical camera): sweeps 0–15 found a clear peak at 7.74 for 12.5 cm; AGENTS.md and the camera skill now say 0–15 in practice. Validation keeps 0–32 (what libcamera accepts); bench sweeps stop at 15 (`LENS_MAX`). Root cause (driver/tuning limit) not investigated: not needed for the rig.
 - Regression test: n/a until P2-T3 (hardware fact).
 - Evidence: physical camera.
 

@@ -154,3 +154,15 @@ def test_expected_dioptres_from_the_distance() -> None:
 def test_bad_arguments_are_refused(argv: list[str]) -> None:
     with pytest.raises(SystemExit):
         fd.main(argv)
+
+
+def test_collect_stops_waiting_when_the_capture_loop_ended() -> None:
+    """ISSUE-046: a dead camera was noticed only after (index / fps + 5) s."""
+    import time as _time
+
+    levels = fd._Levels()
+    levels.alive = lambda: False
+    t0 = _time.monotonic()
+    with pytest.raises(TimeoutError):
+        levels.collect(5000, 3)
+    assert _time.monotonic() - t0 < 2.0
