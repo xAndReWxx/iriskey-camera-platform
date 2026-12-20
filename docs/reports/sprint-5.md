@@ -3,7 +3,7 @@
 - Date: 2026-12-20
 - Branch: `sprint5/p4` (stack: `sprint3/p2-t1` → `p2-t2` → `p2-t3` → `sprint4/p3-t1` → `sprint5/p4`; nothing merged into `main`)
 - Gate command: `scripts/sprint_gate.sh --sprint 5`
-- **Result: PASS on laptop and Pi** (Pi run after a reboot that cleared the ISSUE-048 driver hang; governor back to `ondemand`). Waiting for user approval.
+- **Result: PASS on laptop and Pi** (Pi run after a reboot that cleared the ISSUE-048 driver hang; governor back to `ondemand`). **Approved by the user 2026-12-21.**
 - This gate also covers Sprints 3–4 (no separate Sprint 3 gate was run; D19). Reviews: Sprint 3–4 code review (PASS, 5 low fixed: ISSUE-043–046), Sprint 5 code review and architecture review (no critical/high bug; findings fixed: ISSUE-047).
 
 ## Tasks
