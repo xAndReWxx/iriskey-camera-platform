@@ -14,6 +14,10 @@ Example (all keys optional)::
     stall_timeout_s: 2.0
     video: {enabled: false, bitrate: 8000000, frame_skip: 2, max_minutes: 30}
     preview: {enabled: false, host: 127.0.0.1, port: 8090}
+    modules: {frame_stats: {enabled: false, settings: {every_n: 60}}}
+
+``modules`` (P4-T1): keys must be names in ``iriskey.modules.AVAILABLE`` (never import
+paths); ``settings`` are checked against the module's declared ``SETTINGS``.
 """
 
 from __future__ import annotations
@@ -26,6 +30,8 @@ from typing import Any
 import yaml
 
 from iriskey.camera.capabilities import EncoderSettings
+from iriskey.core.module import ModuleError, Scalar, check_settings
+from iriskey.modules import load_module_class
 from iriskey.sinks.preview_stream import PreviewSettings
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "iriskey.yaml"
@@ -44,6 +50,13 @@ class VideoConfig:
 
 
 @dataclass(frozen=True)
+class ModuleConfig:
+    name: str
+    enabled: bool = False
+    settings: Mapping[str, Scalar] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class AppConfig:
     profile: str = "eye-60"  # D18
     still_profile: str | None = "full-14"
@@ -52,6 +65,11 @@ class AppConfig:
     stall_timeout_s: float = 2.0
     video: VideoConfig = field(default_factory=VideoConfig)
     preview: PreviewSettings = field(default_factory=PreviewSettings)
+    modules: tuple[ModuleConfig, ...] = ()
+
+    @property
+    def enabled_modules(self) -> tuple[ModuleConfig, ...]:
+        return tuple(m for m in self.modules if m.enabled)
 
     @property
     def data_path(self) -> Path:
@@ -109,6 +127,7 @@ def parse_config(data: object) -> AppConfig:
             "stall_timeout_s",
             "video",
             "preview",
+            "modules",
         },
     )
     kwargs: dict[str, Any] = {}
@@ -130,7 +149,34 @@ def parse_config(data: object) -> AppConfig:
             kwargs["preview"] = PreviewSettings.from_mapping(data["preview"])
         except ValueError as exc:
             raise ConfigError(str(exc)) from None
+    if "modules" in data:
+        kwargs["modules"] = _modules(data["modules"])
     return AppConfig(**kwargs)
+
+
+def _modules(data: object) -> tuple[ModuleConfig, ...]:
+    if data is None:
+        return ()
+    if not isinstance(data, Mapping):
+        raise ConfigError("modules must be a mapping of module names")
+    out = []
+    for name, entry in data.items():
+        try:
+            cls = load_module_class(name)  # allow-list: names only, never import paths
+        except ModuleError as exc:
+            raise ConfigError(str(exc)) from None
+        if not isinstance(entry, Mapping):
+            raise ConfigError(f"modules.{name} must be a mapping")
+        _check_keys(f"modules.{name}", entry, {"enabled", "settings"})
+        enabled = entry.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise ConfigError(f"modules.{name}.enabled must be true or false")
+        try:
+            settings = check_settings(cls.SETTINGS, entry.get("settings") or {})
+        except ModuleError as exc:
+            raise ConfigError(f"modules.{name}: {exc}") from None
+        out.append(ModuleConfig(name=name, enabled=enabled, settings=settings))
+    return tuple(out)
 
 
 def _video(data: object) -> VideoConfig:

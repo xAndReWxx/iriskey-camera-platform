@@ -3,7 +3,8 @@
 core/   may import nothing else from iriskey.
 camera/ may import only core/ (and itself); never modules/ or other layers.
 sinks/  may import core/ and camera/ (the CaptureManager, A11) and itself.
-app/    may import core/, camera/, sinks/ and itself (the CLI's runner, P1-T8).
+modules/ vision modules (P4-T1): core/ and itself only (never camera/ or sinks/).
+app/    may import core/, camera/, sinks/, modules/ and itself (the CLI's runner, P1-T8).
 bench/  benchmark library, numbers only (no camera, no frame data): core/ and itself.
         Drivers that open the camera live in scripts/ (A15). No layer imports bench/.
 """
@@ -21,7 +22,8 @@ ALLOWED = {
     "core": {"core"},
     "camera": {"core", "camera"},
     "sinks": {"core", "camera", "sinks"},
-    "app": {"core", "camera", "sinks", "app"},  # P1-T8: runner, supervisor, config
+    "modules": {"core", "modules"},  # P4-T1: they see frames and emit events, nothing else
+    "app": {"core", "camera", "sinks", "modules", "app"},  # P1-T8 runner; P4 modules
     "bench": {"core", "bench"},  # P2-T1: metrics, collector, sampler (A15)
 }
 

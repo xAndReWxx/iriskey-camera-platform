@@ -15,3 +15,7 @@ preview:                  # P1-T7 / A13: OFF by default, unauthenticated
   enabled: false
   host: 127.0.0.1         # loopback: view through an SSH tunnel; a LAN address needs allow_lan
   port: 8090
+modules:                  # P4-T1: names from iriskey.modules.AVAILABLE only (no import paths)
+  frame_stats:            # mean / spread of the Y plane every N frames (no image data)
+    enabled: false
+    settings: {every_n: 60}
