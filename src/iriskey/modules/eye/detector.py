@@ -173,9 +173,9 @@ class PupilDetector:
             return None
         level = pupil + min(0.4 * (around - pupil), MAX_LEVEL_STEP)
         found = self._rays(y, cx, cy, r, pupil, level)
-        if found is not None and math.hypot(found.cx - cx, found.cy - cy) > 1.0:
-            # The eye moved: rays from an off-centre start are weaker; once more from
-            # the new centre.
+        if found is not None and math.hypot(found.cx - cx, found.cy - cy) > max(5.0, 0.2 * r):
+            # A fast eye movement: rays from a far off-centre start are weaker; once
+            # more from the new centre (small moves are accurate in one pass).
             found = self._rays(y, found.cx, found.cy, found.diameter / 2, pupil, level)
         return found
 
