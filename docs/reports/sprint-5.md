@@ -3,7 +3,7 @@
 - Date: 2026-12-20
 - Branch: `sprint5/p4` (stack: `sprint3/p2-t1` → `p2-t2` → `p2-t3` → `sprint4/p3-t1` → `sprint5/p4`; nothing merged into `main`)
 - Gate command: `scripts/sprint_gate.sh --sprint 5`
-- **Result: laptop PASS; Pi: S1–S9 PASS, tests blocked by a kernel camera-driver hang (ISSUE-048) — rerun after a reboot.**
+- **Result: PASS on laptop and Pi** (Pi run after a reboot that cleared the ISSUE-048 driver hang; governor back to `ondemand`). Waiting for user approval.
 - This gate also covers Sprints 3–4 (no separate Sprint 3 gate was run; D19). Reviews: Sprint 3–4 code review (PASS, 5 low fixed: ISSUE-043–046), Sprint 5 code review and architecture review (no critical/high bug; findings fixed: ISSUE-047).
 
 ## Tasks
@@ -42,9 +42,8 @@
 |---|---|---|
 | S1–S4, S6–S9 | PASS | as above; only TCP 22 listening |
 | S5 | PASS (after fix) | first run FAIL: 17 manual IR-trial files in `~/iriskey-data/ir-test/` were 0664 (made with `rpicam-vid` on 2026-12-15); tightened to 0600 (dirs 0700), nothing deleted |
-| Tests | **BLOCKED** | first run (before the review fixes): **910 passed**. Second run (final code): 9 failed / 6 errors, all "camera busy": a SIGKILLed camera holder of the hw ownership test hung in the ISP driver (ISSUE-048, kernel state D). SIGKILL cycles are now opt-in; **rerun after a reboot** |
+| Tests | **PASS** | final run after a reboot: **922 passed** (incl. `hw`, physical camera) in 5 min 29 s. Earlier runs: 910 passed (before the review fixes); then 9 failed / 6 errors, all "camera busy", from a SIGKILLed camera holder hung in the ISP driver (ISSUE-048); SIGKILL cycles are now opt-in |
 
 ## Open
-- Pi: reboot, then rerun `scripts/sprint_gate.sh --sprint 5` (expected PASS).
 - ISSUE-047 L2 and the architecture notes for Sprint 11 (fifo backlog events, LED stimulus port).
 - User decisions still open from Sprint 3: `buffer_count` 3 (ISSUE-035), ISSUE-038 (Windows-only flaky timing tests).
