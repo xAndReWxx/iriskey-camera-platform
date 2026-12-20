@@ -127,13 +127,22 @@ class PupilDetector:
     # --- 3. + 4. sub-pixel edge and robust fit ------------------------------------------
 
     def detect(
-        self, y: np.ndarray, region: tuple[int, int, int, int] | None = None
+        self,
+        y: np.ndarray,
+        region: tuple[int, int, int, int] | None = None,
+        hint: tuple[float, float, float] | None = None,
     ) -> PupilResult | None:
         """The pupil in ``y``, or None. ``region`` = (x0, y0, x1, y1): search only there
         (the tracker's window around the last pupil); the result is in frame
-        coordinates either way."""
+        coordinates either way. ``hint`` = (cx, cy, radius) of the last pupil: the
+        rays start from it directly (steps 1-2 skipped); if that fails, the normal
+        search runs."""
         if y.ndim != 2 or y.dtype != np.uint8:
             raise ValueError("detect() takes a 2-D uint8 Y plane")
+        if hint is not None:
+            found = self._from_hint(y, hint)
+            if found is not None:
+                return found
         if region is not None:
             h, w = y.shape
             rx0, ry0 = max(0, int(region[0])), max(0, int(region[1]))
@@ -146,6 +155,25 @@ class PupilDetector:
             return replace(found, cx=found.cx + rx0, cy=found.cy + ry0)
         return self._detect(y)
 
+    def _from_hint(self, y: np.ndarray, hint: tuple[float, float, float]) -> PupilResult | None:
+        cx, cy, r = (float(v) for v in hint)
+        h, w = y.shape
+        if not (0 <= cx < w and 0 <= cy < h and self.min_d / 2 <= r <= self.max_d / 2):
+            return None
+        k = max(1, int(r / 3))
+        ix, iy = int(cx), int(cy)
+        core = y[max(0, iy - k) : iy + k + 1, max(0, ix - k) : ix + k + 1]
+        ring = y[
+            max(0, iy - 2 * int(r)) : iy + 2 * int(r) + 1 : 4,
+            max(0, ix - 2 * int(r)) : ix + 2 * int(r) + 1 : 4,
+        ]
+        pupil = float(np.median(core))
+        around = float(np.median(ring))
+        if around - pupil < MIN_CONTRAST:
+            return None
+        level = pupil + min(0.4 * (around - pupil), MAX_LEVEL_STEP)
+        return self._rays(y, cx, cy, r, pupil, level)
+
     def _detect(self, y: np.ndarray) -> PupilResult | None:
         cand = self._candidate(y)
         if cand is None:
@@ -154,6 +182,11 @@ class PupilDetector:
         if first is None:
             return None
         cx, cy, r, pupil_level, dark_level = first
+        return self._rays(y, cx, cy, r, pupil_level, dark_level)
+
+    def _rays(
+        self, y: np.ndarray, cx: float, cy: float, r: float, pupil_level: float, dark_level: float
+    ) -> PupilResult | None:
         r = max(r, self.min_d / 2)
         h, w = y.shape
         span_in, span_out = 0.5 * r, 0.6 * r + 6

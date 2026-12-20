@@ -78,8 +78,9 @@ class PupilTracker:
     def update(self, index: int, sensor_ts_ns: int, y: np.ndarray) -> TrackResult:
         pupil = None
         window = self._window()
-        if window is not None:
-            pupil = self.detector.detect(y, region=window)
+        if window is not None and self._last is not None:
+            cx, cy, d = self._last
+            pupil = self.detector.detect(y, region=window, hint=(cx, cy, d / 2))
             if pupil is not None:
                 self.window_hits += 1
         if pupil is None:

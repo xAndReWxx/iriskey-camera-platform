@@ -116,3 +116,20 @@ def test_edge_blur_estimates_the_blur(blur: float, low: float, high: float) -> N
     img, _ = make_eye(EyeParams(blur_sigma=blur, noise_sigma=1.0, glints=()))
     r = DET.detect(img)
     assert r is not None and low <= r.edge_blur_px <= high
+
+
+def test_a_hint_from_the_last_frame_gives_the_same_pupil() -> None:
+    img, truth = make_eye(EyeParams(pupil_center=(700.4, 400.6)))
+    full = DET.detect(img)
+    assert full is not None
+    hinted = DET.detect(img, hint=(full.cx + 3.0, full.cy - 2.0, full.diameter / 2 + 2.0))
+    assert hinted is not None
+    assert hinted.cx == pytest.approx(full.cx, abs=0.15)
+    assert hinted.cy == pytest.approx(full.cy, abs=0.15)
+    assert hinted.diameter == pytest.approx(full.diameter, abs=0.3)
+
+
+def test_a_wrong_hint_falls_back_to_a_search() -> None:
+    img, truth = make_eye(EyeParams(pupil_center=(700.4, 400.6)))
+    r = DET.detect(img, hint=(300.0, 200.0, 28.0))  # nothing dark there
+    assert r is not None and abs(r.cx - 700.4) < 0.5
