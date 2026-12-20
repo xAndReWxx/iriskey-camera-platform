@@ -149,3 +149,17 @@ def test_failures_name_their_reason(params: EyeParams, reason: str) -> None:
 def test_no_pupil_fails_with_no_pupil() -> None:
     q = IrisQuality().assess(np.full((864, 1536), 120, np.uint8), None)
     assert not q.passed and q.reasons == ("no_pupil",)
+
+
+def test_after_a_loss_the_old_window_is_forgotten() -> None:
+    """ISSUE-049: a stale window cost three searches per frame while the eye was away."""
+    tracker = PupilTracker(PupilDetector(), SCALE, fps=FPS, max_blink_ms=100.0)
+    open_eye, _ = make_eye(EyeParams())
+    empty = np.full((864, 1536), 150, np.uint8)
+    tracker.update(0, 0, open_eye)
+    for i in range(1, 20):
+        tracker.update(i, i * 16_666_667, empty)
+    searches = tracker.full_searches
+    tracker.update(20, 20 * 16_666_667, empty)
+    assert tracker.full_searches == searches + 1  # one search, no window/hint first
+    assert tracker._last is None

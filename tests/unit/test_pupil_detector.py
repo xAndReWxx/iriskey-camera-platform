@@ -133,3 +133,23 @@ def test_a_wrong_hint_falls_back_to_a_search() -> None:
     img, truth = make_eye(EyeParams(pupil_center=(700.4, 400.6)))
     r = DET.detect(img, hint=(300.0, 200.0, 28.0))  # nothing dark there
     assert r is not None and abs(r.cx - 700.4) < 0.5
+
+
+def test_a_pupil_cut_by_the_frame_edge_is_flagged_not_mismeasured() -> None:
+    """ISSUE-049: rays leaving the frame read the replicated border row."""
+    img, truth = make_eye(EyeParams(pupil_center=(768.0, 852.0), iris_center=(768.0, 852.0)))
+    r = DET.detect(img)
+    if r is not None:  # either no pupil, or a low coverage with a sane size
+        assert r.coverage < 0.85
+        assert abs(r.diameter - 56.0) < 3.0
+
+
+def test_a_far_hint_still_finds_the_pupil() -> None:
+    img, _ = make_eye(EyeParams(pupil_center=(700.0, 400.0)))
+    r = DET.detect(img, hint=(700.0 + 20.0, 400.0 - 15.0, 28.0))  # a fast eye movement
+    assert r is not None and abs(r.cx - 700.0) < 0.5 and abs(r.cy - 400.0) < 0.5
+
+
+@pytest.mark.parametrize("level", [0, 255])
+def test_black_and_saturated_frames_give_none(level: int) -> None:
+    assert DET.detect(np.full((864, 1536), level, np.uint8)) is None

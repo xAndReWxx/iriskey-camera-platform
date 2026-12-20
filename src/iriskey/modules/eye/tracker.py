@@ -10,6 +10,9 @@
   one ``Blink``; its duration comes from ``SensorTimestamp`` (first missing frame →
   first frame found again). ``take_blinks()`` hands them out once.
 
+``SensorTimestamp`` must increase from frame to frame (as from the camera and a
+recording); a stalled timestamp would keep a miss run "short" (a blink) for ever.
+
 Numbers only: positions and sizes, never pixels.
 """
 
@@ -115,6 +118,8 @@ class PupilTracker:
             self._miss_start = (index, ts)
         start_ts = self._miss_start[1]
         short = self._last is not None and ts - start_ts <= self.max_blink_ns
+        if not short:
+            self._last = None  # lost: forget the window, one full search per frame
         flag = "blink" if short else "lost"
         return TrackResult(index, ts, False, None, None, None, None, None, None, frozenset({flag}))
 

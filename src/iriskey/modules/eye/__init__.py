@@ -11,8 +11,10 @@ Events (rate-limited; per-frame positions never leave as events, A16):
 - ``iris_quality_passed`` / ``iris_quality_failed`` when the result or its reasons
   change (quality runs every ``quality_every`` frames with a pupil);
 - ``pupil_summary`` every ``summary_every`` frames: found %, diameter in mm (median,
-  min, max), occluded %, blinks, quality pass %, and ``scale``: ``calculated`` (from
-  the distance, D19) or ``configured`` (a measured px/mm).
+  min, max; occluded frames left out), occluded %, blinks, quality pass %, and
+  ``scale``: ``calculated`` (from the distance, D19) or ``configured`` (a measured
+  px/mm). Blink durations run from the first missed to the first found frame (so they
+  can be up to one frame long).
 
 Evidence so far: synthetic eyes only (an upper bound). Real eyes: Sprint 7 (consent,
 visible light, encryption first).
@@ -111,9 +113,10 @@ class EyePipeline(VisionModule):
         self._n += 1
         if r.found:
             self._found += 1
-            self._diam.append(float(r.diameter_mm or 0.0))
             if "occluded" in r.flags:
                 self._occluded += 1
+            else:  # a partly hidden pupil gives the least reliable size
+                self._diam.append(float(r.diameter_mm or 0.0))
             if self._state != "tracking":
                 self._state = "tracking"
                 yield ModuleEvent(
@@ -122,6 +125,7 @@ class EyePipeline(VisionModule):
                 )
         elif "lost" in r.flags and self._state == "tracking":
             self._state = "lost"
+            self._last_quality = None  # a new session reports its quality again
             yield ModuleEvent("pupil_lost", {"frame_index": frame.index})
         for b in tracker.take_blinks():
             self._blinks += 1

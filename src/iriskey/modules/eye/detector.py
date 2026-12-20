@@ -172,7 +172,12 @@ class PupilDetector:
         if around - pupil < MIN_CONTRAST:
             return None
         level = pupil + min(0.4 * (around - pupil), MAX_LEVEL_STEP)
-        return self._rays(y, cx, cy, r, pupil, level)
+        found = self._rays(y, cx, cy, r, pupil, level)
+        if found is not None and math.hypot(found.cx - cx, found.cy - cy) > 1.0:
+            # The eye moved: rays from an off-centre start are weaker; once more from
+            # the new centre.
+            found = self._rays(y, found.cx, found.cy, found.diameter / 2, pupil, level)
+        return found
 
     def _detect(self, y: np.ndarray) -> PupilResult | None:
         cand = self._candidate(y)
@@ -224,6 +229,11 @@ class PupilDetector:
             return None
         ok = allowed[rows, i] & (outside <= typical + MAX_OUTSIDE_RISE * contrast)
         ok &= d1 >= MIN_EDGE_STEP * contrast
+        # A ray whose edge or outside window leaves the frame reads the replicated
+        # border: not an edge (ISSUE-049). The pupil then shows low coverage instead.
+        reach = edge_r + 6.0
+        fx, fy = cx + self._cos * reach, cy + self._sin * reach
+        ok &= (fx >= 0) & (fx <= w - 1) & (fy >= 0) & (fy <= h - 1)
         if ok.sum() < MIN_POINTS:
             return None
         px = (cx + self._cos * edge_r).astype(np.float32)
@@ -243,6 +253,8 @@ class PupilDetector:
             keep = new_keep
         assert ellipse is not None  # noqa: S101 - FIT_ROUNDS >= 1
         (ex, ey), (a, b), ang = ellipse
+        if not all(math.isfinite(v) for v in (ex, ey, a, b, ang)):
+            return None
         if not (self.min_d <= (a + b) / 2 <= self.max_d):
             return None
         major, minor = (a, b) if a >= b else (b, a)

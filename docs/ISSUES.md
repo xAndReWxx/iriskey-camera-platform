@@ -20,6 +20,13 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-049 — Sprint 6 review: pupil at the frame edge mismeasured; search cost while the eye is away
+- Date: 2026-12-21 · Sprint/Task: S6 (code review) · Severity: medium · Status: fixed
+- Symptom (review; reproduced synthetic): a pupil cut by the bottom of the frame (centre 12 px above it) was reported as a 74 x 57 px ellipse (true 56 px) with coverage 0.82, so not flagged `occluded`: rays leaving the frame read the replicated border row (`BORDER_REPLICATE`) and gave false edge points. After a loss the tracker kept the old window, so every frame with no eye ran up to three searches (hint, window, full frame) and could lock onto a dark spot near the old position. A hint 25 px off gave a centre 0.65 px off (rays from an off-centre start).
+- Fix / workaround: rays whose edge or outside window leave the frame are rejected (coverage drops, the frame is flagged `occluded`); a non-finite ellipse gives None; after a loss (`lost`) the tracker forgets its window; a hinted fit that moved > 1 px is refined once from the new centre. Low items also fixed: occluded frames are left out of the summary diameters; the quality state is reported again after `pupil_lost`; docs say blink durations include up to one frame and that `SensorTimestamp` must increase. Open (low): a frame width other than 1536/2304/4608 with no context makes the module fail (clear `ValueError`), acceptable until replays of cropped recordings exist.
+- Regression tests: `tests/unit/test_pupil_detector.py::test_a_pupil_cut_by_the_frame_edge_is_flagged_not_mismeasured`, `::test_a_far_hint_still_finds_the_pupil`, `::test_black_and_saturated_frames_give_none`; `tests/unit/test_eye_tracking.py::test_after_a_loss_the_old_window_is_forgotten`.
+- Evidence: synthetic.
+
 ### ISSUE-048 — SIGKILL of a streaming camera process can wedge the ISP driver until reboot
 - Date: 2026-12-20 · Sprint/Task: S5 gate (Pi) · Severity: high (Pi needs a reboot) · Status: workaround
 - Symptom (physical camera, Sprint 5 gate, second run): 9 failed / 6 errors, every camera test "busy"; a test child process (camera holder) stayed as a zombie with its `CameraManager` thread in state D. Kernel: `task:CameraManager state:D … vb2_wait_for_all_buffers ← bcm2835_isp_node_stop_streaming ← vb2_core_queue_release ← v4l2_release ← do_exit ← get_signal`. A later `rpicam-hello` and pytest also hung in state D. The first gate run the same evening passed (910 tests).
