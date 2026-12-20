@@ -23,7 +23,7 @@ Hardware facts and access are in `AGENTS.md`; SSH user/host in `LOCAL.md`.
 | 2304×1296 | 56 | binned full FOV |
 | 4608×2592 | 14 | full resolution stills |
 
-`LensPosition` range 0–32 (dioptres; higher = closer). Close-range rig ~10–20 cm (D1).
+`LensPosition` range 0–15 in practice (dioptres, higher = closer; above 15 is clamped, ISSUE-040). Rig 12.5 cm ≈ 8.0 (measured 7.74). Close-range rig ~10–20 cm (D1).
 
 ## Controls and metadata
 - libcamera has **no sensor-delay data** for `imx708_noir` (ISSUE-006): never assume
