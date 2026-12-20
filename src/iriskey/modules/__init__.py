@@ -11,11 +11,13 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from iriskey.core.module import ModuleError, VisionModule
+from iriskey.modules.eye import EyePipeline
 from iriskey.modules.frame_stats import FrameStats
 
 AVAILABLE: Mapping[str, type[VisionModule]] = MappingProxyType(
     {
         FrameStats.manifest.name: FrameStats,
+        EyePipeline.manifest.name: EyePipeline,
     }
 )
 

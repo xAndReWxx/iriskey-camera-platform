@@ -48,10 +48,15 @@ def test_modules_do_not_import_each_other() -> None:
             continue  # the registry
         if "_common" in path.relative_to(PKG / "modules").parts:
             continue
+        rel = path.relative_to(PKG / "modules").parts
+        own = f"iriskey.modules.{rel[0].removesuffix('.py')}"  # a module's own package
         bad = {
             n
             for n in _imported_modules(path)
-            if n.startswith("iriskey.modules") and not n.startswith("iriskey.modules._common")
+            if n.startswith("iriskey.modules")
+            and not n.startswith("iriskey.modules._common")
+            and n != own
+            and not n.startswith(own + ".")
         }
         assert not bad, f"{path.name} imports {bad}"
 
@@ -59,7 +64,9 @@ def test_modules_do_not_import_each_other() -> None:
 def test_every_registered_module_is_a_file_in_the_modules_package() -> None:
     for name, cls in AVAILABLE.items():
         assert cls.__module__ == f"iriskey.modules.{name}"
-        assert (PKG / "modules" / f"{name}.py").is_file()
+        single = PKG / "modules" / f"{name}.py"
+        package = PKG / "modules" / name / "__init__.py"
+        assert single.is_file() or package.is_file()
 
 
 class NewModule(VisionModule):

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from iriskey.modules.eye.calibration import Scale
-from iriskey.modules.eye.detector import PupilDetector
+from iriskey.modules.eye.detector import PupilDetector, PupilResult
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,7 @@ class PupilTracker:
         self._last: tuple[float, float, float] | None = None  # cx, cy, diameter
         self._miss_start: tuple[int, int] | None = None  # (index, ts) of the first miss
         self._blinks: list[Blink] = []
+        self.last_pupil: PupilResult | None = None  # of the last update() (for quality)
         self.window_hits = 0
         self.full_searches = 0
 
@@ -84,6 +85,7 @@ class PupilTracker:
         if pupil is None:
             self.full_searches += 1
             pupil = self.detector.detect(y)
+        self.last_pupil = pupil
         if pupil is None:
             return self._missed(index, sensor_ts_ns)
         if self._miss_start is not None:
