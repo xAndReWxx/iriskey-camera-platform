@@ -102,7 +102,7 @@ class PupilDetector:
         pupil = float(
             np.median(smooth[max(0, cy - r0) : cy + r0 + 1, max(0, cx - r0) : cx + r0 + 1])
         )
-        around = float(np.median(smooth))
+        around = float(np.median(smooth[::4, ::4]))  # a sample is enough for a level
         if around - pupil < MIN_CONTRAST:
             return None
         # Just above the pupil: a dark iris must not merge with the pupil.
@@ -164,7 +164,10 @@ class PupilDetector:
         map_x = (cx - x0) + self._cos[:, None] * t[None, :]
         map_y = (cy - y0) + self._sin[:, None] * t[None, :]
         prof = cv2.remap(roi, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        deriv = np.gradient(prof, STEP, axis=1)
+        deriv = np.empty_like(prof)
+        deriv[:, 1:-1] = (prof[:, 2:] - prof[:, :-2]) / (2 * STEP)
+        deriv[:, 0] = deriv[:, 1]
+        deriv[:, -1] = deriv[:, -2]
         # Only an edge whose inside is still pupil-dark (not the iris-sclera edge).
         back = int(INSIDE_PX / STEP)
         inside = np.full_like(prof, np.inf)
