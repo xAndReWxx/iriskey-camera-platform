@@ -68,6 +68,33 @@ def test_measure_reports_timing_drops_and_system() -> None:
     json.dumps(result)  # numbers and strings only
 
 
+def test_a_workload_runs_on_every_measured_frame_and_is_timed() -> None:
+    """G1 (P3-T1): the workload runs on the capture thread after the collector."""
+    calls = []
+
+    def slow(pixels: object) -> None:
+        calls.append(1)
+        time.sleep(0.002)
+
+    source = SyntheticSource(64, 48, fps=100.0, realtime=True)
+    result = ft.measure(
+        source, _own, seconds=0.5, warmup=0.0, sampler=_sampler(), workload=("slow", slow)
+    )
+    assert result["error"] is None
+    w = result["workload"]
+    assert w["name"] == "slow"
+    assert w["frames"] == result["timing"]["frames"] == len(calls)
+    assert w["processing_ms"]["p50"] >= 1.5
+    assert w["errors"] == 0
+    json.dumps(result)
+
+
+def test_without_a_workload_the_result_says_w1() -> None:
+    source = SyntheticSource(64, 48, fps=100.0, realtime=True)
+    result = ft.measure(source, _own, seconds=0.2, warmup=0.0, sampler=_sampler())
+    assert result["workload"] == {"name": "w1"}
+
+
 def test_warmup_frames_are_not_measured() -> None:
     source = SyntheticSource(64, 48, fps=100.0, realtime=True)
     result = ft.measure(source, _own, seconds=0.5, warmup=0.3, sampler=_sampler())
@@ -222,6 +249,7 @@ def test_fps_override_is_validated(fps: float) -> None:
         ["--target", "Printed Eye"],
         ["--target", "host.local"],
         ["--target", "x" * 41],
+        ["--workload", "w9"],
     ],
 )
 def test_bad_arguments_are_refused(argv: list[str]) -> None:
@@ -247,6 +275,17 @@ def test_one_failed_mode_keeps_the_others(capsys: pytest.CaptureFixture[str]) ->
     assert summary["runs"]["wide-56"] == {"error": "CameraCloseError"}
     assert summary["runs"]["full-14"]["error"] is None
     assert "secret" not in "".join(lines)
+
+
+def test_the_summary_names_the_g1_task_and_workload(capsys: pytest.CaptureFixture[str]) -> None:
+    def one_mode(name: str, args: object) -> dict[str, object]:
+        return {"error": None}
+
+    code = ft.main(["--profile", "eye-60", "--workload", "w3"], one_mode=one_mode)
+    summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 0
+    assert summary["task"] == "P3-T1"
+    assert summary["workload"] == "w3"
 
 
 def test_an_fps_above_the_mode_is_refused_before_the_camera_opens() -> None:

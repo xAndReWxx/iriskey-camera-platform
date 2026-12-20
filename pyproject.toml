@@ -22,6 +22,9 @@ dev = [
     "pip-audit>=2.7",
     "detect-secrets>=1.5",
 ]
+# Laptop only (G1 workloads, later vision modules). The Pi uses apt python3-opencv
+# (docs/setup-pi.md): never install this extra there (second numpy).
+cv = ["opencv-python-headless>=4.10"]
 
 [tool.setuptools.dynamic]
 version = { attr = "iriskey.__version__" }

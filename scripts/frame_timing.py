@@ -13,6 +13,12 @@ window starts after the encoders run and ends before they stop.
 
 ``--fps`` runs the same mode at a lower frame rate (diagnostic sweep, ISSUE-015).
 
+``--workload`` (G1, Sprint 4, P3-T1) runs a per-frame workload on the capture thread,
+after the timing collector (``iriskey.bench.workloads``): ``w1`` capture only (default),
+``w2`` + ROI crop, CLAHE, blur, ``w3`` + pupil ellipse fit. A slow workload shows up as
+sensor-frame drops; the result adds its processing time and the latency from
+``SensorTimestamp`` to the end of processing.
+
 Prints one JSON line per mode as soon as it ends (a later failure loses nothing), then
 the summary. Numbers only: no frame data, no paths, no host names.
 
@@ -45,6 +51,7 @@ from iriskey.core.bus import FrameBus
 from iriskey.sinks.preview_stream import PREVIEW_ENCODER
 
 PROFILES = ("eye-60", "eye-120", "wide-56", "full-14")
+WORKLOADS = ("w1", "w2", "w3")
 VIDEO = EncoderSettings()  # recorder default (D16)
 PREVIEW = PREVIEW_ENCODER  # A13
 ENCODE = {"none": (), "video": (VIDEO,), "preview": (PREVIEW,), "video+preview": (VIDEO, PREVIEW)}
@@ -92,12 +99,20 @@ def measure(
     encoders: tuple[EncoderSettings, ...] = (),
     sampler: SystemSampler | None = None,
     clock: Callable[[], int] = time.monotonic_ns,
+    workload: tuple[str, Callable[[Any], Any]] | None = None,
 ) -> dict[str, Any]:
     """One run: own and start ``source``, start the encoders, measure ``seconds`` after
     ``warmup`` seconds of sensor time, stop. Always returns a result; ``error`` names
     the first failure (exception class only). Every started part is stopped."""
     capacity = max(2, math.ceil((warmup + seconds) * source.info.fps * CAPACITY_MARGIN))
     collector = TimingCollector(capacity, warmup_ns=int(warmup * 1e9), clock=clock)
+    tap = None
+    on_frame: Callable[[Any], None] = collector
+    if workload is not None:
+        from iriskey.bench.workloads import WorkloadTap
+
+        tap = WorkloadTap(collector, workload[1], capacity=capacity, clock=clock)
+        on_frame = tap
     sampler = sampler or SystemSampler()
     outputs = [DiscardOutput() for _ in encoders]
     errors: list[str] = []
@@ -108,7 +123,7 @@ def measure(
     try:
         with own(source):
             startup_s = time.monotonic() - t_open
-            manager = CaptureManager(source, FrameBus(), on_frame=collector)
+            manager = CaptureManager(source, FrameBus(), on_frame=on_frame)
             manager.start()
             handles: list[int] = []
             sampling = False
@@ -156,6 +171,7 @@ def measure(
         else {"frames": stats.frames, "sensor_gaps": stats.sensor_gaps},
         "collector_overflow": collector.overflow,
         "error": errors[0] if errors else None,
+        "workload": {"name": "w1"} if workload is None else {"name": workload[0], **tap.summary()},  # type: ignore[union-attr]
         "system": sampler.summary(),
         "frame_duration_us": None,
         "timing": None,
@@ -211,8 +227,18 @@ def _one_mode(name: str, args: argparse.Namespace) -> dict[str, Any]:
     encoders = ENCODE[args.encode]
     profile = with_fps(load_profile(name), args.fps)
     source = Picamera2Source(profile, max_encoders=max(1, len(encoders)))
+    workload = None
+    if args.workload != "w1":
+        from iriskey.bench.workloads import make_workload
+
+        workload = (args.workload, make_workload(args.workload))
     result = measure(
-        source, owned_camera, seconds=args.seconds, warmup=args.warmup, encoders=encoders
+        source,
+        owned_camera,
+        seconds=args.seconds,
+        warmup=args.warmup,
+        encoders=encoders,
+        workload=workload,
     )
     result["requested_fps"] = profile.fps
     result["requested_controls"] = {
@@ -249,6 +275,7 @@ def main(
     parser.add_argument("--encode", choices=sorted(ENCODE), default="none")
     parser.add_argument("--pause", type=float, default=5.0, help="seconds between modes")
     parser.add_argument("--fps", type=float, help="lower frame rate, same mode (diagnostic)")
+    parser.add_argument("--workload", choices=WORKLOADS, default="w1", help="G1 per-frame work")
     parser.add_argument(
         "--target", default="", help="what the camera looks at (non-human), e.g. 'printed eye'"
     )
@@ -275,10 +302,11 @@ def main(
         runs[key] = result
         print(json.dumps({"mode": key, **result}), flush=True)
     summary = {
-        "task": "P2-T1",
+        "task": "P2-T1" if args.workload == "w1" else "P3-T1",
         "evidence": "physical camera",
         "target": args.target,
         "encode": args.encode,
+        "workload": args.workload,
         "runs": runs,
     }
     print(json.dumps(summary))
