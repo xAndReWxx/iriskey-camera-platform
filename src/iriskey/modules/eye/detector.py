@@ -75,14 +75,15 @@ class PupilDetector:
     # --- 1. coarse search ---------------------------------------------------------------
 
     def _candidate(self, y: np.ndarray) -> tuple[float, float] | None:
-        h, w = y.shape
-        small = cv2.resize(y, (w // COARSE, h // COARSE), interpolation=cv2.INTER_AREA)
+        # Every COARSE-th pixel (a view, no copy): the box blur below averages the noise,
+        # so an area-average reduction (3 ms on the Pi) is not needed.
+        small = y[COARSE // 2 :: COARSE, COARSE // 2 :: COARSE]
         k = max(3, int(self.min_d / COARSE) | 1)
         level = cv2.blur(small, (k, k))
         lo, _, loc, _ = cv2.minMaxLoc(level)
-        if float(np.median(small)) - lo < MIN_CONTRAST:
+        if float(np.median(small[::2, ::2])) - lo < MIN_CONTRAST:
             return None
-        return (loc[0] + 0.5) * COARSE - 0.5, (loc[1] + 0.5) * COARSE - 0.5
+        return loc[0] * COARSE + COARSE // 2, loc[1] * COARSE + COARSE // 2
 
     # --- 2. first ellipse ---------------------------------------------------------------
 
@@ -158,9 +159,9 @@ class PupilDetector:
         frac = np.where(np.abs(denom) > 1e-6, 0.5 * (d0 - d2) / denom, 0.0)
         edge_r = t[i] + np.clip(frac, -0.5, 0.5) * STEP
         # level just outside the edge (2..6 px) on each ray
-        out_lo = np.clip(i + int(2 / STEP), 0, len(t) - 1)
-        out_hi = np.clip(i + int(6 / STEP), 1, len(t))
-        outside = np.array([prof[k, out_lo[k] : max(out_lo[k] + 1, out_hi[k])].max() for k in rows])
+        window = np.arange(int(2 / STEP), int(6 / STEP))
+        cols = np.clip(i[:, None] + window[None, :], 0, len(t) - 1)
+        outside = prof[rows[:, None], cols].max(axis=1)
         typical = float(np.median(outside))
         contrast = typical - pupil_level
         if contrast < MIN_RAY_CONTRAST:
