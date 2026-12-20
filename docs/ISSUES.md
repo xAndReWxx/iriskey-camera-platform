@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-042 — `focus_distance.py` crashes with `KeyError: 'error'` after printing its report
+- Date: 2026-12-20 · Sprint/Task: S3/P2-T3 · Severity: low · Status: fixed
+- Symptom (physical camera, first run, `--distance-cm 12.5`): the JSON report was printed, then `KeyError: 'error'` at the exit-code line, so the exit code was wrong (data not lost).
+- Root cause: `main()` stores the swept mode's density dict in `modes`, which has no `"error"` key; the exit-code line indexed `m["error"]`. The unit tests never ran `main()` past the argument checks.
+- Fix / workaround: `exit_code(sweep, modes)` uses `.get("error")`.
+- Regression test: `tests/unit/test_focus_distance_script.py::test_exit_code_with_the_swept_mode_density`.
+- Evidence: physical camera (symptom), synthetic (test).
+
 ### ISSUE-041 — Sharpness measure was dominated by sensor noise (lens image delay not found)
 - Date: 2026-12-15 · Sprint/Task: S3/P2-T2 · Severity: medium · Status: fixed
 - Symptom (physical camera, eye-60, 8 ms x gain 8, printed pack with text in view): `frame_levels()` sharpness stayed at ~1.87 for every `LensPosition` 0–15, so no lens image delay was found. One frame of the (non-human) target, viewed with the user's OK and deleted afterwards, showed readable text: the camera and the image path were fine.

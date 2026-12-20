@@ -288,7 +288,12 @@ def main(argv: list[str] | None = None) -> int:
         "profile": profiles[0].name,
     }
     print(json.dumps({**head, **sweep, "modes": modes}))
-    errors = [sweep["error"]] + [m["error"] for m in modes.values() if isinstance(m, dict)]
+    return exit_code(sweep, modes)
+
+
+def exit_code(sweep: Mapping[str, Any], modes: Mapping[str, Any]) -> int:
+    """1 if the sweep or any mode failed. The swept mode's entry has no "error" key."""
+    errors = [sweep.get("error")] + [m.get("error") for m in modes.values() if isinstance(m, dict)]
     return 0 if not any(errors) else 1
 
 

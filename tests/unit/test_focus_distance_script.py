@@ -125,6 +125,15 @@ def test_density_at_a_fixed_lens_position() -> None:
     assert result["px_per_mm_x"] == pytest.approx(3.0, rel=0.03)
 
 
+def test_exit_code_with_the_swept_mode_density() -> None:
+    """ISSUE-042: the first mode's entry is the sweep's density dict (no "error" key)."""
+    sweep = _sweep(FocusSource(in_focus=None))
+    modes = {"eye-60": sweep["density"], "wide-56": {"error": None}, "full-14": None}
+    assert fd.exit_code(sweep, modes) == 0
+    assert fd.exit_code(sweep, {**modes, "wide-56": {"error": "CameraError"}}) == 1
+    assert fd.exit_code({**sweep, "error": "CameraError"}, modes) == 1
+
+
 def test_expected_dioptres_from_the_distance() -> None:
     assert fd.expected_lens(12.5) == pytest.approx(8.0)
     assert fd.expected_lens(20) == pytest.approx(5.0)
