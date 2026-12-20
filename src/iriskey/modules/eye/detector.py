@@ -1,0 +1,219 @@
+"""P5-T2: ``PupilDetector``: dark pupil → sub-pixel ellipse (OpenCV).
+
+Steps (all on the Y plane, numbers out, no pixels kept):
+
+1. **Coarse search:** the frame reduced 4x and box-filtered at about the smallest pupil
+   size; the darkest spot is the pupil candidate. No candidate if the spot is not
+   clearly darker than the frame (``MIN_CONTRAST``).
+2. **First ellipse:** in a region around the candidate, threshold between the pupil
+   level and the surrounding level, take the dark component under the candidate and
+   fit an ellipse to its outline.
+3. **Sub-pixel edge:** ``RAYS`` rays from that centre; along each (bilinear samples
+   every 0.25 px on a lightly smoothed image) the strongest dark→bright step is the
+   edge, refined with a parabola through the derivative peak. A ray is rejected when
+   the level just outside the edge is much brighter than the typical outside level
+   (a glint, or an eyelid's skin over the pupil) or when its step is weak.
+4. **Robust fit:** ellipse through the accepted edge points, then points farther than
+   ``max(1 px, 3 x MAD)`` from it are dropped and the ellipse is fitted again (3 rounds).
+
+``coverage`` = the share of rays that gave an accepted edge point: low coverage means
+a lid, glints or a partly hidden pupil (P5-T3 flags). Below ``MIN_COVERAGE``, or for a
+flat ellipse (``MIN_AXIS_RATIO``), there is no pupil (e.g. the iris strip under a
+nearly closed lid). Accuracy on the synthetic eyes
+of ``tests/fixtures/synth_eye.py`` is an upper bound, not real performance.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+COARSE = 4  # reduction for the coarse search
+MIN_CONTRAST = 25.0  # grey levels between the darkest spot and the frame median
+RAYS = 72
+STEP = 0.25  # px along a ray
+SMOOTH_SIGMA = 1.0
+MIN_EDGE_STEP = 0.1  # of (outside - pupil level), per px (blur spreads the step)
+MAX_LEVEL_STEP = 15.0  # first threshold at most this far above the pupil level
+MIN_RAY_CONTRAST = 12.0  # outside - pupil along the rays (dark irises are close)
+INSIDE_PX = 2.0  # the level this far inside an edge must still be pupil-dark
+MAX_OUTSIDE_RISE = 0.5  # reject if outside > median outside + this x (median - pupil)
+MIN_POINTS = 12
+MIN_COVERAGE = 0.35  # fewer accepted rays: not a pupil (e.g. an iris strip under a lid)
+MIN_AXIS_RATIO = 0.45  # minor / major: a pupil is close to round at the rig's angles
+FIT_ROUNDS = 3
+
+
+@dataclass(frozen=True)
+class PupilResult:
+    cx: float
+    cy: float
+    major: float  # full axis lengths (px)
+    minor: float
+    angle: float  # degrees, direction of the major axis, 0..180
+    coverage: float  # share of rays with an accepted edge point
+    contrast: float  # outside level - pupil level (grey levels)
+
+    @property
+    def diameter(self) -> float:
+        return (self.major + self.minor) / 2
+
+
+class PupilDetector:
+    def __init__(self, min_diameter: float = 12.0, max_diameter: float = 140.0) -> None:
+        if not 4 <= min_diameter < max_diameter:
+            raise ValueError("need 4 <= min_diameter < max_diameter")
+        self.min_d = float(min_diameter)
+        self.max_d = float(max_diameter)
+        angles = np.linspace(0, 2 * np.pi, RAYS, endpoint=False)
+        self._cos = np.cos(angles).astype(np.float32)
+        self._sin = np.sin(angles).astype(np.float32)
+
+    # --- 1. coarse search ---------------------------------------------------------------
+
+    def _candidate(self, y: np.ndarray) -> tuple[float, float] | None:
+        h, w = y.shape
+        small = cv2.resize(y, (w // COARSE, h // COARSE), interpolation=cv2.INTER_AREA)
+        k = max(3, int(self.min_d / COARSE) | 1)
+        level = cv2.blur(small, (k, k))
+        lo, _, loc, _ = cv2.minMaxLoc(level)
+        if float(np.median(small)) - lo < MIN_CONTRAST:
+            return None
+        return (loc[0] + 0.5) * COARSE - 0.5, (loc[1] + 0.5) * COARSE - 0.5
+
+    # --- 2. first ellipse ---------------------------------------------------------------
+
+    def _first(self, y: np.ndarray, cand: tuple[float, float]) -> tuple | None:
+        h, w = y.shape
+        half = int(self.max_d * 0.8)
+        x0, y0 = max(0, int(cand[0]) - half), max(0, int(cand[1]) - half)
+        x1, y1 = min(w, int(cand[0]) + half + 1), min(h, int(cand[1]) + half + 1)
+        roi = y[y0:y1, x0:x1]
+        if roi.size == 0:
+            return None
+        smooth = cv2.GaussianBlur(roi, (5, 5), 0)
+        cx, cy = int(cand[0]) - x0, int(cand[1]) - y0
+        r0 = max(1, int(self.min_d / 4))
+        pupil = float(
+            np.median(smooth[max(0, cy - r0) : cy + r0 + 1, max(0, cx - r0) : cx + r0 + 1])
+        )
+        around = float(np.median(smooth))
+        if around - pupil < MIN_CONTRAST:
+            return None
+        # Just above the pupil: a dark iris must not merge with the pupil.
+        level = pupil + min(0.4 * (around - pupil), MAX_LEVEL_STEP)
+        _, mask = cv2.threshold(smooth, level, 255, cv2.THRESH_BINARY_INV)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        label = labels[min(cy, labels.shape[0] - 1), min(cx, labels.shape[1] - 1)]
+        if label == 0:
+            return None
+        area = stats[label, cv2.CC_STAT_AREA]
+        if not (math.pi / 4 * self.min_d**2 * 0.5 <= area <= math.pi / 4 * self.max_d**2):
+            return None
+        blob = (labels == label).astype(np.uint8)
+        contours, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        contour = max(contours, key=len)
+        if len(contour) < 5:
+            return None
+        (ex, ey), (a, b), _ = cv2.fitEllipse(contour)
+        return ex + x0, ey + y0, (a + b) / 4, pupil, level
+
+    # --- 3. + 4. sub-pixel edge and robust fit ------------------------------------------
+
+    def detect(self, y: np.ndarray) -> PupilResult | None:
+        if y.ndim != 2 or y.dtype != np.uint8:
+            raise ValueError("detect() takes a 2-D uint8 Y plane")
+        cand = self._candidate(y)
+        if cand is None:
+            return None
+        first = self._first(y, cand)
+        if first is None:
+            return None
+        cx, cy, r, pupil_level, dark_level = first
+        r = max(r, self.min_d / 2)
+        h, w = y.shape
+        span_in, span_out = 0.5 * r, 0.6 * r + 6
+        x0, y0 = max(0, int(cx - r - span_out - 4)), max(0, int(cy - r - span_out - 4))
+        x1, y1 = min(w, int(cx + r + span_out + 5)), min(h, int(cy + r + span_out + 5))
+        roi = cv2.GaussianBlur(y[y0:y1, x0:x1].astype(np.float32), (0, 0), SMOOTH_SIGMA)
+        t = np.arange(r - span_in, r + span_out, STEP, dtype=np.float32)
+        map_x = (cx - x0) + self._cos[:, None] * t[None, :]
+        map_y = (cy - y0) + self._sin[:, None] * t[None, :]
+        prof = cv2.remap(roi, map_x, map_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        deriv = np.gradient(prof, STEP, axis=1)
+        # Only an edge whose inside is still pupil-dark (not the iris-sclera edge).
+        back = int(INSIDE_PX / STEP)
+        inside = np.full_like(prof, np.inf)
+        inside[:, back:] = prof[:, :-back]
+        allowed = inside <= dark_level
+        i = np.argmax(np.where(allowed, deriv, -np.inf), axis=1)
+        i = np.clip(i, 1, len(t) - 2)
+        rows = np.arange(RAYS)
+        d0, d1, d2 = deriv[rows, i - 1], deriv[rows, i], deriv[rows, i + 1]
+        denom = d0 - 2 * d1 + d2
+        frac = np.where(np.abs(denom) > 1e-6, 0.5 * (d0 - d2) / denom, 0.0)
+        edge_r = t[i] + np.clip(frac, -0.5, 0.5) * STEP
+        # level just outside the edge (2..6 px) on each ray
+        out_lo = np.clip(i + int(2 / STEP), 0, len(t) - 1)
+        out_hi = np.clip(i + int(6 / STEP), 1, len(t))
+        outside = np.array([prof[k, out_lo[k] : max(out_lo[k] + 1, out_hi[k])].max() for k in rows])
+        typical = float(np.median(outside))
+        contrast = typical - pupil_level
+        if contrast < MIN_RAY_CONTRAST:
+            return None
+        ok = allowed[rows, i] & (outside <= typical + MAX_OUTSIDE_RISE * contrast)
+        ok &= d1 >= MIN_EDGE_STEP * contrast
+        if ok.sum() < MIN_POINTS:
+            return None
+        px = (cx + self._cos * edge_r).astype(np.float32)
+        py = (cy + self._sin * edge_r).astype(np.float32)
+        keep = ok.copy()
+        ellipse = None
+        for _ in range(FIT_ROUNDS):
+            pts = np.stack([px[keep], py[keep]], axis=1)
+            if len(pts) < MIN_POINTS:
+                return None
+            ellipse = cv2.fitEllipse(pts)
+            resid = _residuals(ellipse, px, py)
+            mad = float(np.median(np.abs(resid[keep] - np.median(resid[keep]))))
+            new_keep = ok & (np.abs(resid) <= max(1.0, 3 * 1.4826 * mad))
+            if np.array_equal(new_keep, keep):
+                break
+            keep = new_keep
+        assert ellipse is not None  # noqa: S101 - FIT_ROUNDS >= 1
+        (ex, ey), (a, b), ang = ellipse
+        if not (self.min_d <= (a + b) / 2 <= self.max_d):
+            return None
+        major, minor = (a, b) if a >= b else (b, a)
+        coverage = float(keep.sum() / RAYS)
+        if coverage < MIN_COVERAGE or minor < MIN_AXIS_RATIO * major:
+            return None
+        angle = ang if a >= b else ang + 90.0
+        return PupilResult(
+            cx=float(ex),
+            cy=float(ey),
+            major=float(major),
+            minor=float(minor),
+            angle=float(angle % 180.0),
+            coverage=coverage,
+            contrast=round(contrast, 1),
+        )
+
+
+def _residuals(ellipse: tuple, px: np.ndarray, py: np.ndarray) -> np.ndarray:
+    """Approximate distance (px) of each point from the ellipse: distance from the
+    centre minus the ellipse radius in that direction."""
+    (ex, ey), (a, b), ang = ellipse
+    t = math.radians(ang)
+    dx, dy = px - ex, py - ey
+    u = dx * math.cos(t) + dy * math.sin(t)
+    v = -dx * math.sin(t) + dy * math.cos(t)
+    d = np.hypot(u, v)
+    phi = np.arctan2(v, u)
+    ra, rb = a / 2, b / 2
+    radius = ra * rb / np.sqrt((rb * np.cos(phi)) ** 2 + (ra * np.sin(phi)) ** 2 + 1e-12)
+    return d - radius
