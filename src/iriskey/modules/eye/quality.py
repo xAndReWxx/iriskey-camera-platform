@@ -69,7 +69,7 @@ class IrisQuality:
         r_max = MAX_IRIS_RADIUS_PX
         x0, y0 = max(0, int(pupil.cx - r_max - 2)), max(0, int(pupil.cy - r_max - 2))
         x1, y1 = min(w, int(pupil.cx + r_max + 3)), min(h, int(pupil.cy + r_max + 3))
-        roi = cv2.GaussianBlur(y[y0:y1, x0:x1].astype(np.float32), (0, 0), 1.5)
+        roi = y[y0:y1, x0:x1]  # no blur: the wide step windows below average the noise
         t = np.arange(rp + 2.0, r_max, STEP_PX, dtype=np.float32)
         win = int(STEP_WINDOW_PX / STEP_PX)
         if len(t) < 2 * win + 2:
@@ -77,6 +77,7 @@ class IrisQuality:
         mx = (pupil.cx - x0) + self._cos[:, None] * t[None, :]
         my = (pupil.cy - y0) + self._sin[:, None] * t[None, :]
         prof = cv2.remap(roi, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        prof = prof.astype(np.float32)
         csum = np.concatenate([np.zeros((RAYS, 1), np.float32), np.cumsum(prof, axis=1)], 1)
         j = np.arange(win, len(t) - win)
         before = (csum[:, j] - csum[:, j - win]) / win
@@ -95,11 +96,13 @@ class IrisQuality:
         hidden = np.clip((r_iris - border) / ring, 0.0, 1.0)
         hidden = np.where(good, np.where(border < 0.9 * r_iris, hidden, 0.0), 1.0)
         occlusion = float(hidden.mean())
-        # glints: saturated pixels inside the iris disc
-        yy, xx = np.ogrid[y0:y1, x0:x1]
-        disc = (xx - pupil.cx) ** 2 + (yy - pupil.cy) ** 2 <= r_iris**2
-        area = int(disc.sum())
-        glint = float((y[y0:y1, x0:x1][disc] >= GLINT_LEVEL).sum() / max(1, area))
+        # glints: saturated pixels inside the iris disc (OpenCV: fast on the Pi)
+        disc = np.zeros(roi.shape, np.uint8)
+        centre = (round(pupil.cx - x0), round(pupil.cy - y0))
+        cv2.circle(disc, centre, round(r_iris), 255, -1)
+        _, bright = cv2.threshold(roi, GLINT_LEVEL - 1, 255, cv2.THRESH_BINARY)
+        area = max(1, cv2.countNonZero(disc))
+        glint = cv2.countNonZero(cv2.bitwise_and(bright, disc)) / area
         ratio = pupil.diameter / iris_px
         reasons = []
         if iris_px < MIN_IRIS_PX:
