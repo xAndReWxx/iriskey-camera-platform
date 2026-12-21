@@ -24,10 +24,11 @@ ALLOWED = {
     "sinks": {"core", "camera", "sinks"},
     "modules": {"core", "modules", "vision"},  # P4-T1 + shared stage libraries (A25)
     "vision": {"core", "vision"},  # Sprint 9: stage libraries (iris), no hardware (A25)
-    "app": {"core", "camera", "sinks", "modules", "app", "safety", "gpio", "vision"},
+    "app": {"core", "camera", "sinks", "modules", "app", "safety", "gpio", "vision", "stimulus"},
     "bench": {"core", "bench"},  # P2-T1: metrics, collector, sampler (A15)
     "gpio": {"gpio"},  # Sprint 8: output port + backends; knows nothing else
     "safety": {"gpio", "safety"},  # Sprint 8: IR interlock drives a gpio output only
+    "stimulus": {"gpio", "stimulus"},  # Sprint 11: PLR LED (A16: driven by app/ only)
 }
 
 
