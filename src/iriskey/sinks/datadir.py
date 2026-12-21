@@ -129,6 +129,34 @@ class DataDir:
             allow_plaintext=self.key is None,
         )
 
+    def existing_subject(self, subject: str) -> DataDir | None:
+        """The DataDir of an existing subject, or None; **creates nothing** (verify and
+        identify must not leave empty folders behind)."""
+        code = subject_code(subject)
+        folder = self.root / SUBJECTS_DIR / code
+        if folder.is_symlink() or not folder.is_dir():
+            return None
+        return DataDir(
+            folder,
+            reserve_bytes=self.reserve_bytes,
+            key=self.key,
+            allow_plaintext=self.key is None,
+        )
+
+    def existing_subjects(self) -> list[str]:
+        """Codes of the subject folders that exist (sorted); creates nothing."""
+        base = self.root / SUBJECTS_DIR
+        if base.is_symlink() or not base.is_dir():
+            return []
+        out = []
+        for entry in os.scandir(base):
+            if entry.is_dir(follow_symlinks=False):
+                try:
+                    out.append(subject_code(entry.name))
+                except DataDirError:
+                    continue
+        return sorted(out)
+
     def path(self, name: str, suffix: str = "") -> Path:
         """``<root>/<name><suffix>`` after checking the name; never outside the root."""
         if not isinstance(name, str) or not NAME_RE.fullmatch(name):

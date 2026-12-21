@@ -27,8 +27,18 @@ def test_a_small_synthetic_run(capsys) -> None:  # type: ignore[no-untyped-def]
     assert out["genuine"] == 4 and out["impostor"] == 24  # C(8,2) - 4
     assert out["failure_to_enrol"] == 0 and out["no_decision"] == 0
     assert out["genuine_hd_max"] < out["impostor_hd_min"]
-    assert out["min_fmr_shown"] == pytest.approx(1 / 24, abs=1e-6)
-    for key in ("eer_ci95", "threshold_ci95", "fnmr_ci95"):
+    assert out["min_fmr_shown"] == pytest.approx(3 / 24, abs=1e-6)
+    low, high = out["eer_ci95"]
+    assert low <= high
+    # Code review: 24 impostor comparisons cannot show FMR 0.001: no threshold reported.
+    assert out["threshold"] is None and "3/n" in out["threshold_refused"]
+
+
+def test_a_demonstrable_target_gives_a_threshold_with_intervals(capsys) -> None:  # type: ignore[no-untyped-def]
+    assert ie.main(["--people", "5", "--takes", "2", "--n-boot", "20", "--target-fmr", "0.1"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["threshold"] is not None
+    for key in ("threshold_ci95", "fnmr_ci95"):
         low, high = out[key]
         assert low <= high
     text = json.dumps(out)

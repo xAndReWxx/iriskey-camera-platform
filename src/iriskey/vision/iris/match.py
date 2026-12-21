@@ -34,6 +34,8 @@ from iriskey.vision.iris.encode import IrisCode
 MAX_SHIFT = 8
 MIN_BITS = 2048  # of 14 336 raw bits (A24); neighbouring bits are strongly correlated
 N_REF = 10_000  # typical common bits of two open eyes (normalisation reference)
+# Names the matcher settings: a threshold is valid only for this matcher (A26).
+MATCHER_VERSION = f"hdnorm-v1-s{MAX_SHIFT}-n{N_REF}-m{MIN_BITS}"
 
 
 @dataclass(frozen=True)
@@ -44,29 +46,79 @@ class MatchResult:
     common_bits: int  # usable bits compared at that shift
     max_shift: int
     format: str
+    matcher: str = MATCHER_VERSION
 
 
 def hamming(a: IrisCode, b: IrisCode, max_shift: int = MAX_SHIFT) -> MatchResult | None:
     if not isinstance(a, IrisCode) or not isinstance(b, IrisCode):
         raise TypeError("hamming() compares two IrisCode objects")
-    if isinstance(max_shift, bool) or not isinstance(max_shift, int) or not 0 <= max_shift <= 64:
-        raise ValueError("max_shift must be an int in 0..64")
+    _check_shift(max_shift)
     if a.format != b.format:
         raise ValueError(f"iris code formats differ ({a.format} vs {b.format})")
-    best: MatchResult | None = None
-    for shift in _shifts(max_shift):
-        bb = np.roll(b.bits, shift, axis=1)
-        bm = np.roll(b.mask, shift, axis=1)
-        common = a.mask & bm
-        n = int(common.sum())
-        if n < MIN_BITS:
-            continue
-        diff = int(((a.bits ^ bb) & common).sum())
-        hd = diff / n
-        norm = 0.5 - (0.5 - hd) * math.sqrt(n / N_REF)
-        if best is None or norm < best.hd_norm:
-            best = MatchResult(round(norm, 6), round(hd, 6), shift, n, max_shift, a.format)
-    return best
+    return Probe(b, max_shift).against(PackedCode(a))
+
+
+class PackedCode:
+    """A gallery template packed for fast matching (bits and mask as bytes)."""
+
+    __slots__ = ("bits", "format", "mask")
+
+    def __init__(self, code: IrisCode) -> None:
+        if not isinstance(code, IrisCode):
+            raise TypeError("PackedCode takes an IrisCode")
+        self.format = code.format
+        self.bits = np.packbits(code.bits)
+        self.mask = np.packbits(code.mask)
+
+    def __repr__(self) -> str:  # never bits (rule 6)
+        return f"PackedCode(format={self.format!r})"
+
+
+class Probe:
+    """A probe rotated once for every shift (Sprint 10 review: rotate the probe, not
+    each gallery template), packed; ``against()`` gives the same result as
+    ``hamming(template, probe)``."""
+
+    def __init__(self, code: IrisCode, max_shift: int = MAX_SHIFT) -> None:
+        if not isinstance(code, IrisCode):
+            raise TypeError("Probe takes an IrisCode")
+        _check_shift(max_shift)
+        self.format = code.format
+        self.max_shift = max_shift
+        self._rotations = [
+            (
+                shift,
+                np.packbits(np.roll(code.bits, shift, axis=1)),
+                np.packbits(np.roll(code.mask, shift, axis=1)),
+            )
+            for shift in _shifts(max_shift)
+        ]
+
+    def __repr__(self) -> str:
+        return f"Probe(format={self.format!r}, max_shift={self.max_shift})"
+
+    def against(self, template: PackedCode) -> MatchResult | None:
+        if template.format != self.format:
+            raise ValueError(f"iris code formats differ ({template.format} vs {self.format})")
+        best: MatchResult | None = None
+        for shift, bits, mask in self._rotations:
+            common = template.mask & mask
+            n = int(np.bitwise_count(common).sum())
+            if n < MIN_BITS:
+                continue
+            diff = int(np.bitwise_count((template.bits ^ bits) & common).sum())
+            hd = diff / n
+            norm = 0.5 - (0.5 - hd) * math.sqrt(n / N_REF)
+            if best is None or norm < best.hd_norm:
+                best = MatchResult(
+                    round(norm, 6), round(hd, 6), shift, n, self.max_shift, self.format
+                )
+        return best
+
+
+def _check_shift(max_shift: object) -> None:
+    if isinstance(max_shift, bool) or not isinstance(max_shift, int) or not 0 <= max_shift <= 64:
+        raise ValueError("max_shift must be an int in 0..64")
 
 
 def _shifts(max_shift: int) -> list[int]:

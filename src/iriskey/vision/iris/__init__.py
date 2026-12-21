@@ -9,7 +9,7 @@ Evidence so far: synthetic irises only (``tests/fixtures/synth_eye.py`` with
 """
 
 from iriskey.vision.iris.encode import BITS, IrisCode, encode
-from iriskey.vision.iris.match import MatchResult, hamming
+from iriskey.vision.iris.match import MATCHER_VERSION, MatchResult, PackedCode, Probe, hamming
 from iriskey.vision.iris.normalize import NormalizedIris, normalize
 from iriskey.vision.iris.segment import (
     Circle,
@@ -24,7 +24,10 @@ __all__ = [
     "IrisCode",
     "IrisSegmentation",
     "IrisSegmenter",
+    "MATCHER_VERSION",
     "MatchResult",
+    "PackedCode",
+    "Probe",
     "NormalizedIris",
     "SegmentationError",
     "encode",

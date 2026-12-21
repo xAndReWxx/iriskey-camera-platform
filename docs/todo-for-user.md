@@ -41,3 +41,11 @@ off or delete them when done.
 - [ ] After the IR gate: record NIR images of your own eye (consent), annotate pupil and
   iris circles on ~20 frames (P7-T1 acceptance), and run the printed-iris and screen
   tests (gate extra X9-print-screen).
+
+## Sprint 10 (branch `sprint10/p7-eval`): templates and evaluation (synthetic only)
+
+- [ ] Review and approve Sprint 10 (A26 templates/threshold, A27 verify boundary).
+- [ ] P7-T7 operating threshold: after the IR gate and ethics approval, record NIR
+  images of enough people (A2: up to 30) with several takes each, then run the
+  evaluation on them (the script's real-data input is added with that data). Until
+  then no threshold exists and `verify` cannot be used for a decision.

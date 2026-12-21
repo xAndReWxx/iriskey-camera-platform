@@ -1,26 +1,37 @@
 """Enrolment and verification on stored templates (Sprint 10; the full verify flow
-with capture, quality and liveness is Sprint 12, P9-T1).
+with capture, quality and liveness is Sprint 12, P9-T1). Decisions: A26, A27.
 
-- ``enroll``: only a probe that **passed** iris quality is stored (P7 gate: enrolment
-  requires passing quality); the quality numbers go with the template.
-- ``verify`` (1:1): the best (lowest) Hamming distance against the subject's templates,
-  and a decision at a threshold that must come from the P7-T7 evaluation. The result
-  holds one number, never the list of scores (P7 gate: events and logs never expose
-  the gallery score list).
-- ``identify`` (1:N, A2: small gallery): the best subject and its distance only.
-
-Results are plain values for events: scalars only (``core.events`` refuses lists).
+- ``enroll``: only a probe that **passed** iris quality is stored (P7 gate); the
+  quality numbers go with the template. Template writers run only while this process
+  owns the camera (``owned_camera``) or holds the data lock, like ``delete-subject``
+  (A19), so a deletion and an enrolment never race.
+- ``Gallery``: loads and decrypts every subject's templates **once** (packed for fast
+  matching), and records per subject whether its templates are usable. A damaged,
+  forged or old-format template is never skipped silently: that subject is marked
+  ``gallery_error`` and is not matched (fail closed), the others still work. Reload it
+  after an enrolment or deletion.
+- ``ThresholdSpec``: the threshold with what it is valid for (code format, matcher
+  version) and where it came from (target FMR, n, report). ``verify`` refuses a spec of
+  another format or matcher, or one whose FMR target the evaluation could not show.
+- ``verify`` (1:1) and ``identify`` (1:N, A2: small gallery): the decision plus the
+  best normalised HD for the caller; **events carry the decision and counts only,
+  never a distance** (a score in events helps a hill-climbing attack) and never a list.
 """
 
 from __future__ import annotations
 
 import math
+import re
+import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from iriskey.sinks.templates import TemplateRecord, TemplateStore
-from iriskey.vision.iris import IrisCode, hamming
-from iriskey.vision.iris.template import from_payload, to_payload
+from iriskey.sinks.templates import TemplateError, TemplateRecord, TemplateStore
+from iriskey.vision.iris import MATCHER_VERSION, IrisCode, PackedCode, Probe
+from iriskey.vision.iris.template import TemplateFormatError, from_payload, to_payload
+
+DECISIONS = ("match", "no_match", "no_decision")
+_ENROL_LOCK = threading.Lock()
 
 
 class EnrollmentRefused(ValueError):
@@ -28,34 +39,59 @@ class EnrollmentRefused(ValueError):
 
 
 @dataclass(frozen=True)
+class ThresholdSpec:
+    """An operating threshold from the P7-T7 evaluation (``scripts/iris_eval.py``)."""
+
+    threshold: float  # normalised HD: accept when best <= threshold
+    code_format: str
+    matcher: str
+    target_fmr: float
+    subjects: int
+    genuine: int
+    impostor: int
+    report: str  # e.g. docs/reports/p7-t7.md
+
+    def __post_init__(self) -> None:
+        t = self.threshold
+        if isinstance(t, bool) or not isinstance(t, int | float) or not math.isfinite(t):
+            raise ValueError("threshold must be a finite number")
+        if not -0.5 < t < 0.5:
+            raise ValueError("threshold must be in (-0.5, 0.5) (normalised HD)")
+        if not 0 < self.target_fmr < 1:
+            raise ValueError("target_fmr must be in (0, 1)")
+        if self.subjects < 3 or self.genuine < 2 or self.impostor < 2:
+            raise ValueError("a threshold needs an evaluation with n stated")
+        if self.target_fmr < 3.0 / self.impostor:
+            raise ValueError("target FMR below 3/n impostor comparisons: not shown by the data")
+        if not re.fullmatch(r"docs/reports/[\w.-]+\.md", self.report):
+            raise ValueError("a threshold must name its report in docs/reports/")
+
+
+@dataclass(frozen=True)
 class VerifyResult:
     decision: str  # match | no_match | no_decision
-    best_hd: float | None  # normalised HD (A24), the decision value
+    best_hd: float | None  # for the caller (and tests); never in events
     bits: int | None  # common bits at the best shift
     templates: int
+    reason: str = ""  # for no_decision: no_templates | gallery_error | too_few_bits
+
+    def __post_init__(self) -> None:
+        if self.decision not in DECISIONS:
+            raise ValueError(f"decision must be one of {DECISIONS}")
 
     def event_fields(self) -> dict[str, object]:
-        """Scalars only: the decision, the best distance and the counts."""
-        return {
-            "decision": self.decision,
-            "best_hd": self.best_hd,
-            "bits": self.bits,
-            "templates": self.templates,
-        }
+        """Scalars only, no distance (A26): decision, reason and counts."""
+        return {"decision": self.decision, "reason": self.reason, "templates": self.templates}
 
 
 @dataclass(frozen=True)
 class IdentifyResult:
     subject: str | None  # None: no gallery template within the threshold
     best_hd: float | None
+    skipped_subjects: int = 0  # subjects with a gallery_error
 
-
-def _check_threshold(threshold: float) -> float:
-    if isinstance(threshold, bool) or not isinstance(threshold, int | float):
-        raise ValueError("threshold must be a number")
-    if not math.isfinite(threshold) or not 0.0 < threshold < 0.5:
-        raise ValueError("threshold must be in (0, 0.5): it comes from P7-T7, not a guess")
-    return float(threshold)
+    def event_fields(self) -> dict[str, object]:
+        return {"identified": self.subject is not None, "skipped": self.skipped_subjects}
 
 
 def enroll(
@@ -73,34 +109,106 @@ def enroll(
     if code.usable_bits < min_usable_bits:
         raise EnrollmentRefused(f"too few usable bits ({code.usable_bits} < {min_usable_bits})")
     record = TemplateRecord(code.format, to_payload(code), dict(quality or {}))
-    return store.save(record)
+    with _ENROL_LOCK:  # the per-subject template limit is checked and used atomically
+        return store.save(record)
 
 
-def _codes(store: TemplateStore) -> list[IrisCode]:
-    return [from_payload(r.code_format, r.payload) for _, r in store.load_all()]
+@dataclass(frozen=True)
+class _Subject:
+    codes: tuple[PackedCode, ...]
+    error: str | None  # damaged | stale_format | None
 
 
-def verify(store: TemplateStore, probe: IrisCode, threshold: float) -> VerifyResult:
-    t = _check_threshold(threshold)
-    codes = _codes(store)
+class Gallery:
+    """Every subject's templates, decrypted and packed once (A26)."""
+
+    def __init__(self, stores: Iterable[TemplateStore]) -> None:
+        self._subjects: dict[str, _Subject] = {}
+        for store in stores:
+            self._subjects[store.subject] = _load(store)
+
+    @property
+    def subjects(self) -> list[str]:
+        return sorted(self._subjects)
+
+    @property
+    def errors(self) -> dict[str, int]:
+        """Counts per error kind (for a ``gallery_error`` event), never names."""
+        out: dict[str, int] = {}
+        for s in self._subjects.values():
+            if s.error:
+                out[s.error] = out.get(s.error, 0) + 1
+        return out
+
+    def verify(self, subject: str, probe: IrisCode, spec: ThresholdSpec) -> VerifyResult:
+        _check_spec(spec, probe)
+        entry = self._subjects.get(subject)
+        if entry is None or not entry.codes:
+            if entry is not None and entry.error:
+                return VerifyResult("no_decision", None, None, 0, "gallery_error")
+            return VerifyResult("no_decision", None, None, 0, "no_templates")
+        if entry.error:
+            return VerifyResult("no_decision", None, None, len(entry.codes), "gallery_error")
+        return _best(Probe(probe), entry.codes, spec)
+
+    def identify(self, probe: IrisCode, spec: ThresholdSpec) -> IdentifyResult:
+        _check_spec(spec, probe)
+        rotated = Probe(probe)
+        best_subject, best_hd, skipped = None, None, 0
+        for name, entry in sorted(self._subjects.items()):
+            if entry.error:
+                skipped += 1
+                continue
+            r = _best(rotated, entry.codes, spec)
+            if r.best_hd is not None and (best_hd is None or r.best_hd < best_hd):
+                best_subject, best_hd = name, r.best_hd
+        if best_hd is None or best_hd > spec.threshold:
+            return IdentifyResult(None, best_hd, skipped)
+        return IdentifyResult(best_subject, best_hd, skipped)
+
+
+def _load(store: TemplateStore) -> _Subject:
+    try:
+        records = store.load_all()
+    except TemplateError:
+        return _Subject((), "damaged")
+    codes = []
+    for _, record in records:
+        try:
+            codes.append(PackedCode(from_payload(record.code_format, record.payload)))
+        except TemplateFormatError:
+            return _Subject((), "stale_format")
+    return _Subject(tuple(codes), None)
+
+
+def _check_spec(spec: ThresholdSpec, probe: IrisCode) -> None:
+    if not isinstance(spec, ThresholdSpec):
+        raise TypeError("a ThresholdSpec from the P7-T7 evaluation is needed")
+    if spec.code_format != probe.format:
+        raise ValueError(f"threshold is for {spec.code_format}, the probe is {probe.format}")
+    if spec.matcher != MATCHER_VERSION:
+        raise ValueError(f"threshold is for matcher {spec.matcher}, this is {MATCHER_VERSION}")
+
+
+def _best(probe: Probe, codes: tuple[PackedCode, ...], spec: ThresholdSpec) -> VerifyResult:
     best = None
     for code in codes:
-        r = hamming(code, probe)
+        r = probe.against(code)
         if r is not None and (best is None or r.hd_norm < best.hd_norm):
             best = r
     if best is None:
-        return VerifyResult("no_decision", None, None, len(codes))
-    decision = "match" if best.hd_norm <= t else "no_match"
+        return VerifyResult("no_decision", None, None, len(codes), "too_few_bits")
+    decision = "match" if best.hd_norm <= spec.threshold else "no_match"
     return VerifyResult(decision, best.hd_norm, best.common_bits, len(codes))
 
 
-def identify(stores: Iterable[TemplateStore], probe: IrisCode, threshold: float) -> IdentifyResult:
-    t = _check_threshold(threshold)
-    best_subject, best_hd = None, None
-    for store in stores:
-        result = verify(store, probe, t)
-        if result.best_hd is not None and (best_hd is None or result.best_hd < best_hd):
-            best_subject, best_hd = store.subject, result.best_hd
-    if best_hd is None or best_hd > t:
-        return IdentifyResult(None, best_hd)
-    return IdentifyResult(best_subject, best_hd)
+def verify(store: TemplateStore, probe: IrisCode, spec: ThresholdSpec) -> VerifyResult:
+    """One subject, loading its templates now (tests and tools; the app keeps a
+    ``Gallery``)."""
+    return Gallery([store]).verify(store.subject, probe, spec)
+
+
+def identify(
+    stores: Iterable[TemplateStore], probe: IrisCode, spec: ThresholdSpec
+) -> IdentifyResult:
+    return Gallery(stores).identify(probe, spec)

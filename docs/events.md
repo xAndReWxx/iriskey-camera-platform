@@ -63,6 +63,9 @@ fit in 64 bits.
 | `module_stopped` | `module`, `frames`, `events`, `overruns`, `errors`, `bus_dropped`, `processing_p95_ms` | the runner stopped normally |
 | `module_failed` | `module`, `reason` (`exception`, `hang`, `budget`, `bad_event`), `error`, `frames` | the module was stopped; the camera keeps running |
 | `events_dropped` | `count` | the EventBus data queue was full; this many module events were lost |
+| `verify_result` | `decision`, `reason`, `templates` | 1:1 verification (Sprint 10, A26): `match` / `no_match` / `no_decision` (`reason`: `no_templates`, `gallery_error`, `too_few_bits`, later `liveness`, `quality`); number of templates compared. **No distance, no score list, no subject code** |
+| `identify_result` | `identified`, `skipped` | 1:N identification: whether a subject was found (not which one) and how many subjects were skipped for a gallery error |
+| `gallery_error` | `damaged`, `stale_format` | counts of subjects whose templates could not be used (refused, never skipped silently) |
 
 ### Module events (declared in the module's manifest)
 

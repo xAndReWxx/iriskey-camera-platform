@@ -19,6 +19,8 @@ pytest.importorskip("cv2")
 from fixtures.synth_eye import EyeParams, make_eye  # noqa: E402
 from iriskey.app.biometrics import (  # noqa: E402
     EnrollmentRefused,
+    Gallery,
+    ThresholdSpec,
     enroll,
     identify,
     verify,
@@ -27,7 +29,14 @@ from iriskey.core.sealed import DataKey  # noqa: E402
 from iriskey.modules.eye.detector import PupilDetector  # noqa: E402
 from iriskey.sinks.datadir import DataDir, delete_subject  # noqa: E402
 from iriskey.sinks.templates import MAGIC, TemplateError, TemplateRecord, TemplateStore  # noqa: E402
-from iriskey.vision.iris import Circle, IrisCode, IrisSegmenter, encode, normalize  # noqa: E402
+from iriskey.vision.iris import (  # noqa: E402
+    MATCHER_VERSION,
+    Circle,
+    IrisCode,
+    IrisSegmenter,
+    encode,
+    normalize,
+)
 from iriskey.vision.iris.template import (  # noqa: E402
     CODE_FORMAT,
     TemplateFormatError,
@@ -35,7 +44,9 @@ from iriskey.vision.iris.template import (  # noqa: E402
     to_payload,
 )
 
-THRESHOLD = 0.32  # synthetic-only test value; the real one comes from P7-T7 (A25)
+THRESHOLD = ThresholdSpec(  # synthetic-only test value; the real one comes from P7-T7 (A26)
+    0.32, CODE_FORMAT, MATCHER_VERSION, 0.05, 20, 60, 1710, "docs/reports/test.md"
+)
 _CODES: dict[tuple[int, int], IrisCode] = {}
 
 
@@ -141,8 +152,8 @@ def test_a_forged_or_damaged_template_is_refused(data: DataDir, damage: str) -> 
     path.write_bytes(bytes(raw))
     with pytest.raises(TemplateError):
         store.load(name)
-    with pytest.raises(TemplateError):
-        verify(store, _code(2), THRESHOLD)  # a damaged gallery is an error, not "no match"
+    result = verify(store, _code(2), THRESHOLD)  # a damaged gallery is never "no match"
+    assert result.decision == "no_decision" and result.reason == "gallery_error"
 
 
 def test_another_key_can_not_open_templates(tmp_path: Path, data: DataDir) -> None:
@@ -219,10 +230,46 @@ def test_verify_and_identify_on_synthetic_irises(data: DataDir) -> None:
     assert empty.decision == "no_decision" and empty.best_hd is None
 
 
-@pytest.mark.parametrize("bad", [0.0, 0.5, -1, float("nan"), True, "0.3"])
-def test_the_threshold_must_be_a_real_number_in_range(data: DataDir, bad: object) -> None:
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"threshold": 0.5},
+        {"threshold": float("nan")},
+        {"threshold": True},
+        {"target_fmr": 0.0},
+        {"target_fmr": 0.001},  # < 3/1710: the data cannot show it
+        {"subjects": 2},
+        {"report": "elsewhere.md"},
+    ],
+)
+def test_a_threshold_spec_is_checked(kw: dict) -> None:
+    base = dict(
+        threshold=0.32,
+        code_format=CODE_FORMAT,
+        matcher=MATCHER_VERSION,
+        target_fmr=0.05,
+        subjects=20,
+        genuine=60,
+        impostor=1710,
+        report="docs/reports/test.md",
+    )
+    base.update(kw)
     with pytest.raises(ValueError):
-        verify(_store(data), _code(1), bad)  # type: ignore[arg-type]
+        ThresholdSpec(**base)  # type: ignore[arg-type]
+
+
+def test_a_threshold_for_another_format_or_matcher_is_refused(data: DataDir) -> None:
+    store = _store(data)
+    other = ThresholdSpec(
+        0.3, "iris-a24-v0", MATCHER_VERSION, 0.05, 20, 60, 1710, "docs/reports/t.md"
+    )
+    with pytest.raises(ValueError, match="threshold is for"):
+        verify(store, _code(1), other)
+    old = ThresholdSpec(0.3, CODE_FORMAT, "hdnorm-v0", 0.05, 20, 60, 1710, "docs/reports/t.md")
+    with pytest.raises(ValueError, match="matcher"):
+        verify(store, _code(1), old)
+    with pytest.raises(TypeError):
+        verify(store, _code(1), 0.3)  # type: ignore[arg-type]
 
 
 def test_results_carry_no_score_list_and_pass_the_event_schema(data: DataDir) -> None:
@@ -232,13 +279,133 @@ def test_results_carry_no_score_list_and_pass_the_event_schema(data: DataDir) ->
         enroll(store, _code(13, take), quality_passed=True)
     result = verify(store, _code(13), THRESHOLD)
     fields = result.event_fields()
-    assert set(fields) == {"decision", "best_hd", "bits", "templates"}
+    assert set(fields) == {"decision", "reason", "templates"}  # no distance (A26)
     assert all(not isinstance(v, list | tuple | dict | np.ndarray) for v in fields.values())
     from iriskey.core.events import check_payload
 
-    clean = check_payload("verify_result", fields, {"verify_result": frozenset(fields)})
+    clean = check_payload("verify_result", fields)
     assert clean == fields  # scalars only: the event schema would refuse a list
     with pytest.raises(Exception, match="must be str"):
-        check_payload(
-            "verify_result", {"scores": [0.1, 0.4]}, {"verify_result": frozenset({"scores"})}
-        )
+        check_payload("list_probe", {"scores": [0.1, 0.4]}, {"list_probe": frozenset({"scores"})})
+
+
+# --- Sprint 10 review fixes -------------------------------------------------------------------
+
+
+def test_a_failed_write_leaves_no_template(data: DataDir, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Code review: the "never half-written" promise had no test."""
+    import iriskey.sinks.templates as tpl
+
+    class Broken:
+        def write(self, data: bytes) -> int:
+            raise OSError("card full")
+
+        def abort(self) -> None:
+            pass
+
+    store = _store(data)
+    monkeypatch.setattr(tpl, "writer_for", lambda raw, key, path: (raw.close(), Broken())[1])
+    with pytest.raises(OSError):
+        enroll(store, _code(1), quality_passed=True)
+    assert store.names() == [] and list(store._dir.root.iterdir()) == []
+
+
+def test_a_crashed_save_leaves_only_a_temp_file_that_is_ignored_and_removed(
+    data: DataDir,
+) -> None:
+    store = _store(data)
+    leftover = store._dir.root / ".tpl-20260101T000000Z-0-abcdef.iktpl.tmp"
+    leftover.write_bytes(b"torn")
+    assert store.names() == []  # never seen as a template
+    assert verify(store, _code(1), THRESHOLD).reason == "no_templates"
+    enroll(store, _code(1), quality_passed=True)
+    assert not leftover.exists() and len(store.names()) == 1
+
+
+def _seal_plain(store: TemplateStore, name: str, plain: bytes) -> None:
+    """A correctly sealed file with crafted contents (tests the parser behind the seal)."""
+    from iriskey.core.sealed import writer_for as seal
+
+    path = store._dir.path(name, ".iktpl")
+    w = seal(path.open("wb"), store._dir.key, path)
+    w.write(plain)
+    w.close()
+
+
+@pytest.mark.parametrize(
+    "plain",
+    [
+        b"NOTTPL\n{}\n",
+        MAGIC + b'{"code_format": "iris-a24-v1", "payload_bytes": 2}\nxx',  # missing key
+        MAGIC + b'{"code_format": "iris-a24-v1", "payload_bytes": 3, "quality": {}}\nxx',
+        MAGIC + b"x" * 5000,  # no header end
+        MAGIC + b"not json\nxx",
+    ],
+)
+def test_the_parser_behind_the_seal_is_strict(data: DataDir, plain: bytes) -> None:
+    store = _store(data)
+    _seal_plain(store, "tpl-crafted", plain)
+    with pytest.raises(TemplateError):
+        store.load("tpl-crafted")
+
+
+def test_the_per_subject_template_limit(data: DataDir, monkeypatch: pytest.MonkeyPatch) -> None:
+    import iriskey.sinks.templates as tpl
+
+    monkeypatch.setattr(tpl, "MAX_TEMPLATES", 2)
+    store = _store(data)
+    enroll(store, _code(1), quality_passed=True)
+    enroll(store, _code(1, 1), quality_passed=True)
+    with pytest.raises(TemplateError, match="at most"):
+        enroll(store, _code(1), quality_passed=True)
+
+
+def test_identify_skips_a_damaged_subject_and_says_so(data: DataDir) -> None:
+    good, bad = _store(data, "s001"), _store(data, "s002")
+    enroll(good, _code(30), quality_passed=True)
+    name = enroll(bad, _code(31), quality_passed=True)
+    path = bad._dir.root / f"{name}.iktpl"
+    path.write_bytes(path.read_bytes()[:-20])
+    gallery = Gallery([good, bad])
+    assert gallery.errors == {"damaged": 1}
+    who = gallery.identify(_code(30, 1), THRESHOLD)
+    assert who.subject == "s001" and who.skipped_subjects == 1
+    assert gallery.verify("s002", _code(31, 1), THRESHOLD).reason == "gallery_error"
+    assert set(who.event_fields()) == {"identified", "skipped"}
+
+
+def test_an_old_format_template_marks_the_subject_stale(data: DataDir) -> None:
+    store = _store(data, "s003")
+    rec = TemplateRecord("iris-a24-v0", to_payload(_code(32)))
+    store.save(rec)
+    gallery = Gallery([store])
+    assert gallery.errors == {"stale_format": 1}
+    assert gallery.verify("s003", _code(32), THRESHOLD).reason == "gallery_error"
+
+
+def test_the_gallery_matches_like_the_plain_matcher(data: DataDir) -> None:
+    from iriskey.vision.iris import hamming
+
+    store = _store(data)
+    enroll(store, _code(33), quality_passed=True)
+    via_gallery = Gallery([store]).verify(store.subject, _code(33, 1), THRESHOLD)
+    direct = hamming(_code(33), _code(33, 1))
+    assert direct is not None and via_gallery.best_hd == direct.hd_norm
+
+
+def test_looking_up_subjects_creates_no_folder(data: DataDir) -> None:
+    """Architecture review: verify/identify of an unknown code left an empty folder."""
+    assert data.existing_subject("s999") is None
+    assert not (data.root / "subjects" / "s999").exists()
+    _store(data, "s001")
+    assert data.existing_subjects() == ["s001"]
+    assert data.existing_subject("s001") is not None
+
+
+def test_the_biometric_events_are_in_the_schema() -> None:
+    from iriskey.core.events import EVENT_FIELDS, EventError, check_payload
+
+    assert EVENT_FIELDS["verify_result"] == {"decision", "reason", "templates"}
+    check_payload("verify_result", {"decision": "match", "reason": "", "templates": 2})
+    with pytest.raises(EventError):
+        check_payload("verify_result", {"best_hd": 0.2})  # never a distance
