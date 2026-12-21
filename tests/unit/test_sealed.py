@@ -6,6 +6,7 @@ import io
 import os
 import stat
 import struct
+from pathlib import Path
 
 import pytest
 
@@ -331,3 +332,12 @@ def test_short_raw_writes_are_completed() -> None:
     writer.write(data)
     writer.close()
     assert _open(raw.getvalue(), key).read() == data
+
+
+def test_context_for_a_relative_path_is_the_same(tmp_path, monkeypatch) -> None:
+    """Code review: 'cat video.ts' run inside the subject folder must not look tampered."""
+    sub = tmp_path / "data" / "subjects" / "s001"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+    assert context_for(Path("video-1.ts")) == context_for(sub / "video-1.ts")
+    assert context_for(Path("video-1.ts")) == b"iriskey:s001/video-1.ts"

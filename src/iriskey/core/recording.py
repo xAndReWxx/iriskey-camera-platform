@@ -45,14 +45,12 @@ from typing import IO, Any, Self
 import numpy as np
 
 from iriskey.core.frame import Frame
+from iriskey.core.layout import FRAMES_FILE, INDEX_FILE, PARTIAL_SUFFIX
 from iriskey.core.sealed import DataKey, SealedWriter, writer_for
 
 FORMAT = "iriskey-replay"
 VERSION = 1
-FRAMES_FILE = "frames.y"
-INDEX_FILE = "frames.jsonl"
 PIXEL_FORMAT = "Y8"
-PARTIAL_SUFFIX = ".partial"
 MAX_SIDE = 16384  # pixels; larger than any IMX708 mode
 MAX_LINE = 64 * 1024  # bytes per JSON line
 MAX_INT = 2**63 - 1  # index and sensor_ts_ns fit an int64 like the camera's

@@ -116,7 +116,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--config", type=Path)
     args = parser.parse_args(argv)
-    key = DataKey.load(load_config(args.config).data_key_path)
+    config = load_config(args.config)
+    config.check_keys_dir()
+    key = DataKey.load(config.data_key_path)
     if args.min_contrast is not None:  # experiment only; the module keeps its value
         det.MIN_CONTRAST = float(args.min_contrast)
     for rec in args.recordings:

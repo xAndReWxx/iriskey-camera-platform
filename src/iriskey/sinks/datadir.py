@@ -32,12 +32,12 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from iriskey.core.layout import SUBJECTS_DIR
 from iriskey.core.recording import error_text, inside_data_root
 from iriskey.core.sealed import DataKey
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 SUBJECT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
-SUBJECTS_DIR = "subjects"
 DEFAULT_RESERVE = 1024**3  # bytes always left free on the card
 
 

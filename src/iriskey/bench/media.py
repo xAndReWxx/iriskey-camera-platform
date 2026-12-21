@@ -31,16 +31,23 @@ def count_video_packets(path: Path, key: DataKey, timeout: float = 600.0) -> int
     )
     assert proc.stdin is not None and proc.stdout is not None  # noqa: S101
     try:
-        copy_plain(path, key, proc.stdin)
-    except BrokenPipeError:
-        pass  # ffprobe stopped reading early
-    finally:
         try:
-            proc.stdin.close()
+            copy_plain(path, key, proc.stdin)
         except BrokenPipeError:
-            pass
-    out = proc.stdout.read().decode(errors="replace")
-    proc.stdout.close()
-    proc.wait(timeout)
+            pass  # ffprobe stopped reading early
+        finally:
+            try:
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass
+        out = proc.stdout.read().decode(errors="replace")
+        proc.wait(timeout)
+    except BaseException:
+        # stdin is closed on every path, so ffprobe reaches the end of its input and
+        # exits by itself: wait for it, never leave a zombie (runtime code kills nothing).
+        proc.wait(timeout)
+        raise
+    finally:
+        proc.stdout.close()
     first = next((line for line in out.splitlines() if line.strip()), "")
     return int(first) if first.strip().isdigit() else None  # MPEG-TS: printed per program

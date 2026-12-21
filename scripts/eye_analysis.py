@@ -160,7 +160,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-blink-ms", type=float, default=EYE["max_blink_ms"].default)
     args = parser.parse_args(argv)
     try:
-        key_file = args.key_file or load_config(args.config).data_key_path
+        if args.key_file is not None:
+            key_file = args.key_file
+        else:
+            config = load_config(args.config)
+            config.check_keys_dir()
+            key_file = config.data_key_path
         key = DataKey.load(key_file)
         source = FileReplaySource(args.recording.expanduser(), key=key, salvage=args.salvage)
         with source:

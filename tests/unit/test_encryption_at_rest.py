@@ -161,9 +161,10 @@ def test_a_recording_moved_to_another_subject_is_refused(
     sealed_data: DataDir, key: DataKey
 ) -> None:
     s1 = sealed_data.for_subject("s001")
-    sealed_data.for_subject("s002")
+    s2 = sealed_data.for_subject("s002")
     _sealed_recording(s1.root / "burst-x", key)
-    moved = sealed_data.root / "subjects" / "s002" / "burst-x"
+    assert context_for(s1.root / "burst-x" / "frames.y") == b"iriskey:s001/burst-x/frames.y"
+    moved = s2.root / "burst-x"
     (s1.root / "burst-x").rename(moved)
     with pytest.raises(ReplayFormatError):
         FileReplaySource(moved, key=key)

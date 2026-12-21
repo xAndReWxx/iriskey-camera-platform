@@ -20,6 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-054 — Sprint 7 final reviews: capture-tool labels, relative paths, a results file outside the data dir, copied layout names
+- Date: 2026-12-21 · Sprint/Task: S7 gate (code + architecture review) · Severity: medium · Status: fixed (2 low items accepted, below)
+- Symptom (review, code reading): (1) `eye_capture.py` wrote the exposure/gain at the end of the session for every burst, not the values used for each (P5-T5 evidence mislabelled if keys were pressed between bursts; in the real session all 4 bursts used 16 ms / gain 8, so the report is right). (2) `context_for` used the path as given: `cat video.ts` run inside the subject folder gave a false "changed or moved" error. (3) the layout names (`subjects`, `frames.y`, `frames.jsonl`, `.partial`) were copied in three modules; a rename would silently drop the subject from every seal. (4) `eye_capture.py` stopped on a `.partial` burst or a refused burst; closing the window with X reopened it. (5) the scripts read the key without `check_keys_dir()`; `bench/media.py` could leave ffprobe as a zombie after a sealed-file error.
+- Root cause: P5-T5 tools written fast during the session.
+- Fix / workaround: (1) the settings are stored per burst when R is pressed; (2) `context_for` uses the absolute path (lexical); (3) `core/layout.py` holds the names, used by `recording`, `datadir`, `sealed`; (4) per-burst `salvage` and error handling, window close ends the session; (5) `check_keys_dir()` in `eye_analysis` (without `--key-file`) and `eye_diagnose`; ffprobe is always waited for (stdin closed, so it ends by itself; runtime code kills nothing, gate X1).
+- Accepted (low): the per-subject results file `~/iriskey-eye-<code>-<time>-results.jsonl` (numbers only, now 0600) is outside the data dir, so `delete-subject` does not remove it: delete it by hand with the subject's data. Logins in progress share `PENDING_LIMIT` = 4: a local process (or a LAN peer with `allow_lan`) holding 4 silent connections blocks new logins for ~3 s at a time (no data exposed; viewers already watching continue). `eye_diagnose.py` uses detector internals and has no test (a diagnostic tool).
+- Regression tests: `tests/unit/test_sealed.py::test_context_for_a_relative_path_is_the_same`; `tests/unit/test_encryption_at_rest.py::test_a_recording_moved_to_another_subject_is_refused` (now built through `DataDir` and asserts the context).
+- Evidence: synthetic.
+
 ### ISSUE-053 — Real eye (visible light): pupil not found; preview too dark; frames lost with the live window
 - Date: 2026-12-21 · Sprint/Task: S7/P5-T5 · Severity: high (for eye tracking on humans) · Status: open (needs a decision: IR in Sprint 8, detector ROI/local contrast)
 - Symptom (replay of physical camera recordings, user's own eye, room light, `docs/reports/p5-t5.md`): the shipped detector found the pupil in 0–2 % of frames. The first preview (eye-60 exposure 4 ms, gain 2, over VLC/TCP) was almost black. With the live OpenCV window open, capture delivered ~48 of 60 fps (~50 gaps per 5 s).

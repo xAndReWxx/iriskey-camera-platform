@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -29,14 +30,17 @@ from iriskey.app.config import load_config
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import owned_camera
 from iriskey.camera.profiles import load_profile
-from iriskey.camera.replay_source import FileReplaySource
+from iriskey.camera.replay_source import FileReplaySource, ReplayFormatError
 from iriskey.core.bus import FrameBus
+from iriskey.core.recording import error_text
 from iriskey.core.sealed import DataKey
+from iriskey.modules.eye import EyePipeline
 from iriskey.sinks.burst import RawBurstRecorder
-from iriskey.sinks.datadir import DataDir
+from iriskey.sinks.datadir import DataDir, DataDirError
 
 WINDOW = "IrisKey eye (R record, E/e exposure, G/g gain, Q quit)"
 BURST_SECONDS = 5.0
+EYE = EyePipeline.SETTINGS
 GAIN_STEPS = (1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 11.0, 16.0)
 
 
@@ -103,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     profile = load_profile(args.profile)
     period_us = int(1e6 / profile.fps)
     exposure = Exposure(min(args.exposure_us, period_us - 500), args.gain, period_us - 500)
-    bursts: list[str] = []
+    bursts: list[dict[str, object]] = []  # name + the settings used for it (code review)
     stamp = time.strftime("%Y%m%dT%H%M%S")
 
     source = Picamera2Source(profile)
@@ -129,12 +133,18 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 cv2.imshow(WINDOW, overlay(frame.pixels, text, rec))
                 k = cv2.waitKey(10) & 0xFF
+                if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+                    break  # the window was closed with its X button
                 ch = chr(k) if k < 128 else ""
                 if k == 27 or ch in ("q", "Q"):
                     break
                 if ch in ("r", "R", " ") and not recorder.active:
-                    burst = recorder.start(BURST_SECONDS)
-                    bursts.append(burst.name)
+                    try:
+                        burst = recorder.start(BURST_SECONDS)
+                    except (DataDirError, OSError, ValueError) as exc:
+                        print(json.dumps({"burst_refused": error_text(exc)}), flush=True)
+                        continue
+                    bursts.append({"name": burst.name, "burst": burst, **exposure.controls()})
                     print(json.dumps({"burst_started": burst.name}), flush=True)
                 elif ch and exposure.key(ch):
                     manager.set_controls(exposure.controls())
@@ -162,22 +172,35 @@ def main(argv: list[str] | None = None) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from eye_analysis import analyse
 
-    out = Path.home() / f"iriskey-eye-{stamp}-results.jsonl"
+    # Numbers only, but about one subject: 0600, named per subject (ISSUE-054).
+    out = Path.home() / f"iriskey-eye-{args.subject}-{stamp}-results.jsonl"
     print(f"analysing {len(bursts)} burst(s)...", flush=True)
-    with out.open("a", encoding="utf-8") as results:
-        for name in bursts:
-            with FileReplaySource(data.root / name, key=key) as replay:
-                report = analyse(
-                    replay, distance_mm=125.0, px_per_mm=0.0, quality_every=6, max_blink_ms=500.0
-                )
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as results:
+        for entry in bursts:
+            result = entry["burst"].wait(120)  # type: ignore[attr-defined]
+            try:
+                with FileReplaySource(result.path, key=key, salvage=not result.complete) as replay:
+                    report = analyse(
+                        replay,
+                        distance_mm=EYE["distance_mm"].default,
+                        px_per_mm=EYE["px_per_mm"].default,
+                        quality_every=EYE["quality_every"].default,
+                        max_blink_ms=EYE["max_blink_ms"].default,
+                    )
+            except ReplayFormatError as exc:
+                print(f"{entry['name']}: not readable ({exc})", flush=True)
+                continue
             line = {
-                "recording": name,
-                "exposure_us": exposure.exposure_us,
-                "gain": exposure.gain,
+                "recording": entry["name"],
+                "exposure_us": entry["ExposureTime"],
+                "gain": entry["AnalogueGain"],
+                "complete": result.complete,
+                "recorder_drops": result.recorder_drops,
                 "report": report,
             }
             results.write(json.dumps(line) + "\n")
-            print(f"{name}: found {report['found_pct']} %", flush=True)
+            print(f"{entry['name']}: found {report['found_pct']} %", flush=True)
     print(f"results: {out.name}. Tell Claude in the chat that you are done.")
     return 0
 

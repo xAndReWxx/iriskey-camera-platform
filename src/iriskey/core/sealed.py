@@ -1,4 +1,4 @@
-"""Sealed files: encryption at rest for biometric data (S7-T1), and secret files.
+"""Sealed files: encryption at rest for biometric data (S7-T1).
 
 **Format** (``iriskey-sealed`` v1). A sealed file is a header and a list of records::
 
@@ -43,6 +43,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from iriskey.core.layout import PARTIAL_SUFFIX, RECORDING_FILES, SUBJECTS_DIR
 from iriskey.core.secret_file import KeyFileError, load_secret_file
 
 MAGIC = b"IKSEAL1\n"
@@ -116,21 +117,16 @@ def _nonce(index: int, final: bool) -> bytes:
     return index.to_bytes(11, "big") + (b"\x01" if final else b"\x00")
 
 
-RECORDING_FILES = frozenset({"frames.y", "frames.jsonl"})  # = core.recording names
-SUBJECTS_DIR = "subjects"  # = sinks.datadir.SUBJECTS_DIR
-PARTIAL = ".partial"  # = core.recording.PARTIAL_SUFFIX
-
-
 def context_for(path: Path) -> bytes:
     """What a sealed file belongs to, bound into its key and tag (code review: a file
     moved to another recording, role or subject must fail): ``<subject>/<name>`` with
     the subject folder (``-`` outside ``subjects/``) and, for the two files of a
     recording, ``<recording>/<file>`` (``.partial`` removed, so a crashed recording
     still reads). Renaming a sealed file or recording makes it unreadable."""
-    path = Path(path)
+    path = Path(os.path.abspath(path))  # lexical: a relative path gives the same context
     container, name = path.parent, path.name
     if name in RECORDING_FILES:
-        name = f"{container.name.removesuffix(PARTIAL)}/{name}"
+        name = f"{container.name.removesuffix(PARTIAL_SUFFIX)}/{name}"
         container = container.parent
     subject = container.name if container.parent.name == SUBJECTS_DIR else "-"
     return f"iriskey:{subject}/{name}".encode()
