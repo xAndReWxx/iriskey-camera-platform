@@ -9,11 +9,11 @@
 | S7 | PASS | 5 profiles + config/iriskey.yaml valid; malformed, hostile and traversal input rejected |
 | S8 | PASS | 163 Python files: no pickle/eval/exec/shell=True/yaml.load |
 | S9 | PASS | 74 runtime files: no log, print or stdout output; events only via core.events.EventWriter (scalar fields only, tested); envcheck and cli exempt |
-| X12-signed | PASS | events HMAC-signed; any change breaks the signature: 2 passed in 0.81s |
-| X12-consumer | PASS | consumer refuses forged/unsigned/duplicate/stale events; imports nothing from core; no door logic: 4 passed in 0.11s |
-| X12-abuse-replay | PASS | replay abuse: no light reflex (print/screen) refused, wrong person no match: 3 passed in 62.59s (0:01:02) |
+| X12-signed | PASS | events HMAC-signed; any change breaks the signature: 2 passed in 0.76s |
+| X12-consumer | PASS | consumer refuses forged/unsigned/duplicate/stale events; imports nothing from core; no door logic: 4 passed in 0.12s |
+| X12-abuse-replay | PASS | replay abuse: no light reflex (print/screen) refused, wrong person no match: 3 passed in 62.73s (0:01:02) |
 | X12-abuse-hw | INFO | print, screen and covered-camera tests on hardware not run: need IR, the LED and a PLR calibration (docs/todo-for-user.md) |
 | X1-kill | PASS | 74 runtime files never signal or kill a process (ownership only reports) |
-| Tests | FAIL | 1 failed, 1410 passed, 48 skipped in 289.43s (0:04:49) |
+| Tests | PASS | 1411 passed, 48 skipped in 285.89s (0:04:45) |
 
-**Gate: FAIL**
+**Gate: PASS**
