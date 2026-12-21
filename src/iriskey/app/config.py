@@ -16,6 +16,7 @@ Example (all keys optional)::
     video: {enabled: false, bitrate: 8000000, frame_skip: 2, max_minutes: 30}
     preview: {enabled: false, host: 127.0.0.1, port: 8090}
     modules: {frame_stats: {enabled: false, settings: {every_n: 60}}}
+    ir: {enabled: false}   # Sprint 8: see iriskey.safety.ir (never on by config alone)
 
 ``keys_dir`` (S7-T1) holds ``data.key`` (seals every recording) and ``preview.token``
 (S7-T2); create them with ``python -m iriskey init-keys``. It must be outside the data
@@ -37,6 +38,7 @@ import yaml
 from iriskey.camera.capabilities import EncoderSettings
 from iriskey.core.module import ModuleError, Scalar, check_settings
 from iriskey.modules import load_module_class
+from iriskey.safety.ir import IrConfig, IrSafetyError
 from iriskey.sinks.preview_stream import PreviewSettings
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "iriskey.yaml"
@@ -76,6 +78,7 @@ class AppConfig:
     video: VideoConfig = field(default_factory=VideoConfig)
     preview: PreviewSettings = field(default_factory=PreviewSettings)
     modules: tuple[ModuleConfig, ...] = ()
+    ir: IrConfig = field(default_factory=IrConfig)
 
     @property
     def enabled_modules(self) -> tuple[ModuleConfig, ...]:
@@ -164,6 +167,7 @@ def parse_config(data: object) -> AppConfig:
             "video",
             "preview",
             "modules",
+            "ir",
         },
     )
     kwargs: dict[str, Any] = {}
@@ -189,6 +193,11 @@ def parse_config(data: object) -> AppConfig:
             raise ConfigError(str(exc)) from None
     if "modules" in data:
         kwargs["modules"] = _modules(data["modules"])
+    if "ir" in data:
+        try:
+            kwargs["ir"] = IrConfig.from_mapping(data["ir"])
+        except IrSafetyError as exc:
+            raise ConfigError(str(exc)) from None
     return AppConfig(**kwargs)
 
 

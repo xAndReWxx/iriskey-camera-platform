@@ -23,3 +23,6 @@ modules:                  # P4-T1: names from iriskey.modules.AVAILABLE only (no
   eye:                    # Sprint 6: pupil detector -> tracker -> iris quality (synthetic-tested)
     enabled: false
     settings: {distance_mm: 125.0, px_per_mm: 0.0, summary_every: 60, quality_every: 6}
+ir:                       # Sprint 8: IR illuminator. OFF. Never switched on by config alone:
+  enabled: false          # also needs hardware_ready, an APPROVED docs/safety/ir-exposure.md
+  hardware_ready: false   # (SHA-256 in exposure_doc_sha256) and a run-time arm (iriskey.safety.ir)

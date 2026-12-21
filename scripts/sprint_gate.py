@@ -27,6 +27,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATA_DIR = "~/iriskey-data"  # D15: SD card, no HDD
 
@@ -266,8 +268,14 @@ def bad_permissions(root: Path) -> list[str]:
     return bad
 
 
-def find_secrets(files: Iterable[Path], base: Path | None = None) -> list[str]:
+def find_secrets(
+    files: Iterable[Path], base: Path | None = None, allowed: frozenset[str] = frozenset()
+) -> list[str]:
     """Scan files with detect-secrets; return "relative/name:line type" entries.
+
+    ``allowed``: SHA-1 ``hashed_secret`` values reviewed as false positives
+    (``[tool.iriskey.gate] allowed_secret_hashes`` in pyproject.toml, each with a comment
+    saying what it is). Hashes, not file lines, so they hold in the history too.
 
     detect-secrets opens files with the locale encoding and silently skips files it
     cannot decode (ISSUE-012). So every file is decoded here (UTF-8, invalid bytes
@@ -296,6 +304,7 @@ def find_secrets(files: Iterable[Path], base: Path | None = None) -> list[str]:
         f"{name.replace(os.sep, '/')}:{item['line_number']} {item['type']}"
         for name, items in results.items()
         for item in items
+        if item.get("hashed_secret") not in allowed
     )
 
 
@@ -362,13 +371,14 @@ def check_s3(root: Path) -> Result:
     if log.returncode != 0:
         return Result("S3", "FAIL", f"cannot read git history: {_short(log.stderr.decode())}")
     try:
-        tree = find_secrets((p for p in files if p.is_file()), base=root)
+        allowed = frozenset(_gate_config(root).get("allowed_secret_hashes", []))
+        tree = find_secrets((p for p in files if p.is_file()), base=root, allowed=allowed)
         history: list[str] = []
         if log.stdout:
             with tempfile.TemporaryDirectory() as tmp:
                 dump = Path(tmp) / "git-history.diff"
                 dump.write_bytes(log.stdout)
-                history = find_secrets([dump], base=Path(tmp))
+                history = find_secrets([dump], base=Path(tmp), allowed=allowed)
     except RuntimeError as exc:
         return Result("S3", "FAIL", str(exc))
     if tree or history:
@@ -722,6 +732,70 @@ def configured_data_dir(root: Path) -> Path:
     return Path(str(_gate_config(root).get("data_dir", DEFAULT_DATA_DIR))).expanduser()
 
 
+IR_TESTS = "tests/unit/test_ir_interlock.py"
+SPRINT8_EXTRAS = {
+    "X8-ir-limits": (
+        "IR interlock: max on-time, duty, rest, deadline and watchdog force-off (code)",
+        [
+            f"{IR_TESTS}::test_a_pulse_longer_than_max_on_or_malformed_is_refused",
+            f"{IR_TESTS}::test_rest_between_pulses_and_duty_cycle_are_enforced",
+            f"{IR_TESTS}::test_the_deadline_switches_off_without_any_call",
+            f"{IR_TESTS}::test_a_missing_heartbeat_switches_off_early",
+            f"{IR_TESTS}::test_limits_can_only_be_stricter_than_the_hard_limits",
+        ],
+    ),
+    "X8-ir-forced-off": (
+        "IR forced off on crash, exit, SIGTERM, GPIO error, close",
+        [
+            f"{IR_TESTS}::test_ir_is_forced_off_when_the_process_ends",
+            f"{IR_TESTS}::test_a_gpio_error_trips_the_interlock_for_good",
+            f"{IR_TESTS}::test_disarm_and_close_force_off_and_release",
+        ],
+    ),
+    "X8-ir-not-by-config": (
+        "IR not enabled by config alone (approved exposure doc + hardware flag + run-time "
+        "arm); the repo's exposure doc is not approved",
+        [
+            f"{IR_TESTS}::test_ir_is_off_by_default_and_config_alone_never_switches_it_on",
+            f"{IR_TESTS}::test_an_unapproved_document_is_refused",
+            f"{IR_TESTS}::test_a_changed_document_or_missing_hash_is_refused",
+            f"{IR_TESTS}::test_the_exposure_template_in_the_repo_is_not_approved",
+            f"{IR_TESTS}::test_arm_needs_the_exact_phrase",
+            f"{IR_TESTS}::test_hostile_ir_config_is_refused",
+        ],
+    ),
+    "X8-gpio-allow-list": (
+        "GPIO pins outside the allow-list refused; outputs claimed and closed low",
+        [
+            f"{IR_TESTS}::test_pins_outside_the_allow_list_are_refused_before_the_backend",
+            f"{IR_TESTS}::test_output_is_claimed_low_and_closed_low",
+        ],
+    ),
+}
+
+
+def extra_safety_docs(root: Path) -> Result:
+    """P6 gate: the safety documents are version-controlled and referenced by the config."""
+    needed = ["docs/safety/ir-exposure.md", "docs/ethics/consent-template.md"]
+    try:
+        tracked = set(_git_files(root))
+    except RuntimeError as exc:
+        return Result("X8-docs", "FAIL", f"git error: {exc}")
+    missing = [n for n in needed if n not in tracked]
+    config = (root / "config" / "iriskey.yaml").read_text(encoding="utf-8")
+    shipped = yaml.safe_load(config) or {}
+    ir = shipped.get("ir") or {}
+    if missing:
+        return Result("X8-docs", "FAIL", "not tracked: " + ", ".join(missing))
+    if ir.get("enabled") is not False or ir.get("hardware_ready") is not False:
+        return Result("X8-docs", "FAIL", "shipped config must have ir.enabled/hardware_ready false")
+    return Result(
+        "X8-docs",
+        "PASS",
+        "safety + consent documents tracked; shipped config: IR disabled, hardware not ready",
+    )
+
+
 def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -> list[Result]:
     results = [
         check_s1(root),
@@ -746,6 +820,10 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT2_EXTRAS.items()]
         results.append(extra_preview_port(root))
         results.append(extra_no_process_kills(root))  # the supervisor signals no process
+    if sprint == 8:
+        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT8_EXTRAS.items()]
+        results.append(extra_safety_docs(root))
+        results.append(extra_no_process_kills(root))  # the interlock signals no process
     if not skip_tests:
         results.append(check_tests(root))
     return results

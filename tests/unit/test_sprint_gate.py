@@ -353,3 +353,17 @@ def test_preview_listeners_are_read_from_ss() -> None:
     )
     assert gate.preview_listeners(out, 8090) == ["127.0.0.1", "::"]
     assert gate.preview_listeners(out, 9999) == []
+
+
+def test_reviewed_false_positives_are_allowed_by_hash(tmp_path: Path) -> None:
+    """Sprint 8: a file name after the word 'secret' in a committed report was flagged
+    in the tree and, for ever, in the history; reviewed hashes are skipped."""
+    f = tmp_path / "r.md"
+    f.write_text("| x | done (`core/secret_file.py`, `core/layout.py`; A17) |\n", "utf-8")
+    found = gate.find_secrets([f], base=tmp_path)
+    assert found, "the false positive must still be found without the allow-list"
+    allowed = frozenset({"355ee70a06bcbeb917e4b3f466fa1bf67cefbde5"})
+    assert gate.find_secrets([f], base=tmp_path, allowed=allowed) == []
+    planted = tmp_path / "p.py"
+    planted.write_text('aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"\n')
+    assert gate.find_secrets([planted], base=tmp_path, allowed=allowed)  # others still found

@@ -23,8 +23,10 @@ ALLOWED = {
     "camera": {"core", "camera"},
     "sinks": {"core", "camera", "sinks"},
     "modules": {"core", "modules"},  # P4-T1: they see frames and emit events, nothing else
-    "app": {"core", "camera", "sinks", "modules", "app"},  # P1-T8 runner; P4 modules
+    "app": {"core", "camera", "sinks", "modules", "app", "safety", "gpio"},  # + S8 IR
     "bench": {"core", "bench"},  # P2-T1: metrics, collector, sampler (A15)
+    "gpio": {"gpio"},  # Sprint 8: output port + backends; knows nothing else
+    "safety": {"gpio", "safety"},  # Sprint 8: IR interlock drives a gpio output only
 }
 
 
