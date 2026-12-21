@@ -137,3 +137,22 @@ def test_cli_cat_decrypts_to_stdout(tmp_path: Path) -> None:
     plain.write_bytes(b"not sealed")
     refused = _cli("--config", str(cfg), "cat", str(plain))
     assert refused.returncode == 2 and b"not a sealed file" in refused.stderr
+
+
+def test_preview_without_a_token_is_refused_before_the_camera_opens(
+    tmp_path: Path, data_root: Path
+) -> None:
+    from iriskey.sinks.preview_stream import PreviewSettings
+
+    out = io.StringIO()
+    runner = _runner(
+        tmp_path,
+        out,
+        lambda _c: StreamingSource(),
+        data_root,
+        preview=PreviewSettings(enabled=True, port=0),
+    )
+    (tmp_path / "keys" / "preview.token").unlink()
+    with pytest.raises(UsageError, match="preview"):
+        runner.run(RunRequest(seconds=0.2, preview=True))
+    assert "camera_started" not in [e["event"] for e in _events(out)]

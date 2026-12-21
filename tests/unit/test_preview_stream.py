@@ -22,6 +22,7 @@ from iriskey.camera.synthetic_source import SyntheticSource
 from iriskey.core.bus import FrameBus
 from iriskey.core.frame import Frame
 from iriskey.sinks.datadir import DataDir
+from iriskey.sinks.preview_auth import client_handshake
 from iriskey.sinks.preview_stream import (
     TS_PACKET,
     PreviewDisabledError,
@@ -110,6 +111,21 @@ def _recv(sock: socket.socket, n: int) -> bytes:
     return data
 
 
+TOKEN = bytes(range(32))  # S7-T2: every viewer logs in
+
+
+def _connect(address: tuple[str, int]) -> socket.socket:
+    """A viewer that passed the S7-T2 handshake."""
+    sock = socket.create_connection(address, timeout=3)
+    try:
+        client_handshake(sock, TOKEN)
+    except BaseException:
+        sock.close()
+        raise
+    sock.settimeout(3)
+    return sock
+
+
 def _closed_without_data(sock: socket.socket) -> bool:
     sock.settimeout(3)
     try:
@@ -150,7 +166,7 @@ def test_preview_is_off_by_default() -> None:
 
 def test_start_refuses_when_disabled(capture) -> None:  # type: ignore[no-untyped-def]
     _source, manager = capture
-    preview = PreviewStream(manager, PreviewSettings())
+    preview = PreviewStream(manager, token=TOKEN, settings=PreviewSettings())
     with pytest.raises(PreviewDisabledError):
         preview.start()
     assert preview.address is None
@@ -237,7 +253,7 @@ def test_default_encoder_has_frequent_keyframes() -> None:
 
 def test_binds_only_the_configured_interface(capture) -> None:  # type: ignore[no-untyped-def]
     _source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     host, port = preview.start()
     try:
         assert host == "127.0.0.1" and port > 0
@@ -251,12 +267,12 @@ def test_binds_only_the_configured_interface(capture) -> None:  # type: ignore[n
 
 def test_encoder_runs_only_while_a_viewer_is_connected(capture) -> None:  # type: ignore[no-untyped-def]
     source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
         time.sleep(0.3)
         assert source.encoders_running == 0
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             data = _recv(client, 50 * TS_PACKET)
             assert source.encoders_running == 1
             _check_packets(data)
@@ -268,12 +284,12 @@ def test_encoder_runs_only_while_a_viewer_is_connected(capture) -> None:  # type
 
 def test_a_late_viewer_starts_on_a_packet_boundary(capture) -> None:  # type: ignore[no-untyped-def]
     _source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as first:
+        with _connect(address) as first:
             _recv(first, 20 * TS_PACKET + 7)  # the stream is now mid-packet
-            with socket.create_connection(address, timeout=3) as second:
+            with _connect(address) as second:
                 _check_packets(_recv(second, 40 * TS_PACKET))
                 assert preview.stats().clients == 2
     finally:
@@ -283,12 +299,12 @@ def test_a_late_viewer_starts_on_a_packet_boundary(capture) -> None:  # type: ig
 
 def test_extra_viewers_are_refused(capture) -> None:  # type: ignore[no-untyped-def]
     _source, manager = capture
-    preview = PreviewStream(manager, _settings(max_clients=1))
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings(max_clients=1))
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as first:
+        with _connect(address) as first:
             _recv(first, TS_PACKET)
-            with socket.create_connection(address, timeout=3) as extra:
+            with socket.create_connection(address, timeout=3) as extra:  # never logs in
                 assert _closed_without_data(extra)
             _recv(first, 10 * TS_PACKET)  # the first viewer is not affected
         _wait_until(lambda: preview.stats().clients_rejected == 1)
@@ -301,12 +317,14 @@ def test_a_slow_viewer_is_dropped_and_never_blocks_the_encoder() -> None:
     source.start()
     manager = CaptureManager(source, FrameBus())
     manager.start()
-    preview = PreviewStream(manager, _settings(client_buffer_bytes=512 * 1024, send_timeout=0.5))
+    preview = PreviewStream(
+        manager, token=TOKEN, settings=_settings(client_buffer_bytes=512 * 1024, send_timeout=0.5)
+    )
     address = preview.start()
     try:
-        slow = socket.create_connection(address, timeout=3)
+        slow = _connect(address)
         slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-        with socket.create_connection(address, timeout=3) as fast:
+        with _connect(address) as fast:
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline and preview.stats().clients_dropped_slow == 0:
                 _recv(fast, 64 * 1024)
@@ -324,15 +342,15 @@ def test_a_slow_viewer_is_dropped_and_never_blocks_the_encoder() -> None:
 def test_encoder_start_failure_closes_the_viewer_and_keeps_listening(capture) -> None:  # type: ignore[no-untyped-def]
     source, manager = capture
     source.fail_start = True
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             assert _closed_without_data(client)
         assert preview.stats().encoder_errors >= 1
         assert "no hardware encoder free" in (preview.stats().last_error or "")
         source.fail_start = False
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             _check_packets(_recv(client, 10 * TS_PACKET))
     finally:
         preview.stop()
@@ -343,11 +361,11 @@ def test_preview_and_recording_together(capture, tmp_path: Path) -> None:  # typ
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     recorder = VideoRecorder(manager, DataDir(root, reserve_bytes=0))
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
         recorder.start("rec")
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             _check_packets(_recv(client, 100 * TS_PACKET))
             assert source.encoders_running == 2
     finally:
@@ -358,10 +376,10 @@ def test_preview_and_recording_together(capture, tmp_path: Path) -> None:  # typ
 
 def test_a_still_pauses_the_preview_and_it_continues(capture) -> None:  # type: ignore[no-untyped-def]
     source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             _recv(client, 10 * TS_PACKET)
             manager.capture_still()  # fails if the preview encoder still runs
             _wait_until(lambda: source.starts == 2)
@@ -375,9 +393,9 @@ def test_a_still_pauses_the_preview_and_it_continues(capture) -> None:  # type: 
 
 def test_capture_end_stops_the_preview(capture) -> None:  # type: ignore[no-untyped-def]
     source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
-    with socket.create_connection(address, timeout=3) as client:
+    with _connect(address) as client:
         _recv(client, TS_PACKET)
         manager.stop()
         client.settimeout(3)
@@ -391,10 +409,10 @@ def test_a_failing_viewer_never_raises_into_the_encoder(
     capture, monkeypatch: pytest.MonkeyPatch
 ) -> None:  # type: ignore[no-untyped-def]
     source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             _recv(client, TS_PACKET)
             output = preview._output  # the active encoder output
             assert output is not None and output.seekable() is False
@@ -415,12 +433,12 @@ def test_preview_needs_an_encoder_capable_source() -> None:
     with SyntheticSource(W, H, 120.0, realtime=True) as source:
         with CaptureManager(source, FrameBus()) as manager:
             with pytest.raises(CapabilityError):
-                PreviewStream(manager, _settings()).start()
+                PreviewStream(manager, token=TOKEN, settings=_settings()).start()
 
 
 def test_stop_is_idempotent_and_start_is_single_use(capture) -> None:  # type: ignore[no-untyped-def]
     _source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     preview.start()
     with pytest.raises(RuntimeError):
         preview.start()
@@ -445,10 +463,10 @@ def test_the_header_written_during_the_encoder_start_reaches_the_viewer() -> Non
     source.start()
     manager = CaptureManager(source, FrameBus())
     manager.start()
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             assert _recv(client, TS_PACKET)[:2] == bytes([0x47, 0xEE])
     finally:
         preview.stop()
@@ -500,10 +518,10 @@ def failing():  # type: ignore[no-untyped-def]
 
 def test_failed_pause_aborts_the_still_and_keeps_the_preview(failing) -> None:  # type: ignore[no-untyped-def]
     source, manager = failing
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             _recv(client, TS_PACKET)
             source.fail_stop = True
             with pytest.raises(CapabilityError, match="stopping"):
@@ -519,10 +537,10 @@ def test_failed_pause_aborts_the_still_and_keeps_the_preview(failing) -> None:  
 
 def test_failed_restart_after_a_still_closes_the_viewers(capture) -> None:  # type: ignore[no-untyped-def]
     source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             _recv(client, TS_PACKET)
             hooks_resume = manager._still_hooks[0][1]
             preview._pause()
@@ -543,9 +561,9 @@ def test_failed_restart_after_a_still_closes_the_viewers(capture) -> None:  # ty
 
 def test_a_failed_encoder_stop_ends_the_preview_without_a_retry_loop(failing) -> None:  # type: ignore[no-untyped-def]
     source, manager = failing
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
-    with socket.create_connection(address, timeout=3) as client:
+    with _connect(address) as client:
         _recv(client, TS_PACKET)
         source.fail_stop = True
     # The viewer left: the control thread tries to stop the encoder and fails.
@@ -558,10 +576,10 @@ def test_a_failed_encoder_stop_ends_the_preview_without_a_retry_loop(failing) ->
 
 def test_the_last_viewer_leaving_during_a_still_leaves_the_encoder_off(capture) -> None:  # type: ignore[no-untyped-def]
     source, manager = capture
-    preview = PreviewStream(manager, _settings())
+    preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:
-        with socket.create_connection(address, timeout=3) as client:
+        with _connect(address) as client:
             _recv(client, TS_PACKET)
             preview._pause()
         _wait_until(lambda: preview.stats().clients == 0)

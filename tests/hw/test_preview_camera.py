@@ -29,6 +29,7 @@ from iriskey.camera.profiles import load_profile
 from iriskey.core.bus import FrameBus
 from iriskey.core.sealed import DataKey
 from iriskey.sinks.datadir import DataDir
+from iriskey.sinks.preview_auth import client_handshake
 from iriskey.sinks.preview_stream import PreviewSettings, PreviewStream
 from iriskey.sinks.video import VideoRecorder
 
@@ -45,9 +46,14 @@ def _checker() -> ModuleType:
     return module
 
 
+TOKEN = DataKey.generate().secret  # S7-T2: a random token for this run
+
+
 def _read(address: tuple[str, int], seconds: float) -> bytes:
     data = bytearray()
     with socket.create_connection(address, timeout=5) as sock:
+        client_handshake(sock, TOKEN)
+        sock.settimeout(5)
         t0 = time.monotonic()
         while time.monotonic() - t0 < seconds:
             part = sock.recv(65536)
@@ -105,7 +111,9 @@ def test_preview_while_recording(capture) -> None:  # type: ignore[no-untyped-de
     video = VideoRecorder(manager, data)
     video.start()
     fps_video = _fps(manager, 3.0)
-    preview = PreviewStream(manager, PreviewSettings(enabled=True, host="127.0.0.1", port=0))
+    preview = PreviewStream(
+        manager, PreviewSettings(enabled=True, host="127.0.0.1", port=0), token=TOKEN
+    )
     address = preview.start()
     try:
         gaps0 = manager.stats().sensor_gaps
@@ -143,10 +151,14 @@ def preview_frame_skip() -> int:
 @pytest.mark.hw
 def test_a_still_during_the_preview(capture) -> None:  # type: ignore[no-untyped-def]
     source, manager, _data = capture
-    preview = PreviewStream(manager, PreviewSettings(enabled=True, host="127.0.0.1", port=0))
+    preview = PreviewStream(
+        manager, PreviewSettings(enabled=True, host="127.0.0.1", port=0), token=TOKEN
+    )
     address = preview.start()
     try:
         with socket.create_connection(address, timeout=5) as sock:
+            client_handshake(sock, TOKEN)
+            sock.settimeout(5)
             sock.recv(65536)
             still = manager.capture_still(timeout=10.0)
             t0 = time.monotonic()

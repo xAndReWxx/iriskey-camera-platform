@@ -62,7 +62,7 @@ from iriskey.core.frame import Frame
 from iriskey.core.module import ModuleContext
 from iriskey.core.module_runner import ModuleRunner
 from iriskey.core.recording import error_text
-from iriskey.core.sealed import DataKey, SealedKeyError
+from iriskey.core.sealed import DataKey, SealedKeyError, load_secret_file
 from iriskey.modules import load_module_class
 from iriskey.sinks.burst import DEFAULT_MAX_SECONDS as MAX_BURST_SECONDS
 from iriskey.sinks.burst import Burst, RawBurstRecorder
@@ -138,6 +138,7 @@ class Runner:
         self._preview: PreviewStream | None = None
         self._burst: Burst | None = None
         self._modules: list[ModuleRunner] = []
+        self._token: bytes | None = None
         self._module_events: EventBus | None = None
 
     # --- checks before the camera opens -------------------------------------------------
@@ -159,16 +160,28 @@ class Runner:
     def _key(self) -> DataKey:
         """S7-T1: the data key, from ``keys_dir`` outside the data dir and the repo."""
         cfg = self._config
+        self._check_keys_dir()
+        try:
+            return DataKey.load(cfg.data_key_path)
+        except SealedKeyError as exc:
+            raise UsageError(str(exc)) from None
+
+    def _check_keys_dir(self) -> None:
+        cfg = self._config
         keys = cfg.keys_path.resolve()
         data = cfg.data_path.resolve()
         if keys == data or data in keys.parents or keys in data.parents:
             raise UsageError("keys_dir must be outside the data directory (and not contain it)")
         if keys == CHECKOUT or CHECKOUT in keys.parents:
             raise UsageError("keys_dir must be outside the repository")
+
+    def _preview_token(self) -> bytes:
+        """S7-T2: every preview viewer must prove it holds this token."""
+        self._check_keys_dir()
         try:
-            return DataKey.load(cfg.data_key_path)
+            return load_secret_file(self._config.preview_token_path)
         except SealedKeyError as exc:
-            raise UsageError(str(exc)) from None
+            raise UsageError(f"preview: {exc}") from None
 
     def _supervisor_gone(self) -> bool:
         return self._supervisor_pid is not None and os.getppid() != self._supervisor_pid
@@ -177,6 +190,7 @@ class Runner:
         if self._supervisor_gone():  # the supervisor died while this process started
             self._events.emit("process_stopped", reason="supervisor_gone", exit_code=EXIT_OK)
             return EXIT_OK
+        self._token = self._preview_token() if request.preview else None
         data: DataDir | None = None
         if request.needs_data:
             key = self._key()  # recordings are always sealed (S7-T1)
@@ -320,7 +334,8 @@ class Runner:
             recorder = RawBurstRecorder(manager.bus, data, manager.info, profile=cfg.profile)
             recorder.plan(request.burst_seconds)  # RAM check before anything is written
         if request.preview:
-            preview = PreviewStream(manager, cfg.preview)
+            assert self._token is not None  # noqa: S101 - loaded in run()
+            preview = PreviewStream(manager, cfg.preview, token=self._token)
             try:
                 host, port = preview.start()
             except OSError as exc:
@@ -331,7 +346,7 @@ class Runner:
                 )
             else:
                 self._preview = preview
-                self._events.emit("preview_listening", host=host, port=port, authenticated=False)
+                self._events.emit("preview_listening", host=host, port=port, authenticated=True)
         if request.video:
             assert data is not None  # noqa: S101 - needs_data
             limit = cfg.video.max_minutes * 60
@@ -445,6 +460,7 @@ class Runner:
                             clients_total=stats.clients_total,
                             clients_dropped_slow=stats.clients_dropped_slow,
                             encoder_errors=stats.encoder_errors,
+                            clients_auth_failed=stats.clients_auth_failed,
                         )
                 finally:
                     manager.stop()

@@ -3,7 +3,8 @@
 Runs the H.264 recorder video (D16) and the preview stream together for ``--minutes``.
 The preview listens on ``--host`` (one address of the Pi, e.g. its LAN address; never a
 wildcard) and waits up to ``--wait`` seconds for the first viewer. Watch it from the
-laptop with ``scripts/preview_check.py`` (or VLC: ``tcp://<host>:<port>``).
+laptop with ``scripts/preview_check.py`` (or VLC through ``scripts/preview_proxy.py``);
+both log in with the preview token (S7-T2).
 
 Prints one JSON summary with numbers only (no paths, no frame data). Pass: the video ran
 the whole time without error, the preview served a viewer the whole time with 0 encoder
@@ -28,7 +29,7 @@ from iriskey.camera.ownership import owned_camera
 from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.core.bus import FrameBus
-from iriskey.core.sealed import DataKey
+from iriskey.core.sealed import DataKey, load_secret_file
 from iriskey.sinks.datadir import DataDir
 from iriskey.sinks.preview_stream import DEFAULT_PORT, PreviewSettings, PreviewStream
 from iriskey.sinks.video import VideoRecorder
@@ -43,7 +44,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--minutes", type=float, default=10.0)
     parser.add_argument("--wait", type=float, default=120.0, help="s to wait for a viewer")
     parser.add_argument("--profile", default="eye-120")
+    parser.add_argument("--token-file", type=Path, default=Path("~/.config/iriskey/preview.token"))
     args = parser.parse_args(argv)
+    token = load_secret_file(args.token_file)  # S7-T2: viewers must log in
 
     # The acceptance runs on the trusted LAN with a non-human target (allow_lan, ISSUE-027).
     settings = PreviewSettings(enabled=True, host=args.host, port=args.port, allow_lan=True)
@@ -57,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             video = VideoRecorder(
                 manager, DataDir(work, key=DataKey.generate()), max_seconds=args.minutes * 60 + 300
             )
-            preview = PreviewStream(manager, settings)
+            preview = PreviewStream(manager, settings, token=token)
             try:
                 preview.start()
                 print(f"listening; waiting up to {args.wait:.0f} s for a viewer", file=sys.stderr)

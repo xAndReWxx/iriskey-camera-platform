@@ -14,7 +14,8 @@ shows the camera image). Prints one JSON summary with numbers only:
 A still restarts the preview encoder, whose continuity counters restart too: a run that
 takes stills shows a few ``cc_errors`` per still that are not lost packets.
 
-Pure Python (no PyAV needed), so it runs on the laptop.
+Pure Python (no PyAV needed), so it runs on the laptop. It logs in with the preview
+token (S7-T2; ``--token-file``, default ``~/.config/iriskey/preview.token``).
 
     python scripts/preview_check.py --host <pi-address> --port 8090 --seconds 660 --min-seconds 600
 
@@ -30,6 +31,10 @@ import socket
 import sys
 import time
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from iriskey.core.sealed import load_secret_file
+from iriskey.sinks.preview_auth import client_handshake
 
 TS_PACKET = 188
 PAT_PID = 0
@@ -157,13 +162,15 @@ class TsStats:
         return round((self.frames - 1) / span, 2) if span > 0 else None
 
 
-def watch(host: str, port: int, seconds: float) -> dict[str, object]:
+def watch(host: str, port: int, seconds: float, token: bytes | None = None) -> dict[str, object]:
     stats = TsStats()
     total = 0
     max_stall = 0.0
     t0 = time.monotonic()
     closed_early = False
     with socket.create_connection((host, port), timeout=10) as sock:
+        if token is not None:
+            client_handshake(sock, token)  # S7-T2
         sock.settimeout(1.0)
         last = time.monotonic()
         while time.monotonic() - t0 < seconds:
@@ -199,9 +206,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--seconds", type=float, default=60.0, help="read at most this long")
     parser.add_argument("--min-seconds", type=float, help="pass if the stream lasted this long")
+    parser.add_argument("--token-file", type=Path, default=Path("~/.config/iriskey/preview.token"))
     args = parser.parse_args(argv)
     minimum = args.seconds if args.min_seconds is None else args.min_seconds
-    summary = watch(args.host, args.port, args.seconds)
+    summary = watch(args.host, args.port, args.seconds, token=load_secret_file(args.token_file))
     summary["min_seconds"] = minimum
     print(json.dumps(summary))
     ok = (

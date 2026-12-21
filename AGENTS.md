@@ -71,4 +71,5 @@ The platform **reports** events; it never controls a door or lock.
 | Recorder acceptance (Pi, D16) | `.venv/bin/python scripts/recorder_acceptance.py --minutes 5 --burst-seconds 5` (prints JSON; deletes its recordings) |
 | Run the platform (Pi) | `.venv/bin/python -m iriskey supervise -- run [--video] [--preview]` (events as JSON lines; config `config/iriskey.yaml` or `--config`) |
 | Preview acceptance (Pi + laptop) | Pi: `scripts/preview_acceptance.py --host <pi-lan-address> --minutes 10`; laptop: `scripts/preview_check.py --host <pi-lan-address> --seconds 660 --min-seconds 595` |
-| Watch the preview | `ssh -L 8090:127.0.0.1:8090 <pi-user>@<pi-host>`, then VLC `tcp://127.0.0.1:8090` (preview must be enabled; unauthenticated, never with a human eye before S7-T2) |
+| Watch the preview | `ssh -L 8090:127.0.0.1:8090 <pi-user>@<pi-host>`; laptop: `python scripts/preview_proxy.py --connect 127.0.0.1:8090` then VLC `tcp://127.0.0.1:8091` (preview must be enabled; login with `~/.config/iriskey/preview.token` copied from the Pi, S7-T2) |
+| Keys (S7) | `.venv/bin/python -m iriskey init-keys` (creates `~/.config/iriskey/data.key` + `preview.token`, never overwrites; **back up data.key off the Pi**); `python -m iriskey cat <sealed file> \| vlc -` to view a recording |

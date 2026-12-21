@@ -53,8 +53,8 @@ fit in 64 bits.
 | `recording_stopped` | `kind`, `name`, `seconds`, `size_bytes`, `segments`, `stopped_by`, `error` | video ended. `stopped_by`: `user`, `max_seconds`, `disk_space`, `write_error`, `capture_ended`, `resume_failed` |
 | `burst_written` | `name`, `complete`, `frames`, `recorder_drops`, `error` | a raw Y burst is on the card |
 | `still_taken` | `name`, `width`, `height` | a still was written (PGM + JSON) |
-| `preview_listening` | `host`, `port`, `authenticated` (false) | the preview stream accepts viewers |
-| `preview_stopped` | `stopped_by`, `clients_total`, `clients_dropped_slow`, `encoder_errors` (and `error` for `bind_failed`) | `stopped_by`: `user`, `capture_ended`, `encoder_failed`, `bind_failed` |
+| `preview_listening` | `host`, `port`, `authenticated` (true since S7-T2) | the preview stream accepts viewers (each must answer the token challenge) |
+| `preview_stopped` | `stopped_by`, `clients_total`, `clients_dropped_slow`, `encoder_errors`, `clients_auth_failed` (S7-T2) (and `error` for `bind_failed`) | `stopped_by`: `user`, `capture_ended`, `encoder_failed`, `bind_failed` |
 | `process_stopped` | `reason` (`signal`, `supervisor_gone`), `exit_code` | the process ends on a signal (128+n), or because its supervisor is gone (0) |
 | `process_restarted` | `attempt`, `exit_code`, `delay_s` | the supervisor starts the child again |
 | `supervisor_stopped` | `reason` (`child_exited`, `too_many_restarts`, `interrupted`), `exit_code`, (`restarts`, `window_s`) | the supervisor ends |

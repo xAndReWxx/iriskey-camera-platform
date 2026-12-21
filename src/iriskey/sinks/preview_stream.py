@@ -2,17 +2,20 @@
 
 Replaces a separate ``rpicam-vid`` (which made the camera busy, ISSUE-001): the stream
 comes from a second hardware encoder on the owned camera, through the CaptureManager
-(``EncoderCapable``, A11). Viewers connect with VLC to ``tcp://<host>:<port>`` and get
-an MPEG-TS stream.
+(``EncoderCapable``, A11). Viewers connect to ``tcp://<host>:<port>``, log in (S7-T2) and
+get an MPEG-TS stream; VLC goes through ``scripts/preview_proxy.py``, which logs in.
 
-**Security (P1 gate):** the preview is **off by default** (``enabled: false``). When on,
-it listens only on the one configured IP address: wildcard addresses (``0.0.0.0``,
-``::``, IPv4-mapped forms), host names and multicast are refused. The default host is
-loopback: view it through an SSH tunnel (``ssh -L 8090:127.0.0.1:8090 <pi>``), which
-also gives encryption and login. A LAN address needs ``allow_lan: true`` as well. The
-stream is **unauthenticated**: LAN use only on a trusted network, and never with a human
-eye in front of the camera until stream authentication exists (S7-T2). At most
-``max_clients`` viewers; viewers never send anything we read.
+**Security (P1 gate, S7-T2):** the preview is **off by default** (``enabled: false``).
+When on, it listens only on the one configured IP address: wildcard addresses
+(``0.0.0.0``, ``::``, IPv4-mapped forms), host names and multicast are refused. The
+default host is loopback: view it through an SSH tunnel (``ssh -L 8090:127.0.0.1:8090
+<pi>``), which also encrypts. A LAN address needs ``allow_lan: true`` as well (the video
+is then not encrypted on the network). **Every viewer must authenticate** (S7-T2,
+``sinks.preview_auth``: challenge-response with the ``preview.token``) before it gets a
+single video byte; the encoder starts only for an authenticated viewer. The handshake
+runs on the viewer's own thread, so a silent client never blocks the others; it holds
+one of the ``max_clients`` slots for at most ``auth_timeout`` seconds. After the
+handshake viewers never send anything we read.
 
 **The camera never waits for a viewer.** The encoder thread only appends to bounded
 per-viewer queues; each viewer has its own sender thread. Queue policy ``disconnect``: a
@@ -30,9 +33,11 @@ close stops any encoder left, and a real camera failure ends the capture (A12).
 from __future__ import annotations
 
 import ipaddress
+import secrets
 import select
 import socket
 import threading
+import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -42,12 +47,23 @@ from iriskey.camera.capabilities import CapabilityError, EncoderCapable, Encoder
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.source import SourceError
 from iriskey.core.recording import error_text
+from iriskey.sinks.preview_auth import (
+    NONCE_BYTES,
+    OK_LINE,
+    PreviewAuthError,
+    challenge_line,
+    check_token,
+    read_line,
+    verify,
+)
 
 TS_PACKET = 188  # MPEG-TS packet size
 DEFAULT_PORT = 8090
 # Every 6th frame (~13-20 fps): enough to aim the camera. On the Pi each extra encoded
 # frame costs capture rate next to the recorder video (ISSUE-026, physical camera).
 PREVIEW_ENCODER = EncoderSettings(bitrate=2_000_000, frame_skip=6, iperiod=20)
+DEFAULT_AUTH_TIMEOUT = 3.0  # seconds for the viewer's answer (S7-T2)
+AUTH_FAIL_DELAY = 0.2  # seconds before a refused viewer is closed (slows guessing)
 
 
 class PreviewDisabledError(RuntimeError):
@@ -94,7 +110,7 @@ class PreviewSettings:
             raise ValueError(f"preview host must be one interface address, got {self.host!r}")
         if not address.is_loopback and not self.allow_lan:
             raise ValueError(
-                f"preview host {self.host!r} is not loopback: the stream is unauthenticated; "
+                f"preview host {self.host!r} is not loopback: LAN video is not encrypted; "
                 "set allow_lan: true for a trusted LAN, or use an SSH tunnel"
             )
         if type(self.port) is not int:
@@ -161,6 +177,7 @@ class PreviewStats:
     bytes_sent: int
     stopped_by: str | None = None  # user, capture_ended, encoder_failed
     last_error: str | None = None  # type and reason only
+    clients_auth_failed: int = 0  # refused: no or wrong answer to the challenge (S7-T2)
 
 
 class _Viewer:
@@ -176,6 +193,7 @@ class _Viewer:
         self.queued = 0
         self.synced = False  # starts at the next TS packet boundary
         self.closed = False
+        self.authenticated = False  # S7-T2: no video before the handshake
         self.reason = ""
         self.bytes_sent = 0
 
@@ -219,8 +237,13 @@ class _Viewer:
         except OSError:
             pass
 
-    def run(self, on_end: Callable[[_Viewer], None]) -> None:
+    def run(
+        self, on_end: Callable[[_Viewer], None], authenticate: Callable[[_Viewer], bool]
+    ) -> None:
         try:
+            if not authenticate(self):
+                self.close("auth_failed")
+                return
             while True:
                 with self.cond:
                     while not self.queue and not self.closed:
@@ -276,10 +299,21 @@ class _FanOut:
 
 class PreviewStream:
     def __init__(
-        self, manager: CaptureManager, settings: PreviewSettings, *, poll_interval: float = 0.1
+        self,
+        manager: CaptureManager,
+        settings: PreviewSettings,
+        *,
+        token: bytes,
+        poll_interval: float = 0.1,
+        auth_timeout: float = DEFAULT_AUTH_TIMEOUT,
     ) -> None:
         if not 0 < poll_interval <= 1:
             raise ValueError("poll_interval must be in (0, 1] s")
+        if not 0.05 <= auth_timeout <= 30:
+            raise ValueError("auth_timeout must be in 0.05..30 s")
+        self._token = check_token(token)
+        self._auth_timeout = float(auth_timeout)
+        self._auth_failed = 0
         self._manager = manager
         self._settings = settings
         self._poll = poll_interval
@@ -381,6 +415,7 @@ class PreviewStream:
                 bytes_sent=sent,
                 stopped_by=self._stopped_by if self._stop.is_set() else None,
                 last_error=self._last_error,
+                clients_auth_failed=self._auth_failed,
             )
 
     # --- control thread ---------------------------------------------------------------
@@ -413,7 +448,6 @@ class PreviewStream:
                 self._rejected += 1
                 sock.close()
                 return
-            sock.settimeout(self._settings.send_timeout)
             try:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             except OSError:
@@ -422,14 +456,43 @@ class PreviewStream:
             self._viewers.append(viewer)
             self._total += 1
         threading.Thread(
-            target=viewer.run, args=(self._viewer_ended,), name="iriskey-preview-tx", daemon=True
+            target=viewer.run,
+            args=(self._viewer_ended, self._authenticate),
+            name="iriskey-preview-tx",
+            daemon=True,
         ).start()
+
+    def _authenticate(self, viewer: _Viewer) -> bool:
+        """On the viewer's thread: challenge, check the answer (S7-T2). Never logs or
+        stores the answer; a failure is counted and the viewer closed."""
+        nonce = secrets.token_bytes(NONCE_BYTES)
+        deadline = time.monotonic() + self._auth_timeout
+        try:
+            viewer.sock.settimeout(self._auth_timeout)
+            viewer.sock.sendall(challenge_line(nonce))
+            ok = verify(self._token, nonce, read_line(viewer.sock, deadline))
+            if ok:
+                viewer.sock.settimeout(self._settings.send_timeout)
+                viewer.sock.sendall(OK_LINE)
+        except (PreviewAuthError, OSError):
+            ok = False
+        if not ok:
+            with self._lock:
+                self._auth_failed += 1
+            self._stop.wait(AUTH_FAIL_DELAY)
+            return False
+        with viewer.cond:
+            if viewer.closed:
+                return False
+            viewer.authenticated = True
+        return True
 
     def _reap_viewers(self) -> None:
         """Notice viewers that left even while no data flows (e.g. during a still).
-        Viewers never send: a readable socket is a close (or junk, which is dropped)."""
+        Viewers never send after the handshake: a readable socket is a close (or junk,
+        which is dropped). A viewer still in the handshake reads its own socket."""
         with self._lock:
-            viewers = [v for v in self._viewers if not v.closed]
+            viewers = [v for v in self._viewers if v.authenticated and not v.closed]
         if not viewers:
             return
         try:
@@ -462,7 +525,8 @@ class PreviewStream:
         """Encoder runs iff a viewer is connected, the preview runs and no still is on."""
         with self._enc_lock:
             with self._lock:
-                want = bool(self._viewers) and not self._paused and not self._stop.is_set()
+                watching = any(v.authenticated and not v.closed for v in self._viewers)
+                want = watching and not self._paused and not self._stop.is_set()
             if want and self._handle is None:
                 self._start_encoder()
             elif not want and self._handle is not None:
@@ -518,7 +582,7 @@ class PreviewStream:
         if output is not self._output:
             return  # an old run or a stopped preview
         with self._lock:
-            viewers = list(self._viewers)
+            viewers = [v for v in self._viewers if v.authenticated]
         for viewer in viewers:
             viewer.offer(chunk, pos)
 

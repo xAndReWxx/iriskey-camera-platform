@@ -71,7 +71,14 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     "still_taken": frozenset({"name", "width", "height"}),
     "preview_listening": frozenset({"host", "port", "authenticated"}),
     "preview_stopped": frozenset(
-        {"stopped_by", "clients_total", "clients_dropped_slow", "encoder_errors", "error"}
+        {
+            "stopped_by",
+            "clients_total",
+            "clients_dropped_slow",
+            "encoder_errors",
+            "clients_auth_failed",
+            "error",
+        }
     ),
     "process_stopped": frozenset({"reason", "exit_code"}),
     "process_restarted": frozenset({"attempt", "exit_code", "delay_s"}),

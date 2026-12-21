@@ -191,6 +191,7 @@ def _runner(
     key_file = Path(str(config["keys_dir"])) / "data.key"
     if make_keys and not key_file.exists():
         create_secret_file(key_file)  # S7-T1: the app records only with a data key
+        create_secret_file(key_file.with_name("preview.token"))  # S7-T2
     cfg = AppConfig(
         data_dir=str(data_root or tmp_path / "missing"),
         reserve_mb=0,
@@ -306,7 +307,7 @@ def test_video_and_preview_together(tmp_path: Path, data_root: Path) -> None:
     assert stopped["stopped_by"] == "user" and stopped["error"] is None
     assert list(data_root.glob("*.ts"))
     listening = _find(out, "preview_listening")
-    assert listening["authenticated"] is False
+    assert listening["authenticated"] is True  # S7-T2
 
 
 def test_disk_full_during_recording_is_a_clean_storage_stop(

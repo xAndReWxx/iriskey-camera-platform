@@ -12,7 +12,7 @@ video:                    # D16 option A: continuous H.264 for viewing
   bitrate: 8000000
   frame_skip: 2
   max_minutes: 30
-preview:                  # P1-T7 / A13: OFF by default, unauthenticated
+preview:                  # P1-T7 / A13: OFF by default; viewers log in with preview.token (S7-T2)
   enabled: false
   host: 127.0.0.1         # loopback: view through an SSH tunnel; a LAN address needs allow_lan
   port: 8090
