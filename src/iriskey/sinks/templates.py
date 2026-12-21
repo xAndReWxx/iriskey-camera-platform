@@ -1,0 +1,168 @@
+"""P7-T6: encrypted template store (Sprint 10).
+
+Iris templates are **biometric data**. Each one is one sealed file (``core.sealed``,
+A17: ChaCha20-Poly1305, authenticated) directly in the subject's folder:
+``<data>/subjects/<code>/tpl-<time>-<n>-<random>.iktpl``. The seal binds the subject and
+the file name (``context_for``), so a template copied or moved to another subject, or
+renamed, does not open; a changed, truncated or forged file fails authentication. With
+no key nothing is written (``DataDir`` refuses plaintext unless a test allows it, and
+this store refuses a DataDir without a key). Deleting a subject (``delete-subject``,
+A19) removes its templates with the folder.
+
+The store keeps opaque, versioned records: ``code_format`` (e.g. ``iris-a24-v1``),
+``payload`` bytes (the iris module turns an ``IrisCode`` into them) and a few quality
+numbers. It never decides a match and never returns a list of scores.
+
+Plain layout inside the seal: ``IKTPL1\\n`` + one JSON header line (``code_format``,
+``payload_bytes``, ``quality``) + the payload. Every field is checked on load.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from iriskey.core.sealed import SealedFormatError, SealedKeyError, reader_for, writer_for
+from iriskey.sinks.datadir import DataDir, DataDirError
+
+MAGIC = b"IKTPL1\n"
+SUFFIX = ".iktpl"
+KIND = "tpl"
+MAX_PAYLOAD = 64 * 1024  # an A24 code is 3584 bytes (bits + mask, packed)
+MAX_HEADER = 4096
+MAX_TEMPLATES = 64  # per subject
+FORMAT_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")
+QUALITY_KEYS = 16
+
+
+class TemplateError(ValueError):
+    """A template is malformed, forged, moved, or cannot be stored."""
+
+
+@dataclass(frozen=True)
+class TemplateRecord:
+    code_format: str
+    payload: bytes
+    quality: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.code_format, str) or not FORMAT_RE.fullmatch(self.code_format):
+            raise TemplateError("code_format must be a short lowercase name")
+        if not isinstance(self.payload, bytes) or not 0 < len(self.payload) <= MAX_PAYLOAD:
+            raise TemplateError(f"payload must be 1..{MAX_PAYLOAD} bytes")
+        if not isinstance(self.quality, Mapping) or len(self.quality) > QUALITY_KEYS:
+            raise TemplateError(f"quality must be a mapping of at most {QUALITY_KEYS} numbers")
+        for k, v in self.quality.items():
+            ok = isinstance(k, str) and re.fullmatch(r"[a-z_]{1,32}", k) is not None
+            ok = ok and isinstance(v, int | float) and not isinstance(v, bool)
+            if not ok or not math.isfinite(v):
+                raise TemplateError("quality values must be finite numbers with short names")
+
+
+class TemplateStore:
+    """Templates of **one** subject (``DataDir.for_subject``)."""
+
+    def __init__(self, subject_dir: DataDir) -> None:
+        if not isinstance(subject_dir, DataDir) or not subject_dir.encrypted:
+            raise TemplateError("templates need an encrypted subject DataDir (S7-T1)")
+        if subject_dir.root.parent.name != "subjects":
+            raise TemplateError("templates live only in a subject folder (A19)")
+        self._dir = subject_dir
+        self.subject = subject_dir.root.name
+
+    def names(self) -> list[str]:
+        out = []
+        for entry in sorted(os.scandir(self._dir.root), key=lambda e: e.name):
+            if entry.name.endswith(SUFFIX) and entry.is_file(follow_symlinks=False):
+                out.append(entry.name[: -len(SUFFIX)])
+        return out
+
+    def save(self, record: TemplateRecord) -> str:
+        """Seal and store one template; returns its name. The seal binds the file name,
+        so it is written under its final name (``O_EXCL``, 0600) and removed again on
+        any error: a half-written template never stays."""
+        if not isinstance(record, TemplateRecord):
+            raise TemplateError("save() takes a TemplateRecord")
+        if len(self.names()) >= MAX_TEMPLATES:
+            raise TemplateError(f"at most {MAX_TEMPLATES} templates per subject")
+        header = json.dumps(
+            {
+                "code_format": record.code_format,
+                "payload_bytes": len(record.payload),
+                "quality": dict(record.quality),
+            },
+            sort_keys=True,
+        ).encode()
+        data = MAGIC + header + b"\n" + record.payload
+        self._dir.require_free(len(data) + 4096)
+        name = self._dir.new_name(KIND)
+        path = self._dir.path(name, SUFFIX)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            raw = os.fdopen(fd, "wb", buffering=0)
+            writer = writer_for(raw, self._dir.key, path)  # sealed: the store has a key
+            try:
+                writer.write(data)
+            except BaseException:
+                writer.abort()  # type: ignore[union-attr]
+                raise
+            writer.close()
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        return name
+
+    def load(self, name: str) -> TemplateRecord:
+        path = self._path(name)
+        try:
+            with path.open("rb") as raw:
+                stream, size = reader_for(raw, self._dir.key, path)
+                if size > len(MAGIC) + MAX_HEADER + 1 + MAX_PAYLOAD:
+                    raise TemplateError("template file too large")
+                data = stream.read()
+        except (SealedFormatError, SealedKeyError, OSError) as exc:
+            raise TemplateError(f"template {name} does not open: {type(exc).__name__}") from None
+        return _parse(data)
+
+    def load_all(self) -> list[tuple[str, TemplateRecord]]:
+        """Every readable template; a damaged one raises (never silently skipped)."""
+        return [(name, self.load(name)) for name in self.names()]
+
+    def delete(self, name: str) -> None:
+        self._path(name).unlink()
+
+    def _path(self, name: str) -> Path:
+        try:
+            path = self._dir.path(name, SUFFIX)
+        except DataDirError as exc:
+            raise TemplateError(str(exc)) from None
+        if path.is_symlink() or not path.is_file():
+            raise TemplateError(f"no template {name}")
+        return path
+
+
+def _parse(data: bytes) -> TemplateRecord:
+    if not data.startswith(MAGIC):
+        raise TemplateError("not a template (magic)")
+    rest = data[len(MAGIC) :]
+    end = rest.find(b"\n", 0, MAX_HEADER + 1)
+    if end < 0:
+        raise TemplateError("template header missing or too long")
+    try:
+        header = json.loads(rest[:end].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise TemplateError("template header is not JSON") from None
+    if not isinstance(header, dict) or set(header) != {"code_format", "payload_bytes", "quality"}:
+        raise TemplateError("template header has wrong keys")
+    payload = rest[end + 1 :]
+    size = header["payload_bytes"]
+    if isinstance(size, bool) or not isinstance(size, int) or size != len(payload):
+        raise TemplateError("template payload length does not match")
+    if not isinstance(header["quality"], dict):
+        raise TemplateError("template quality must be a mapping")
+    return TemplateRecord(header["code_format"], payload, header["quality"])
