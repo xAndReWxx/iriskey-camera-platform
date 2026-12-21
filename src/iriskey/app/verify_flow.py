@@ -66,7 +66,7 @@ class VerifyFlow:
         tracker = make_tracker(make_detector({}), self._scale, self._fps, 500.0)
         ts: list[int] = []
         diam: list[float | None] = []
-        best: tuple[np.ndarray, Circle] | None = None
+        best: tuple[np.ndarray, Circle, int] | None = None
         n = found = 0
         for frame in frames:
             n += 1
@@ -79,17 +79,18 @@ class VerifyFlow:
             # The iris frame: before the flash (pupil not constricted), quality passed.
             if best is None and usable and pupil is not None and frame.sensor_ts_ns < onset_ns:
                 if self._quality.assess(frame.pixels, pupil).passed:
-                    best = (frame.pixels, Circle(pupil.cx, pupil.cy, pupil.diameter / 2))
+                    circle = Circle(pupil.cx, pupil.cy, pupil.diameter / 2)
+                    best = (frame.pixels, circle, frame.sensor_ts_ns)
         liveness = self._liveness(ts, diam, onset_ns)
         probe = None
         if best is not None:
             seg = self._segmenter.segment(best[0], best[1])
             if seg is not None:
                 probe = encode(normalize(best[0], seg))
-        if probe is None:
+        if probe is None or best is None:
             result = VerifyResult("no_decision", None, None, 0, "quality")
         else:
-            attempt = Attempt(probe, quality_passed=True, liveness=liveness)
+            attempt = Attempt(probe, quality_passed=True, liveness=liveness, probe_ts_ns=best[2])
             result = verify_attempt(self._gallery, subject, attempt, self._spec)
         if emit is not None:
             emit("liveness_result", liveness.event_fields())
@@ -97,8 +98,10 @@ class VerifyFlow:
         return FlowOutcome(result, liveness, n, found)
 
     def _liveness(self, ts: list[int], diam: list[float | None], onset_ns: int) -> LivenessResult:
+        offset = 0 if self._calibration is None else self._calibration.onset_offset_ns
         try:
-            plr = features(ts, diam, onset_ns)
+            plr = features(ts, diam, onset_ns, offset)
         except PlrError:
             return LivenessResult("invalid", ("plr",))
-        return evaluate(plr, self._calibration)
+        # Bound to this attempt's frames: the probe frame must lie inside (A28).
+        return evaluate(plr, self._calibration, (ts[0], ts[-1]) if ts else None)

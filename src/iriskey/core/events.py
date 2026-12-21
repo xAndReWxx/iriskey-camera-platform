@@ -106,6 +106,16 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     "gallery_error": frozenset({"damaged", "stale_format"}),
     # Sprint 12: PLR liveness of one attempt (A28): decision and reason names only.
     "liveness_result": frozenset({"decision", "reasons"}),
+    # Sprint 8/11 (A23, A28): IR interlock and PLR stimulus, core lane (never dropped
+    # behind module data). Onset times are not events (ts_mono_ns is publish time).
+    "ir_on": frozenset({"seconds"}),
+    "ir_off": frozenset({"reason"}),
+    "ir_refused": frozenset({"reason"}),
+    "ir_fault": frozenset({"reason"}),
+    "stimulus_on": frozenset({"flash_ms"}),
+    "stimulus_off": frozenset({"reason"}),
+    "stimulus_refused": frozenset({"reason"}),
+    "stimulus_fault": frozenset({"reason"}),
 }
 EVENT_NAMES = frozenset(EVENT_FIELDS)
 

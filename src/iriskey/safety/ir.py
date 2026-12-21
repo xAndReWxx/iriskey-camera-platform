@@ -27,7 +27,9 @@ time limit, ``docs/safety/ir-exposure.md`` section 4). Rules enforced here (test
    to end the process (A14: exiting closes the GPIO chip). ``close()`` runs at exit
    (atexit; signals reach it through the entrypoint's handlers, A7).
 
-Events (``on_event(name, fields)``, always called **outside** the lock): ``ir_on``
+Events (``on_event(name, fields)``, called **only by a separate delivery thread**
+through a bounded queue, so a slow sink never delays the watchdog's off; Sprint 11
+review): ``ir_on``
 (seconds), ``ir_off`` (reason: ``deadline`` | ``requested`` | ``watchdog`` | ``disarm`` |
 ``close`` | ``fault_retry``), ``ir_refused`` (reason), ``ir_fault`` (reason). Numbers
 and words only. They join the versioned event schema when ``app/`` wires IR (Sprint 12).
@@ -38,6 +40,7 @@ from __future__ import annotations
 import atexit
 import hashlib
 import math
+import queue
 import re
 import threading
 import time
@@ -57,6 +60,7 @@ APPROVED_STATUS = re.compile(r"Status: approved \(\d{4}-\d{2}-\d{2}, [^()\n]{3,}
 PLACEHOLDERS = ("TEMPLATE", "_____")
 MAX_DOC_BYTES = 256 * 1024
 FAULT_RETRY_S = 0.1
+EVENT_QUEUE = 64
 
 # SHA-256 of every exposure document version the user and the supervisor approved.
 # Empty until P6-T1 is signed off; add a hash only in a reviewed commit (A23).
@@ -290,9 +294,14 @@ class IrInterlock:
         self._last_off = -math.inf
         self._session_on = 0.0
         self._history: deque[tuple[float, float]] = deque()  # (start, end) of past pulses
+        self._outbox: queue.Queue[tuple[str, dict[str, object]] | None] = queue.Queue(EVENT_QUEUE)
+        self.events_dropped = 0
         self._thread = threading.Thread(target=self._watch, name="iriskey-ir-watchdog")
         self._thread.daemon = True  # backstop only: close() stops it (A10)
         self._thread.start()
+        self._sender = threading.Thread(target=self._deliver, name="iriskey-ir-events")
+        self._sender.daemon = True
+        self._sender.start()
         _LIVE.add(self)
         with _ATEXIT:
             if not _atexit_registered:  # registered with the first interlock, not at import
@@ -374,8 +383,13 @@ class IrInterlock:
             self._out.close()
         except Exception:  # noqa: S110 - nothing more to do here; hardware limit holds it
             pass
-        if threading.current_thread() is not self._thread:
+        try:
+            self._outbox.put(None, timeout=0.5)
+        except queue.Full:
+            pass
+        if threading.current_thread() not in (self._thread, self._sender):
             self._thread.join(timeout=2.0)
+            self._sender.join(timeout=2.0)
 
     @property
     def is_on(self) -> bool:
@@ -451,10 +465,23 @@ class IrInterlock:
         raise IrSafetyError(f"IR refused: {reason}")
 
     def _flush(self) -> None:
-        """Deliver queued events outside the lock; a broken sink never blocks safety."""
+        """Hand queued events to the delivery thread (never blocks; a full outbox drops
+        and counts)."""
         with self._cond:
             events, self._events = self._events, []
-        for name, fields in events:
+        for item in events:
+            try:
+                self._outbox.put_nowait(item)
+            except queue.Full:
+                self.events_dropped += 1
+
+    def _deliver(self) -> None:
+        """The only thread that calls the sink and the fault callback."""
+        while True:
+            item = self._outbox.get()
+            if item is None:
+                return
+            name, fields = item
             try:
                 if name == "__fault__":
                     if self._fault_cb is not None:

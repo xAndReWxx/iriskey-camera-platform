@@ -428,15 +428,53 @@ def test_a_match_is_refused_without_quality_and_liveness(
     data: DataDir, quality: bool, liveness: str | None, reason: str
 ) -> None:
     from iriskey.app.biometrics import Attempt, verify_attempt
-    from iriskey.vision.liveness import LivenessResult
+    from iriskey.vision.liveness import Calibration, LivenessResult, evaluate
 
     store = _store(data)
     enroll(store, _code(34), quality_passed=True)
     gallery = Gallery([store])
-    live = None if liveness is None else LivenessResult(liveness, ())
-    result = verify_attempt(gallery, "s001", Attempt(_code(34, 1), quality, live), THRESHOLD)
-    assert result.decision == "no_decision" and result.reason == reason
-    ok = verify_attempt(
-        gallery, "s001", Attempt(_code(34, 1), True, LivenessResult("live", ())), THRESHOLD
+    live = (
+        None if liveness is None else LivenessResult(liveness, ("x",) if liveness != "live" else ())
     )
+    result = verify_attempt(gallery, "s001", Attempt(_code(34, 1), quality, live, 5), THRESHOLD)
+    assert result.decision == "no_decision" and result.reason == reason
+    # A real pass comes only from evaluate() and covers the probe frame's time.
+    cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/t.md")
+    passed = evaluate(_plr_features(), cal, (0, 10))
+    ok = verify_attempt(gallery, "s001", Attempt(_code(34, 1), True, passed, 5), THRESHOLD)
     assert ok.decision == "match"
+    other = verify_attempt(gallery, "s001", Attempt(_code(34, 1), True, passed, 99), THRESHOLD)
+    assert other.reason == "liveness"  # a pass from another capture is not reused
+    forged = verify_attempt(
+        gallery,
+        "s001",
+        Attempt(_code(34, 1), True, LivenessResult("live", (), (0, 10)), 5),
+        THRESHOLD,
+    )
+    assert forged.reason == "liveness"
+
+
+def _plr_features():  # type: ignore[no-untyped-def]
+    from fixtures.synth_plr import PlrParams, make_plr
+    from iriskey.vision.plr import features
+
+    p = PlrParams()
+    ts, d, _ = make_plr(p)
+    return features(ts, d, p.onset_ns)
+
+
+def test_identify_has_the_same_liveness_gate(data: DataDir) -> None:
+    from iriskey.app.biometrics import Attempt, identify_attempt
+    from iriskey.vision.liveness import Calibration, LivenessResult, evaluate
+
+    store = _store(data)
+    enroll(store, _code(35), quality_passed=True)
+    gallery = Gallery([store])
+    assert (
+        identify_attempt(gallery, Attempt(_code(35, 1), True, None, 5), THRESHOLD).subject is None
+    )
+    forged = Attempt(_code(35, 1), True, LivenessResult("live", (), (0, 10)), 5)
+    assert identify_attempt(gallery, forged, THRESHOLD).subject is None
+    cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/t.md")
+    good = Attempt(_code(35, 1), True, evaluate(_plr_features(), cal, (0, 10)), 5)
+    assert identify_attempt(gallery, good, THRESHOLD).subject == "s001"

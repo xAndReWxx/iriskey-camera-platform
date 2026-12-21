@@ -28,7 +28,7 @@ ALLOWED = {
     "bench": {"core", "bench"},  # P2-T1: metrics, collector, sampler (A15)
     "gpio": {"gpio"},  # Sprint 8: output port + backends; knows nothing else
     "safety": {"gpio", "safety"},  # Sprint 8: IR interlock drives a gpio output only
-    "stimulus": {"gpio", "stimulus"},  # Sprint 11: PLR LED (A16: driven by app/ only)
+    "stimulus": {"core", "gpio", "stimulus"},  # Sprint 11: PLR LED, onsets -> core.results
 }
 
 
