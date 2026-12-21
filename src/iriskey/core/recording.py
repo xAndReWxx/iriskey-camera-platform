@@ -45,7 +45,7 @@ from typing import IO, Any, Self
 import numpy as np
 
 from iriskey.core.frame import Frame
-from iriskey.core.sealed import DataKey, SealedWriter
+from iriskey.core.sealed import DataKey, SealedWriter, writer_for
 
 FORMAT = "iriskey-replay"
 VERSION = 1
@@ -234,14 +234,8 @@ class ReplayWriter:
         self._index.write((dumps(self._header) + "\n").encode("utf-8"))
 
     def _new_file(self, name: str) -> IO[bytes] | SealedWriter:
-        raw = os.fdopen(open_new_private(self.partial_directory / name), "wb")
-        if self._key is None:
-            return raw
-        try:
-            return SealedWriter(raw, self._key)
-        except BaseException:
-            raw.close()
-            raise
+        path = self.partial_directory / name
+        return writer_for(os.fdopen(open_new_private(path), "wb"), self._key, path)
 
     @property
     def encrypted(self) -> bool:

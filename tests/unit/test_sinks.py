@@ -40,7 +40,7 @@ def data(tmp_path: Path) -> DataDir:
     root.mkdir(mode=0o700)
     if POSIX:
         root.chmod(0o700)
-    return DataDir(root, reserve_bytes=0)
+    return DataDir(root, reserve_bytes=0, allow_plaintext=True)
 
 
 # --- DataDir ---------------------------------------------------------------------------
@@ -48,10 +48,10 @@ def data(tmp_path: Path) -> DataDir:
 
 def test_data_root_must_exist_and_be_a_directory(tmp_path: Path) -> None:
     with pytest.raises(DataDirError, match="does not exist"):
-        DataDir(tmp_path / "missing")
+        DataDir(tmp_path / "missing", allow_plaintext=True)
     (tmp_path / "file").write_text("x")
     with pytest.raises(DataDirError, match="not a directory"):
-        DataDir(tmp_path / "file")
+        DataDir(tmp_path / "file", allow_plaintext=True)
 
 
 @pytest.mark.skipif(not POSIX, reason="POSIX permissions")
@@ -60,7 +60,7 @@ def test_data_root_must_be_private(tmp_path: Path) -> None:
     root.mkdir()
     root.chmod(0o755)
     with pytest.raises(DataDirError, match="0700"):
-        DataDir(root)
+        DataDir(root, allow_plaintext=True)
 
 
 @pytest.mark.skipif(not POSIX, reason="symlinks")
@@ -69,7 +69,7 @@ def test_data_root_must_not_be_a_symlink(tmp_path: Path) -> None:
     real.mkdir(mode=0o700)
     (tmp_path / "link").symlink_to(real)
     with pytest.raises(DataDirError, match="symlink"):
-        DataDir(tmp_path / "link")
+        DataDir(tmp_path / "link", allow_plaintext=True)
 
 
 @pytest.mark.parametrize("name", ["../x", "a/b", "", ".hidden", "x" * 81, "a\\b", "a b", "é"])

@@ -21,7 +21,7 @@ from iriskey.camera.replay_source import FileReplaySource, ReplayFormatError, re
 from iriskey.core.background_file import BackgroundFile
 from iriskey.core.frame import Frame
 from iriskey.core.recording import ReplayWriter, open_new_private
-from iriskey.core.sealed import MAGIC, DataKey, SealedReader
+from iriskey.core.sealed import MAGIC, DataKey, SealedFormatError, SealedReader, context_for
 from iriskey.sinks.burst import RawBurstRecorder
 from iriskey.sinks.datadir import DataDir
 from iriskey.sinks.stills import StillWriter, read_pgm, read_still_meta
@@ -67,6 +67,16 @@ def _frame(i: int) -> Frame:
 def test_data_dir_carries_the_key(sealed_data: DataDir, key: DataKey) -> None:
     assert sealed_data.key is key
     assert sealed_data.encrypted
+    assert sealed_data.for_subject("s001").key is key
+
+
+def test_a_data_dir_without_a_key_is_refused_unless_asked(tmp_path: Path) -> None:
+    """Architecture review: sealing is the default, plaintext an explicit opt-out."""
+    from iriskey.sinks.datadir import DataDirError
+
+    with pytest.raises(DataDirError, match="data key"):
+        DataDir(tmp_path)
+    assert not DataDir(tmp_path, allow_plaintext=True).encrypted
 
 
 def test_burst_is_sealed_and_replays_with_the_key(sealed_data: DataDir, key: DataKey) -> None:
@@ -78,7 +88,10 @@ def test_burst_is_sealed_and_replays_with_the_key(sealed_data: DataDir, key: Dat
     def watch() -> None:  # every file that exists while writing, .partial included
         while not stop.is_set():
             for path in _all_files(sealed_data.root):
-                head = path.read_bytes()[: len(MAGIC)]
+                try:
+                    head = path.read_bytes()[: len(MAGIC)]
+                except OSError:  # renamed from .partial meanwhile
+                    continue
                 if len(head) == len(MAGIC):
                     seen_files.add(f"{path.parent.name}/{path.name}:{head == MAGIC}")
 
@@ -117,12 +130,53 @@ def test_a_sealed_recording_needs_the_right_key(tmp_path: Path, key: DataKey) ->
         FileReplaySource(rec, key=DataKey.generate())
 
 
-def test_plain_recordings_still_replay_with_a_key(tmp_path: Path, key: DataKey) -> None:
+def test_a_plain_file_is_refused_when_a_key_is_given(tmp_path: Path, key: DataKey) -> None:
+    """Code review: a plain recording put in place of a sealed one never passes as
+    authentic; without a key it still reads (old, non-human recordings)."""
     rec = tmp_path / "plain"
     with ReplayWriter(rec, width=W, height=H, fps=60) as writer:
         writer.write(_frame(0))
-    with FileReplaySource(rec, key=key) as replay:
+    with pytest.raises(ReplayFormatError, match="not sealed"):
+        FileReplaySource(rec, key=key)
+    with FileReplaySource(rec) as replay:
         assert len(list(replay)) == 1
+
+
+def _sealed_recording(path: Path, key: DataKey, start: int = 0) -> None:
+    with ReplayWriter(path, width=W, height=H, fps=60, key=key) as writer:
+        for i in range(start, start + 3):
+            writer.write(_frame(i))
+
+
+def test_a_frames_file_swapped_between_recordings_is_refused(tmp_path: Path, key: DataKey) -> None:
+    a, b = tmp_path / "burst-a", tmp_path / "burst-b"
+    _sealed_recording(a, key)
+    _sealed_recording(b, key, start=10)
+    (a / "frames.y").write_bytes((b / "frames.y").read_bytes())
+    with FileReplaySource(a, key=key) as replay, pytest.raises(ReplayFormatError):
+        list(replay)
+
+
+def test_a_recording_moved_to_another_subject_is_refused(
+    sealed_data: DataDir, key: DataKey
+) -> None:
+    s1 = sealed_data.for_subject("s001")
+    sealed_data.for_subject("s002")
+    _sealed_recording(s1.root / "burst-x", key)
+    moved = sealed_data.root / "subjects" / "s002" / "burst-x"
+    (s1.root / "burst-x").rename(moved)
+    with pytest.raises(ReplayFormatError):
+        FileReplaySource(moved, key=key)
+
+
+def test_index_and_frames_files_can_not_swap_roles(tmp_path: Path, key: DataKey) -> None:
+    rec = tmp_path / "burst-r"
+    _sealed_recording(rec, key)
+    index, frames = (rec / "frames.jsonl").read_bytes(), (rec / "frames.y").read_bytes()
+    (rec / "frames.jsonl").write_bytes(frames)
+    (rec / "frames.y").write_bytes(index)
+    with pytest.raises(ReplayFormatError):
+        FileReplaySource(rec, key=key)
 
 
 def test_a_changed_sealed_frame_is_refused(tmp_path: Path, key: DataKey) -> None:
@@ -142,7 +196,7 @@ def test_a_crashed_sealed_recording_is_salvaged(tmp_path: Path, key: DataKey) ->
     """Copy the ``.partial`` directory after a sync() (as a crash would leave it): every
     frame up to the sync is readable with salvage=True; the copy is sealed too."""
     rec = tmp_path / "r"
-    crashed = tmp_path / "crashed.partial"
+    crashed = tmp_path / "copy" / "r.partial"  # same name: the name is part of the seal
     frames = [_frame(i) for i in range(100)]  # 100 x 2048 B = 3 full chunks + rest
     with ReplayWriter(rec, width=W, height=H, fps=60, key=key) as writer:
         for frame in frames:
@@ -195,7 +249,10 @@ def test_sealed_video_file(sealed_data: DataDir, key: DataKey) -> None:
         source.stop()
     blob = path.read_bytes()
     assert blob.startswith(MAGIC)
-    assert SealedReader(io.BytesIO(blob), key).read() == b"video"
+    reader = SealedReader(io.BytesIO(blob), key, context=context_for(path))
+    assert reader.read() == b"video"
+    with pytest.raises(SealedFormatError):  # renamed: the name is part of the seal
+        SealedReader(io.BytesIO(blob), key, context=context_for(path.with_name("x.ts"))).read()
 
 
 def test_sealed_still(sealed_data: DataDir, key: DataKey) -> None:

@@ -20,13 +20,31 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-052 — Sprint 7 reviews: sealed files not tied to their place; plain fallback; smaller gaps
+- Date: 2026-12-21 · Sprint/Task: S7 (code + architecture review) · Severity: medium · Status: fixed (2 low items open, below)
+- Symptom (review, code reading; synthetic regression tests): (1) a sealed file was not bound to its subject, recording or role, so with write access to the card a file could be moved to another subject's folder, or `frames.y` swapped between recordings, and still pass authentication (wrong person, wrong deletion scope). (2) With a key given, a file that was not sealed was read as plaintext, so a crafted plain file could replace a sealed one. (3) Encryption was opt-in: any new `DataDir(root)` without a key wrote plaintext silently. (4) `init-keys` and `cat` skipped the "keys outside the data dir and the repo" check. Low: `SealedWriter` could seal again under a used nonce after a write error; the sealed video used a buffered stream that could flush after its fd was closed; a delete that failed part-way showed only a generic error; logins in progress took the preview's viewer slots (2 idle connections blocked real viewers); the proxy had no send timeout; `cat ... > out` wrote plaintext to a file; `encrypted=True` was a constant in the event; `network_check` ignored `--config`; the ffprobe-on-a-pipe code was copied twice and called `communicate()` on a closed pipe (made the two Pi recorder tests fail, physical camera).
+- Root cause: first version of S7-T1..T3.
+- Fix / workaround: (1) `core.sealed.context_for(path)` (subject, recording, file name) goes into the HKDF info and every tag; renaming or moving a sealed file makes it unreadable (A17 updated). (2) `reader_for` refuses unsealed files when a key is given. (3) `DataDir` needs a key unless `allow_plaintext=True` (tests with synthetic data, the delete command). (4) `AppConfig.check_keys_dir()` used by runner, `init-keys`, `cat` (also refuses a folder under any `.git`). Low items: writer fails closed (`abort`), unbuffered raw stream for sealed video, `DataDirError("deletion incomplete: N files remain")`, `PENDING_LIMIT` logins on top of the viewer slots (OK sent only with a free slot), proxy timeout + note, `cat` refuses a regular file, `encrypted=data.encrypted`, `network_check` passes `--config`, `bench/media.count_video_packets`. Secret files moved to stdlib-only `core/secret_file.py`.
+- Open (low): `scripts/eye_analysis.py` repeats `EyePipeline.process` (keep in step until a per-frame results hook exists, A16); `--subject` is checked to need a recording, but "no `--subject` = non-human only" stays a procedure.
+- Regression tests: `tests/unit/test_encryption_at_rest.py::test_a_frames_file_swapped_between_recordings_is_refused`, `::test_a_recording_moved_to_another_subject_is_refused`, `::test_index_and_frames_files_can_not_swap_roles`, `::test_a_plain_file_is_refused_when_a_key_is_given`, `::test_a_data_dir_without_a_key_is_refused_unless_asked`; `tests/unit/test_sealed.py::test_a_different_context_fails`, `::test_a_writer_is_broken_after_a_write_error`, `::test_short_raw_writes_are_completed`; `tests/unit/test_keys_app.py::test_cli_init_keys_refuses_a_keys_dir_inside_the_data_dir`, `::test_cli_cat_never_writes_plaintext_into_a_file`; `tests/unit/test_subject_data.py::test_a_delete_that_fails_partway_says_so`; `tests/unit/test_preview_auth.py::test_idle_connections_never_block_a_real_viewer`, `::test_too_many_logins_in_progress_are_refused_at_once`.
+- Evidence: synthetic (physical camera for the ffprobe pipe failure).
+
+### ISSUE-051 — `delete-subject` can run while a supervisor waits to restart its child
+- Date: 2026-12-21 · Sprint/Task: S7/S7-T3 (code review) · Severity: low · Status: workaround (procedure)
+- Symptom (review): the camera lock is free during the supervisor's restart back-off, so a deletion goes ahead; the restarted child (`--subject s001`) then creates the folder again and records on.
+- Root cause: the supervisor holds no lock of its own.
+- Fix / workaround: documented: stop the supervisor (Ctrl+C) before `delete-subject`. A supervisor lock is for the service work (P10-T1).
+- Regression test: n/a (procedure).
+- Evidence: code reading.
+
 ### ISSUE-050 — Plaintext frames can still reach the SD card through swap or a core dump
-- Date: 2026-12-21 · Sprint/Task: S7/S7-T1 · Severity: medium · Status: open (user decision, needs `sudo`)
+- Date: 2026-12-21 · Sprint/Task: S7/S7-T1 · Severity: medium · Status: workaround (checked: not present on this Pi)
 - Symptom (design review, no observation): S7-T1 seals every file the app writes, but frames held in RAM (a raw burst queue is up to 1 GiB) can be paged out to swap or written into a core dump. If the Pi swaps to a file or partition on the SD card, plaintext pixels land on the card outside `~/iriskey-data`.
 - Root cause: OS memory management; not controlled by IrisKey code.
 - Fix / workaround (proposed, not done): check the Pi's swap setup (`swapon --show`; Trixie may use zram, which stays in RAM); if a disk swap exists, disable it or encrypt it, and set `ulimit -c 0` / systemd `LimitCORE=0` for the service (P10-T1). Needs the user's approval (system change).
+- Checked 2026-12-21 (physical): `/proc/swaps` shows only `/dev/zram0` (compressed RAM, never the card); `ulimit -c` is 0 and `core_pattern` is `core` (no dumps by default). Re-check after OS changes and in P10-T1 (`LimitCORE=0`).
 - Regression test: n/a (system configuration); the Sprint 7 gate records the swap state.
-- Evidence: design review only.
+- Evidence: physical (Pi configuration).
 
 ### ISSUE-049 — Sprint 6 review: pupil at the frame edge mismeasured; search cost while the eye is away
 - Date: 2026-12-21 · Sprint/Task: S6 (code review) · Severity: medium · Status: fixed

@@ -31,7 +31,7 @@ from iriskey.app.supervisor import ATTEMPT_ENV, SUPERVISOR_ENV, supervise
 from iriskey.camera.ownership import CameraLock
 from iriskey.camera.synthetic_source import SyntheticSource
 from iriskey.core.events import EventError, EventWriter
-from iriskey.core.sealed import create_secret_file
+from iriskey.core.secret_file import create_secret_file
 from iriskey.sinks import datadir as datadir_module
 from iriskey.sinks.preview_stream import PreviewSettings
 

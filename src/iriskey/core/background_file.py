@@ -33,14 +33,22 @@ class BackgroundFileError(OSError):
 
 class BackgroundFile:
     def __init__(
-        self, fd: int, *, max_queued_bytes: int = DEFAULT_MAX_QUEUED, key: DataKey | None = None
+        self,
+        fd: int,
+        *,
+        max_queued_bytes: int = DEFAULT_MAX_QUEUED,
+        key: DataKey | None = None,
+        context: bytes = b"",
     ) -> None:
         if max_queued_bytes < 1:
             raise ValueError("max_queued_bytes must be >= 1")
         self._fd = fd
         self._sealer: SealedWriter | None = None
         if key is not None:  # header written here, before any frame
-            self._sealer = SealedWriter(os.fdopen(fd, "wb", closefd=False), key)
+            # Unbuffered: the SealedWriter buffers by chunk, and no Python buffer may
+            # outlive the fd (code review: a late flush could hit a reused fd number).
+            raw = os.fdopen(fd, "wb", buffering=0, closefd=False)
+            self._sealer = SealedWriter(raw, key, context=context)
         self._end = 0  # sealed: the next write must start here
         self._max = max_queued_bytes
         self._cond = threading.Condition()
@@ -124,9 +132,9 @@ class BackgroundFile:
         try:
             if self._sealer is not None:
                 if error is None:
-                    self._sealer.close()  # final record, flush, fsync
+                    self._sealer.close()  # final record, fsync, closes its raw stream
                 else:
-                    self._sealer.flush()  # keep what is sealed; no final record
+                    self._sealer.abort()  # no final record: reads as truncated
             elif error is None:
                 os.fsync(self._fd)
         except OSError as exc:

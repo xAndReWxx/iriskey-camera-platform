@@ -13,8 +13,10 @@ default host is loopback: view it through an SSH tunnel (``ssh -L 8090:127.0.0.1
 is then not encrypted on the network). **Every viewer must authenticate** (S7-T2,
 ``sinks.preview_auth``: challenge-response with the ``preview.token``) before it gets a
 single video byte; the encoder starts only for an authenticated viewer. The handshake
-runs on the viewer's own thread, so a silent client never blocks the others; it holds
-one of the ``max_clients`` slots for at most ``auth_timeout`` seconds. After the
+runs on the viewer's own thread, so a silent client never blocks the others. Logins in
+progress have their own limit (``PENDING_LIMIT``, dropped after ``auth_timeout``), so
+they never take one of the ``max_clients`` viewer slots; a viewer that logs in while
+every slot is taken is refused (``clients_rejected``). After the
 handshake viewers never send anything we read.
 
 **The camera never waits for a viewer.** The encoder thread only appends to bounded
@@ -64,6 +66,7 @@ DEFAULT_PORT = 8090
 PREVIEW_ENCODER = EncoderSettings(bitrate=2_000_000, frame_skip=6, iperiod=20)
 DEFAULT_AUTH_TIMEOUT = 3.0  # seconds for the viewer's answer (S7-T2)
 AUTH_FAIL_DELAY = 0.2  # seconds before a refused viewer is closed (slows guessing)
+PENDING_LIMIT = 4  # logins in progress at once, on top of the viewer slots (code review)
 
 
 class PreviewDisabledError(RuntimeError):
@@ -444,7 +447,8 @@ class PreviewStream:
 
     def _add_viewer(self, sock: socket.socket, peer: str) -> None:
         with self._lock:
-            if len(self._viewers) >= self._settings.max_clients:
+            pending = sum(1 for v in self._viewers if not v.authenticated)
+            if pending >= PENDING_LIMIT:
                 self._rejected += 1
                 sock.close()
                 return
@@ -464,16 +468,14 @@ class PreviewStream:
 
     def _authenticate(self, viewer: _Viewer) -> bool:
         """On the viewer's thread: challenge, check the answer (S7-T2). Never logs or
-        stores the answer; a failure is counted and the viewer closed."""
+        stores the answer; a failure is counted and the viewer closed. ``OK`` is sent
+        only when the viewer also has a free slot (otherwise: ``clients_rejected``)."""
         nonce = secrets.token_bytes(NONCE_BYTES)
         deadline = time.monotonic() + self._auth_timeout
         try:
             viewer.sock.settimeout(self._auth_timeout)
             viewer.sock.sendall(challenge_line(nonce))
             ok = verify(self._token, nonce, read_line(viewer.sock, deadline))
-            if ok:
-                viewer.sock.settimeout(self._settings.send_timeout)
-                viewer.sock.sendall(OK_LINE)
         except (PreviewAuthError, OSError):
             ok = False
         if not ok:
@@ -481,10 +483,20 @@ class PreviewStream:
                 self._auth_failed += 1
             self._stop.wait(AUTH_FAIL_DELAY)
             return False
-        with viewer.cond:
-            if viewer.closed:
+        with self._lock:  # check and take the slot at once (two logins may race)
+            watching = sum(1 for v in self._viewers if v.authenticated and not v.closed)
+            if watching >= self._settings.max_clients:
+                self._rejected += 1  # logged in, but every viewer slot is taken
                 return False
-            viewer.authenticated = True
+            with viewer.cond:
+                if viewer.closed:
+                    return False
+                viewer.authenticated = True
+        try:  # queued video goes out after this line, from this same thread
+            viewer.sock.settimeout(self._settings.send_timeout)
+            viewer.sock.sendall(OK_LINE)
+        except OSError:
+            return False
         return True
 
     def _reap_viewers(self) -> None:

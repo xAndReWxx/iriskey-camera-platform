@@ -10,7 +10,11 @@ nothing is written. Evidence label: ``replay`` (of a physical camera recording).
     .venv/bin/python scripts/eye_analysis.py --recording ~/iriskey-data/subjects/s001/burst-...
 
 Use ``--salvage`` for a ``.partial`` recording; ``--distance-mm`` / ``--px-per-mm`` set
-the mm scale (default: calculated for 12.5 cm, D19).
+the mm scale (default: calculated for 12.5 cm, D19). Defaults come from the ``eye``
+module's settings and the key from the app config (``--config``, ``keys_dir``).
+Known limit (architecture review): the per-frame loop repeats ``EyePipeline.process``
+(quality cadence, occluded frames left out); keep the two in step until the module
+offers a per-frame results hook (A16).
 """
 
 from __future__ import annotations
@@ -24,14 +28,17 @@ from pathlib import Path
 
 import numpy as np
 
+from iriskey.app.config import ConfigError, load_config
 from iriskey.camera.replay_source import FileReplaySource, ReplayFormatError
-from iriskey.core.sealed import DataKey, SealedKeyError
+from iriskey.core.sealed import DataKey
+from iriskey.core.secret_file import KeyFileError
+from iriskey.modules.eye import EyePipeline
 from iriskey.modules.eye.calibration import scale_for
 from iriskey.modules.eye.detector import PupilDetector
 from iriskey.modules.eye.quality import IrisQuality
 from iriskey.modules.eye.tracker import PupilTracker
 
-DEFAULT_KEY = Path("~/.config/iriskey/data.key")
+EYE = EyePipeline.SETTINGS
 
 
 def _stats(values: list[float], digits: int = 2) -> dict[str, float | None]:
@@ -144,15 +151,17 @@ def analyse(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--recording", type=Path, required=True)
-    parser.add_argument("--key-file", type=Path, default=DEFAULT_KEY)
+    parser.add_argument("--config", type=Path, help="app config (for keys_dir)")
+    parser.add_argument("--key-file", type=Path, help="default: data.key in keys_dir")
     parser.add_argument("--salvage", action="store_true")
-    parser.add_argument("--distance-mm", type=float, default=125.0)
-    parser.add_argument("--px-per-mm", type=float, default=0.0)
-    parser.add_argument("--quality-every", type=int, default=6)
-    parser.add_argument("--max-blink-ms", type=float, default=500.0)
+    parser.add_argument("--distance-mm", type=float, default=EYE["distance_mm"].default)
+    parser.add_argument("--px-per-mm", type=float, default=EYE["px_per_mm"].default)
+    parser.add_argument("--quality-every", type=int, default=EYE["quality_every"].default)
+    parser.add_argument("--max-blink-ms", type=float, default=EYE["max_blink_ms"].default)
     args = parser.parse_args(argv)
     try:
-        key = DataKey.load(args.key_file)
+        key_file = args.key_file or load_config(args.config).data_key_path
+        key = DataKey.load(key_file)
         source = FileReplaySource(args.recording.expanduser(), key=key, salvage=args.salvage)
         with source:
             report = analyse(
@@ -162,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
                 quality_every=args.quality_every,
                 max_blink_ms=args.max_blink_ms,
             )
-    except (SealedKeyError, ReplayFormatError) as exc:
+    except (KeyFileError, ReplayFormatError, ConfigError) as exc:
         print(f"eye_analysis: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(report))

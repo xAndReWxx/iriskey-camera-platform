@@ -29,7 +29,8 @@ from iriskey.camera.ownership import owned_camera
 from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.core.bus import FrameBus
-from iriskey.core.sealed import DataKey, load_secret_file
+from iriskey.core.sealed import DataKey
+from iriskey.core.secret_file import load_secret_file
 from iriskey.sinks.datadir import DataDir
 from iriskey.sinks.preview_stream import DEFAULT_PORT, PreviewSettings, PreviewStream
 from iriskey.sinks.video import VideoRecorder

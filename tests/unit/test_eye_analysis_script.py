@@ -15,7 +15,8 @@ pytest.importorskip("cv2")
 from fixtures.synth_eye import EyeParams, make_eye  # noqa: E402
 from iriskey.core.frame import Frame  # noqa: E402
 from iriskey.core.recording import ReplayWriter  # noqa: E402
-from iriskey.core.sealed import DataKey, create_secret_file  # noqa: E402
+from iriskey.core.sealed import DataKey  # noqa: E402
+from iriskey.core.secret_file import create_secret_file  # noqa: E402
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "eye_analysis.py"
 PERIOD = 16_666_667

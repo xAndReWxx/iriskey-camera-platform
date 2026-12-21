@@ -29,6 +29,7 @@ from iriskey.camera.capabilities import EncoderSettings
 from iriskey.camera.capture import CaptureManager
 from iriskey.core.background_file import BackgroundFile
 from iriskey.core.recording import error_text, open_new_private
+from iriskey.core.sealed import context_for
 from iriskey.sinks.datadir import DataDir, DataDirError, DiskSpaceError
 
 DEFAULT_MAX_SECONDS = 30 * 60.0
@@ -118,7 +119,9 @@ class VideoRecorder:
         path = self._data.path(self._base if n == 0 else f"{self._base}-s{n}", VIDEO_SUFFIX)
         # Room for one check interval of video, plus the reserve.
         self._data.require_free(int(self._interval * self._settings.bitrate / 8) + 1)
-        stream = BackgroundFile(open_new_private(path), key=self._data.key)  # sink owns it
+        stream = BackgroundFile(  # this sink owns the file
+            open_new_private(path), key=self._data.key, context=context_for(path)
+        )
         try:
             handle = self._manager.start_video(self._settings, stream)
         except BaseException:

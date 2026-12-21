@@ -26,7 +26,7 @@ import numpy as np
 from iriskey.camera.capture import CaptureManager
 from iriskey.core.frame import Frame
 from iriskey.core.recording import dumps, open_new_private, safe_metadata
-from iriskey.core.sealed import MAGIC, DataKey, SealedReader, SealedWriter
+from iriskey.core.sealed import DataKey, SealedKeyError, reader_for, writer_for
 from iriskey.sinks.datadir import DataDir
 
 STILL_FORMAT = "iriskey-still"
@@ -47,32 +47,22 @@ MAX_STILL_BYTES = 64 * 1024 * 1024
 
 
 def _write_new(path: Path, data: bytes, key: DataKey | None) -> None:
-    fd = open_new_private(path)
-    stream = os.fdopen(fd, "wb")
-    if key is None:
-        with stream:
-            stream.write(data)
-            stream.flush()
+    stream = writer_for(os.fdopen(open_new_private(path), "wb"), key, path)
+    try:
+        stream.write(data)
+        stream.flush()
+        if key is None:
             os.fsync(stream.fileno())
-        return
-    try:
-        sealed = SealedWriter(stream, key)
-    except BaseException:
-        stream.close()
-        raise
-    try:
-        sealed.write(data)
     finally:
-        sealed.close()  # final record, flush, fsync, close
+        stream.close()  # sealed: final record, flush, fsync, close
 
 
 def _read(path: Path, key: DataKey | None) -> bytes:
-    data = Path(path).read_bytes()
-    if not data.startswith(MAGIC):
-        return data
-    if key is None:
-        raise ValueError(f"{Path(path).name} is encrypted: a data key is needed")
-    return SealedReader(io.BytesIO(data), key).read()
+    try:
+        stream, _size = reader_for(io.BytesIO(Path(path).read_bytes()), key, Path(path))
+        return stream.read()
+    except SealedKeyError as exc:
+        raise ValueError(f"{Path(path).name}: {exc}") from None
 
 
 def write_still(image: Path, meta: Path, still: Frame, key: DataKey | None = None) -> None:

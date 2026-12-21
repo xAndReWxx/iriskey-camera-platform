@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from iriskey.app.config import CHECKOUT, AppConfig
+from iriskey.app.config import AppConfig, ConfigError
 from iriskey.app.exit_codes import (
     EXIT_CAMERA_ERROR,
     EXIT_INTERNAL,
@@ -62,7 +62,8 @@ from iriskey.core.frame import Frame
 from iriskey.core.module import ModuleContext
 from iriskey.core.module_runner import ModuleRunner
 from iriskey.core.recording import error_text
-from iriskey.core.sealed import DataKey, SealedKeyError, load_secret_file
+from iriskey.core.sealed import DataKey
+from iriskey.core.secret_file import KeyFileError, load_secret_file
 from iriskey.modules import load_module_class
 from iriskey.sinks.burst import DEFAULT_MAX_SECONDS as MAX_BURST_SECONDS
 from iriskey.sinks.burst import Burst, RawBurstRecorder
@@ -71,6 +72,7 @@ from iriskey.sinks.preview_stream import PreviewStream
 from iriskey.sinks.stills import StillWriter
 from iriskey.sinks.video import VideoRecorder
 
+KEY_HINT = "create it with 'python -m iriskey init-keys'"
 STORAGE_STOPS = frozenset({"disk_space", "write_error"})
 BURST_WRITE_TIMEOUT = 120.0  # a 5 s burst needs ~8 s on the SD card
 
@@ -103,6 +105,8 @@ class RunRequest:
                 subject_code(self.subject)
             except DataDirError as exc:
                 raise UsageError(str(exc)) from None
+            if not self.needs_data:
+                raise UsageError("--subject needs a recording (--video, a burst or stills)")
         if self.seconds is not None and not (0 < self.seconds <= 7 * 24 * 3600):
             raise UsageError("seconds must be in (0, 1 week]")
         if not 0 <= self.stills <= 100:
@@ -165,29 +169,25 @@ class Runner:
 
     def _key(self) -> DataKey:
         """S7-T1: the data key, from ``keys_dir`` outside the data dir and the repo."""
-        cfg = self._config
         self._check_keys_dir()
         try:
-            return DataKey.load(cfg.data_key_path)
-        except SealedKeyError as exc:
-            raise UsageError(str(exc)) from None
+            return DataKey.load(self._config.data_key_path)
+        except KeyFileError as exc:
+            raise UsageError(f"{exc}: {KEY_HINT}") from None
 
     def _check_keys_dir(self) -> None:
-        cfg = self._config
-        keys = cfg.keys_path.resolve()
-        data = cfg.data_path.resolve()
-        if keys == data or data in keys.parents or keys in data.parents:
-            raise UsageError("keys_dir must be outside the data directory (and not contain it)")
-        if keys == CHECKOUT or CHECKOUT in keys.parents:
-            raise UsageError("keys_dir must be outside the repository")
+        try:
+            self._config.check_keys_dir()
+        except ConfigError as exc:
+            raise UsageError(str(exc)) from None
 
     def _preview_token(self) -> bytes:
         """S7-T2: every preview viewer must prove it holds this token."""
         self._check_keys_dir()
         try:
             return load_secret_file(self._config.preview_token_path)
-        except SealedKeyError as exc:
-            raise UsageError(f"preview: {exc}") from None
+        except KeyFileError as exc:
+            raise UsageError(f"preview: {exc}: {KEY_HINT}") from None
 
     def _supervisor_gone(self) -> bool:
         return self._supervisor_pid is not None and os.getppid() != self._supervisor_pid
@@ -362,11 +362,13 @@ class Runner:
                 limit = min(limit, request.seconds + 60)
             self._video = VideoRecorder(manager, data, cfg.video.encoder, max_seconds=limit)
             path = self._video.start()
-            self._events.emit("recording_started", kind="video", name=path.stem, encrypted=True)
+            self._events.emit(
+                "recording_started", kind="video", name=path.stem, encrypted=data.encrypted
+            )
         if recorder is not None and request.burst_seconds is not None:
             self._burst = recorder.start(request.burst_seconds)
             self._events.emit(
-                "recording_started", kind="burst", name=self._burst.name, encrypted=True
+                "recording_started", kind="burst", name=self._burst.name, encrypted=data.encrypted
             )
         if request.stills:
             assert data is not None  # noqa: S101 - needs_data

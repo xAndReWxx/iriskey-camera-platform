@@ -97,6 +97,19 @@ class AppConfig:
     def preview_token_path(self) -> Path:
         return self.keys_path / PREVIEW_TOKEN_FILE
 
+    def check_keys_dir(self) -> None:
+        """S7: the keys must live outside the data dir (not containing it either) and
+        outside any repository (this checkout, or any folder with a ``.git``). Every
+        command that creates or reads a key calls this first."""
+        keys = self.keys_path.resolve()
+        data = self.data_path.resolve()
+        if keys == data or data in keys.parents or keys in data.parents:
+            raise ConfigError("keys_dir must be outside the data directory (and not contain it)")
+        if keys == CHECKOUT or CHECKOUT in keys.parents:
+            raise ConfigError("keys_dir must be outside the repository")
+        if any((folder / ".git").exists() for folder in (keys, *keys.parents)):
+            raise ConfigError("keys_dir must be outside the repository (a .git folder is above it)")
+
 
 def _check_keys(where: str, data: Mapping[str, Any], known: set[str]) -> None:
     unknown = set(map(str, data)) - known

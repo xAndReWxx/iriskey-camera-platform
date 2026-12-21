@@ -29,7 +29,7 @@ from iriskey.sinks.preview_auth import (
     client_handshake,
     response_line,
 )
-from iriskey.sinks.preview_stream import TS_PACKET, PreviewStream
+from iriskey.sinks.preview_stream import PENDING_LIMIT, TS_PACKET, PreviewStream
 
 TOKEN = bytes(range(32))
 
@@ -158,21 +158,40 @@ def test_the_token_never_crosses_the_network(capture) -> None:  # type: ignore[n
         assert TOKEN not in blob and TOKEN.hex().encode() not in blob
 
 
-def test_unauthenticated_viewers_count_against_max_clients(capture) -> None:  # type: ignore[no-untyped-def]
-    """A slot is held only until the handshake times out; then a real viewer gets in."""
+def test_idle_connections_never_block_a_real_viewer(capture) -> None:  # type: ignore[no-untyped-def]
+    """Code review: logins in progress have their own small limit, so connections that
+    never answer cannot take the viewer slots; they are dropped after auth_timeout."""
     _source, manager = capture
-    preview = PreviewStream(manager, _settings(max_clients=1), token=TOKEN, auth_timeout=0.3)
+    preview = PreviewStream(manager, _settings(max_clients=1), token=TOKEN, auth_timeout=1.0)
     address = preview.start()
+    idle = [socket.create_connection(address, timeout=3) for _ in range(2)]
     try:
-        idle = socket.create_connection(address, timeout=3)
-        _wait_until(lambda: preview.stats().clients == 1)
-        assert _read_line(idle).startswith(CHALLENGE_PREFIX)
-        assert _closed_without_data(idle)  # the slot is freed after auth_timeout
-        idle.close()
+        _wait_until(lambda: preview.stats().clients == 2)
         with socket.create_connection(address, timeout=3) as client:
             client_handshake(client, TOKEN)
             _recv(client, TS_PACKET)
+        for sock in idle:
+            assert _read_line(sock).startswith(CHALLENGE_PREFIX)
+            assert _closed_without_data(sock)  # dropped after auth_timeout
     finally:
+        for sock in idle:
+            sock.close()
+        preview.stop()
+
+
+def test_too_many_logins_in_progress_are_refused_at_once(capture) -> None:  # type: ignore[no-untyped-def]
+    _source, manager = capture
+    preview = PreviewStream(manager, _settings(max_clients=1), token=TOKEN, auth_timeout=2.0)
+    address = preview.start()
+    idle = [socket.create_connection(address, timeout=3) for _ in range(PENDING_LIMIT)]
+    try:
+        _wait_until(lambda: preview.stats().clients == PENDING_LIMIT)
+        with socket.create_connection(address, timeout=3) as extra:
+            assert _closed_without_data(extra)  # not even a challenge
+        _wait_until(lambda: preview.stats().clients_rejected == 1)
+    finally:
+        for sock in idle:
+            sock.close()
         preview.stop()
 
 

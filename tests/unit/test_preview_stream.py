@@ -22,7 +22,7 @@ from iriskey.camera.synthetic_source import SyntheticSource
 from iriskey.core.bus import FrameBus
 from iriskey.core.frame import Frame
 from iriskey.sinks.datadir import DataDir
-from iriskey.sinks.preview_auth import client_handshake
+from iriskey.sinks.preview_auth import PreviewAuthError, client_handshake
 from iriskey.sinks.preview_stream import (
     TS_PACKET,
     PreviewDisabledError,
@@ -304,7 +304,9 @@ def test_extra_viewers_are_refused(capture) -> None:  # type: ignore[no-untyped-
     try:
         with _connect(address) as first:
             _recv(first, TS_PACKET)
-            with socket.create_connection(address, timeout=3) as extra:  # never logs in
+            with socket.create_connection(address, timeout=3) as extra:
+                with pytest.raises(PreviewAuthError):  # logs in, but every slot is taken
+                    client_handshake(extra, TOKEN)
                 assert _closed_without_data(extra)
             _recv(first, 10 * TS_PACKET)  # the first viewer is not affected
         _wait_until(lambda: preview.stats().clients_rejected == 1)
@@ -360,7 +362,7 @@ def test_preview_and_recording_together(capture, tmp_path: Path) -> None:  # typ
     source, manager = capture
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
-    recorder = VideoRecorder(manager, DataDir(root, reserve_bytes=0))
+    recorder = VideoRecorder(manager, DataDir(root, reserve_bytes=0, allow_plaintext=True))
     preview = PreviewStream(manager, token=TOKEN, settings=_settings())
     address = preview.start()
     try:

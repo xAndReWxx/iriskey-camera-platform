@@ -16,7 +16,8 @@ from test_preview_stream import StreamingSource
 from iriskey.app.config import AppConfig, ConfigError, parse_config
 from iriskey.app.exit_codes import EXIT_OK
 from iriskey.app.runner import RunRequest, UsageError
-from iriskey.core.sealed import MAGIC, DataKey, SealedWriter, create_secret_file
+from iriskey.core.sealed import MAGIC, DataKey, SealedWriter, context_for
+from iriskey.core.secret_file import create_secret_file
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -127,7 +128,7 @@ def test_cli_cat_decrypts_to_stdout(tmp_path: Path) -> None:
     key = DataKey.load(keys / "data.key")
     sealed = tmp_path / "v.ts"
     with open(sealed, "wb") as raw:  # noqa: PTH123
-        writer = SealedWriter(raw, key, close_raw=False)
+        writer = SealedWriter(raw, key, context=context_for(sealed), close_raw=False)
         writer.write(b"\x47" * 5000)
         writer.close()
     result = _cli("--config", str(cfg), "cat", str(sealed))
@@ -156,3 +157,41 @@ def test_preview_without_a_token_is_refused_before_the_camera_opens(
     with pytest.raises(UsageError, match="preview"):
         runner.run(RunRequest(seconds=0.2, preview=True))
     assert "camera_started" not in [e["event"] for e in _events(out)]
+
+
+def test_cli_init_keys_refuses_a_keys_dir_inside_the_data_dir(
+    tmp_path: Path, data_root: Path
+) -> None:
+    cfg = tmp_path / "cfg.yaml"
+    keys = data_root / "keys"
+    cfg.write_text(
+        f"data_dir: '{data_root.as_posix()}'\nkeys_dir: '{keys.as_posix()}'\n", encoding="utf-8"
+    )
+    result = _cli("--config", str(cfg), "init-keys")
+    assert result.returncode == 2 and b"outside the data" in result.stderr
+    assert not keys.exists()
+
+
+def test_cli_cat_never_writes_plaintext_into_a_file(tmp_path: Path) -> None:
+    keys = tmp_path / "keys"
+    cfg = _config_file(tmp_path, keys)
+    assert _cli("--config", str(cfg), "init-keys").returncode == 0
+    sealed = tmp_path / "v.ts"
+    key = DataKey.load(keys / "data.key")
+    with open(sealed, "wb") as raw:  # noqa: PTH123
+        writer = SealedWriter(raw, key, context=context_for(sealed), close_raw=False)
+        writer.write(b"\x47" * 100)
+        writer.close()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("IRISKEY_")}
+    out_file = tmp_path / "plain.ts"
+    with open(out_file, "wb") as out:  # noqa: PTH123
+        result = subprocess.run(  # noqa: S603 - our own module, fixed arguments
+            [sys.executable, "-m", "iriskey", "--config", str(cfg), "cat", str(sealed)],
+            stdout=out,
+            stderr=subprocess.PIPE,
+            timeout=60,
+            env=env,
+            check=False,
+        )
+    assert result.returncode == 2 and b"never writes plaintext" in result.stderr
+    assert out_file.read_bytes() == b""

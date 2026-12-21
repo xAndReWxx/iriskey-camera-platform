@@ -17,11 +17,11 @@ from iriskey.core.sealed import (
     SealedKeyError,
     SealedReader,
     SealedWriter,
-    create_secret_file,
+    context_for,
     is_sealed,
-    load_secret_file,
     sealed_plain_size,
 )
+from iriskey.core.secret_file import KeyFileError, create_secret_file, load_secret_file
 
 CHUNK = 1024  # small chunks make boundaries easy to test
 
@@ -240,12 +240,12 @@ def test_bad_secret_files_are_refused(tmp_path, content: bytes) -> None:
     path.write_bytes(content)
     if os.name == "posix":
         path.chmod(0o600)
-    with pytest.raises(SealedKeyError):
+    with pytest.raises(KeyFileError):
         load_secret_file(path)
 
 
-def test_missing_secret_file_has_a_hint(tmp_path) -> None:
-    with pytest.raises(SealedKeyError, match="init-keys"):
+def test_missing_secret_file_is_named(tmp_path) -> None:
+    with pytest.raises(KeyFileError, match="not found"):
         load_secret_file(tmp_path / "nope.key")
 
 
@@ -254,7 +254,7 @@ def test_a_group_readable_key_is_refused(tmp_path) -> None:
     path = tmp_path / "data.key"
     create_secret_file(path)
     path.chmod(0o640)
-    with pytest.raises(SealedKeyError, match="0600"):
+    with pytest.raises(KeyFileError, match="0600"):
         load_secret_file(path)
 
 
@@ -264,5 +264,70 @@ def test_a_symlinked_key_is_refused(tmp_path) -> None:
     create_secret_file(real)
     link = tmp_path / "link.key"
     link.symlink_to(real)
-    with pytest.raises(SealedKeyError):
+    with pytest.raises(KeyFileError):
         load_secret_file(link)
+
+
+def test_a_different_context_fails() -> None:
+    """The file's place (subject, recording, role) is bound into its key and tags."""
+    key = DataKey.generate()
+    raw = io.BytesIO()
+    writer = SealedWriter(raw, key, context=b"iriskey:s001/burst-a/frames.y", close_raw=False)
+    writer.write(b"pixels" * 100)
+    writer.close()
+    blob = raw.getvalue()
+    ok = SealedReader(io.BytesIO(blob), key, context=b"iriskey:s001/burst-a/frames.y")
+    assert ok.read() == b"pixels" * 100
+    with pytest.raises(SealedFormatError):
+        SealedReader(io.BytesIO(blob), key, context=b"iriskey:s002/burst-a/frames.y").read()
+
+
+def test_context_for_the_data_layout(tmp_path) -> None:
+    root = tmp_path / "data"
+    sub = root / "subjects" / "s001"
+    assert context_for(sub / "burst-1" / "frames.y") == b"iriskey:s001/burst-1/frames.y"
+    assert context_for(sub / "burst-1.partial" / "frames.y") == b"iriskey:s001/burst-1/frames.y"
+    assert context_for(sub / "video-1.ts") == b"iriskey:s001/video-1.ts"
+    assert context_for(root / "still-1.pgm") == b"iriskey:-/still-1.pgm"
+
+
+class _FailingRaw(io.BytesIO):
+    def __init__(self, fail_after: int) -> None:
+        super().__init__()
+        self.writes = 0
+        self.fail_after = fail_after
+
+    def write(self, data) -> int:  # type: ignore[no-untyped-def, override]
+        self.writes += 1
+        if self.writes > self.fail_after:
+            raise OSError(28, "No space left on device")
+        return super().write(data)
+
+
+def test_a_writer_is_broken_after_a_write_error() -> None:
+    """Code review: never seal again under a nonce that may already be on disk."""
+    raw = _FailingRaw(fail_after=2)  # header + one record
+    writer = SealedWriter(raw, DataKey.generate(), chunk_size=CHUNK, close_raw=False)
+    with pytest.raises(OSError):
+        writer.write(os.urandom(3 * CHUNK))
+    for call in (lambda: writer.write(b"x"), writer.commit):
+        with pytest.raises(ValueError, match="broken"):
+            call()
+    size = len(raw.getvalue())
+    writer.close()  # no final record is written
+    assert len(raw.getvalue()) == size
+
+
+class _ShortRaw(io.BytesIO):
+    def write(self, data) -> int:  # type: ignore[no-untyped-def, override]
+        return super().write(bytes(data)[:7])  # an unbuffered stream may write less
+
+
+def test_short_raw_writes_are_completed() -> None:
+    key = DataKey.generate()
+    raw = _ShortRaw()
+    writer = SealedWriter(raw, key, chunk_size=CHUNK, close_raw=False)
+    data = os.urandom(2 * CHUNK + 3)
+    writer.write(data)
+    writer.close()
+    assert _open(raw.getvalue(), key).read() == data

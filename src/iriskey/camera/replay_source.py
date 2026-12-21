@@ -63,8 +63,7 @@ from iriskey.core.sealed import (
     SealedFormatError,
     SealedKeyError,
     SealedReader,
-    is_sealed,
-    sealed_plain_size,
+    reader_for,
 )
 
 __all__ = [
@@ -159,12 +158,7 @@ def _open_data(path: Path, key: DataKey | None, *, salvage: bool) -> tuple[Reada
     """Open a recording file (plain or sealed); return the stream and its data size."""
     raw = _open_regular(path)
     try:
-        if not is_sealed(raw):
-            return raw, os.fstat(raw.fileno()).st_size
-        if key is None:
-            raise ReplayFormatError(f"{path.name} is encrypted: a data key is needed")
-        size = sealed_plain_size(raw)
-        return SealedReader(raw, key, salvage=salvage), size
+        return reader_for(raw, key, path, salvage=salvage)
     except (SealedFormatError, SealedKeyError) as exc:
         raw.close()
         raise ReplayFormatError(f"{path.name}: {exc}") from None

@@ -2,7 +2,7 @@
 ``supervise``, ``init-keys``, ``cat``.
 
     python -m iriskey init-keys                       # data key + preview token (S7)
-    python -m iriskey cat <sealed file> > out         # decrypt to stdout (S7-T1)
+    python -m iriskey cat <sealed file> | vlc -       # decrypt into a pipe (S7-T1)
     python -m iriskey delete-subject s001 [--yes]     # S7-T3 (dry run without --yes)
     python -m iriskey info
     python -m iriskey run [--video] [--preview] [--seconds S]
@@ -35,6 +35,7 @@ import argparse
 import json
 import os
 import platform
+import stat
 import sys
 from dataclasses import asdict
 from importlib import metadata
@@ -57,13 +58,8 @@ from iriskey.camera.profiles import DEFAULT_PROFILES_DIR, ProfileError, load_pro
 from iriskey.camera.source import CameraSource
 from iriskey.core.events import EventWriter
 from iriskey.core.recording import error_text
-from iriskey.core.sealed import (
-    DataKey,
-    SealedFormatError,
-    SealedKeyError,
-    copy_plain,
-    create_secret_file,
-)
+from iriskey.core.sealed import DataKey, SealedFormatError, copy_plain
+from iriskey.core.secret_file import KeyFileError, create_secret_file
 from iriskey.sinks.datadir import DataDir, DataDirError, delete_subject, subject_code
 
 CHILD_COMMANDS = ("run", "record", "still")
@@ -172,6 +168,7 @@ def _info(config: AppConfig, path: Path | None) -> dict[str, Any]:
 
 
 def _init_keys(config: AppConfig) -> dict[str, Any]:
+    config.check_keys_dir()  # never inside the data dir or a repository (A17)
     result: dict[str, Any] = {}
     for label, path in (
         ("data_key", config.data_key_path),
@@ -182,7 +179,7 @@ def _init_keys(config: AppConfig) -> dict[str, Any]:
             result[label] = "created"
         except FileExistsError:
             result[label] = "exists"
-        except SealedKeyError as exc:
+        except KeyFileError as exc:
             raise UsageError(str(exc)) from None
     result["key_id"] = DataKey.load(config.data_key_path).key_id.hex()
     result["note"] = "back up data.key: without it the recordings cannot be read"
@@ -192,10 +189,13 @@ def _init_keys(config: AppConfig) -> dict[str, Any]:
 def _cat(config: AppConfig, path: Path, salvage: bool) -> int:
     out = sys.stdout.buffer
     if sys.stdout.isatty():
-        raise UsageError("cat writes binary data: redirect or pipe it (e.g. | vlc -)")
+        raise UsageError("cat writes binary data: pipe it (e.g. | vlc -)")
+    if stat.S_ISREG(os.fstat(sys.stdout.fileno()).st_mode):
+        raise UsageError("cat never writes plaintext into a file (A17): pipe it instead")
+    config.check_keys_dir()
     try:
         copy_plain(path, DataKey.load(config.data_key_path), out, salvage=salvage)
-    except (SealedFormatError, SealedKeyError) as exc:
+    except (SealedFormatError, KeyFileError) as exc:
         raise UsageError(f"{path.name}: {exc}") from None
     except FileNotFoundError:
         raise UsageError(f"{path.name}: not found") from None
@@ -219,7 +219,7 @@ def _delete_subject(config: AppConfig, subject: str, yes: bool) -> dict[str, Any
             "the camera is owned by a running IrisKey process: stop it first"
         ) from None
     try:
-        data = DataDir(config.data_path, reserve_bytes=0)
+        data = DataDir(config.data_path, reserve_bytes=0, allow_plaintext=True)  # writes nothing
         result = delete_subject(data, code, dry_run=not yes)
     except DataDirError as exc:
         raise UsageError(str(exc)) from None

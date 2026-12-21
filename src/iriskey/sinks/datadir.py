@@ -6,8 +6,8 @@ user. Names are generated (``<kind>-<UTC time>-<n>``) or checked against a stric
 pattern, and every path is checked to be inside the root (gate: no ``../`` traversal).
 
 **Encryption at rest (S7-T1):** a DataDir made with ``key`` makes every sink seal what it
-writes (``core.sealed``). The app always passes the key; only tests and scripts that
-delete their own non-human data run without one.
+writes (``core.sealed``). A DataDir **needs** a key: only ``allow_plaintext=True`` (tests
+with synthetic data, and the delete command, which writes nothing) makes one without.
 
 **Subjects (S7-T3):** a person's data goes into ``<root>/subjects/<code>/`` (``for_subject``;
 the code is a pseudonym such as ``s001``, never a name). ``delete_subject`` removes that
@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from iriskey.core.recording import inside_data_root
+from iriskey.core.recording import error_text, inside_data_root
 from iriskey.core.sealed import DataKey
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
@@ -71,8 +71,15 @@ class DeletionResult:
 
 class DataDir:
     def __init__(
-        self, root: Path, *, reserve_bytes: int = DEFAULT_RESERVE, key: DataKey | None = None
+        self,
+        root: Path,
+        *,
+        reserve_bytes: int = DEFAULT_RESERVE,
+        key: DataKey | None = None,
+        allow_plaintext: bool = False,
     ) -> None:
+        if key is None and not allow_plaintext:
+            raise DataDirError("the data dir needs a data key (encryption at rest, S7-T1)")
         root = Path(root).expanduser()
         if root.is_symlink():
             raise DataDirError("the data root must not be a symlink")
@@ -116,7 +123,10 @@ class DataDir:
             if os.name == "posix":
                 directory.chmod(0o700)
         return DataDir(
-            self.root / SUBJECTS_DIR / code, reserve_bytes=self.reserve_bytes, key=self.key
+            self.root / SUBJECTS_DIR / code,
+            reserve_bytes=self.reserve_bytes,
+            key=self.key,
+            allow_plaintext=self.key is None,
         )
 
     def path(self, name: str, suffix: str = "") -> Path:
@@ -155,8 +165,10 @@ class DataDir:
 
 def delete_subject(data: DataDir, subject: str, *, dry_run: bool = False) -> DeletionResult:
     """Delete everything in ``subjects/<code>`` (S7-T3). Symlinks are removed, never
-    followed; the subject folder itself must not be a symlink. Only call it while no
-    process records (the CLI holds the camera lock)."""
+        followed; the subject folder itself must not be a symlink. Only call it while no
+        process records (the CLI holds the camera lock; stop a supervisor first, because the
+    lock is free while it waits to restart its child, ISSUE-051). A failure part-way raises
+    DataDirError naming how many files remain."""
     code = subject_code(subject)
     target = data.root / SUBJECTS_DIR / code
     try:
@@ -168,23 +180,44 @@ def delete_subject(data: DataDir, subject: str, *, dry_run: bool = False) -> Del
     if not stat.S_ISDIR(info.st_mode):
         raise DataDirError("the subject entry is not a directory")
     inside_data_root(target, data.root)
-    walk = list(os.walk(target, topdown=False, followlinks=False))
+    try:
+        walk = _walk(target)
+    except OSError as exc:
+        raise DataDirError(f"cannot read the subject folder: {error_text(exc)}") from None
+    files, size = _count(walk)
+    if dry_run:
+        return DeletionResult(code, True, files, size, True, verified=False)
+    try:
+        for parent, dirs, names in walk:  # bottom-up: a folder is empty when reached
+            for name in names:
+                os.unlink(os.path.join(parent, name))
+            for name in dirs:
+                path = os.path.join(parent, name)
+                if os.path.islink(path):
+                    os.unlink(path)
+                else:
+                    os.rmdir(path)
+        os.rmdir(target)
+    except OSError as exc:
+        left = _count(list(os.walk(target, topdown=False)))[0] if target.exists() else 0
+        raise DataDirError(
+            f"deletion incomplete: {left} files remain ({error_text(exc)}); run it again"
+        ) from None
+    return DeletionResult(code, True, files, size, False, verified=not os.path.lexists(target))
+
+
+def _walk(top: Path) -> list[tuple[str, list[str], list[str]]]:
+    def fail(exc: OSError) -> None:
+        raise exc
+
+    return list(os.walk(top, topdown=False, followlinks=False, onerror=fail))
+
+
+def _count(walk: list[tuple[str, list[str], list[str]]]) -> tuple[int, int]:
     files = size = 0
     for parent, dirs, names in walk:
         for name in names + [d for d in dirs if os.path.islink(os.path.join(parent, d))]:
             entry = os.lstat(os.path.join(parent, name))
             files += 1
             size += entry.st_size if stat.S_ISREG(entry.st_mode) else 0
-    if dry_run:
-        return DeletionResult(code, True, files, size, True, verified=False)
-    for parent, dirs, names in walk:  # bottom-up: a folder is empty when it is reached
-        for name in names:
-            os.unlink(os.path.join(parent, name))
-        for name in dirs:
-            path = os.path.join(parent, name)
-            if os.path.islink(path):
-                os.unlink(path)
-            else:
-                os.rmdir(path)
-    os.rmdir(target)
-    return DeletionResult(code, True, files, size, False, verified=not os.path.lexists(target))
+    return files, size

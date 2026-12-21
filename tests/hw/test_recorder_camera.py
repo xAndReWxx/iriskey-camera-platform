@@ -8,7 +8,6 @@ The 5-minute acceptance run is ``scripts/recorder_acceptance.py``.
 from __future__ import annotations
 
 import shutil
-import subprocess
 import tempfile
 import time
 from collections.abc import Iterator
@@ -16,13 +15,14 @@ from pathlib import Path
 
 import pytest
 
+from iriskey.bench.media import count_video_packets
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import owned_camera
 from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.camera.replay_source import FileReplaySource
 from iriskey.core.bus import FrameBus
-from iriskey.core.sealed import DataKey, copy_plain
+from iriskey.core.sealed import DataKey
 from iriskey.sinks.burst import RawBurstRecorder
 from iriskey.sinks.datadir import DataDir
 from iriskey.sinks.stills import StillWriter, read_pgm
@@ -30,28 +30,6 @@ from iriskey.sinks.video import VideoRecorder
 
 DATA_DIR = Path.home() / "iriskey-data"
 KEY = DataKey.generate()  # S7-T1: everything on the card is sealed (key in RAM only)
-
-
-def _video_frames(path: Path) -> int | None:
-    """Packets in a sealed video: decrypted into ffprobe's stdin, never onto the card."""
-    ffprobe = shutil.which("ffprobe")
-    if ffprobe is None:
-        return None
-    args = "-v error -select_streams v:0 -count_packets -show_entries"
-    args += " stream=nb_read_packets -of csv=p=0 -f mpegts -i pipe:0"
-    proc = subprocess.Popen(  # noqa: S603 - fixed tool, our own data on stdin
-        [ffprobe, *args.split()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=False
-    )
-    assert proc.stdin is not None  # noqa: S101
-    try:
-        copy_plain(path, KEY, proc.stdin)
-    except BrokenPipeError:
-        pass
-    finally:
-        proc.stdin.close()
-    stdout = proc.communicate(timeout=120)[0].decode()
-    first = next((line for line in stdout.splitlines() if line.strip()), "")
-    return int(first) if first.strip().isdigit() else None  # MPEG-TS: printed per program
 
 
 @pytest.fixture
@@ -91,7 +69,7 @@ def test_video_and_raw_burst_together(capture) -> None:  # type: ignore[no-untyp
     assert result.recorder_drops == 0
     with FileReplaySource(result.path, key=KEY) as replay:
         assert sum(1 for _ in replay) == result.frames_written
-    encoded = _video_frames(path)
+    encoded = count_video_packets(path, KEY, timeout=120)
     fps = (result.frames_written - 1) / result.sensor_seconds if result.sensor_seconds else 0
     print(
         f"\n[physical camera] burst 3 s: {result.frames_written} frames ({fps:.1f} fps), "
@@ -139,7 +117,7 @@ def test_still_pauses_the_video_and_it_continues(capture) -> None:  # type: igno
     assert result is not None and result.error is None and result.stopped_by == "user"
     assert len(result.segments) == 2
     assert read_pgm(still.image, key=KEY).shape == (2592, 4608)
-    counts = [_video_frames(path) for path in result.segments]
+    counts = [count_video_packets(path, KEY, timeout=120) for path in result.segments]
     for count in counts:
         assert count is None or count > 0
     print(

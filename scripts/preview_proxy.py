@@ -12,6 +12,10 @@ the MPEG-TS stream. Nothing is written to disk.
     python scripts/preview_proxy.py --connect 127.0.0.1:8090 --listen-port 8091
 
 Prints one JSON line per viewer (numbers only) to stderr.
+
+**Note:** the local port has no login of its own: any program or user on this machine
+can connect to 127.0.0.1:8091 while the proxy runs. Use it on your own single-user
+laptop, and stop it (Ctrl+C) when you are done.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ import sys
 import threading
 from pathlib import Path
 
-from iriskey.core.sealed import load_secret_file
+from iriskey.core.secret_file import load_secret_file
 from iriskey.sinks.preview_auth import PreviewAuthError, client_handshake
 
 DEFAULT_TOKEN = Path("~/.config/iriskey/preview.token")
@@ -32,6 +36,7 @@ MAX_VIEWERS = 2
 
 def _relay(local: socket.socket, upstream_address: tuple[str, int], token: bytes) -> dict:
     result: dict[str, object] = {"bytes": 0, "error": None}
+    local.settimeout(10)  # a viewer that stops reading frees its slot (code review)
     try:
         with socket.create_connection(upstream_address, timeout=10) as upstream:
             client_handshake(upstream, token)

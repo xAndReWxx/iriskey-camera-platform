@@ -50,7 +50,7 @@ def test_subject_codes_are_strict(bad: object) -> None:
 
 
 def test_subject_dirs_are_private_and_inside_the_root(data_root: Path) -> None:
-    data = DataDir(data_root, reserve_bytes=0)
+    data = DataDir(data_root, reserve_bytes=0, allow_plaintext=True)
     sub = data.for_subject("s001")
     assert sub.root == data_root.resolve() / "subjects" / "s001"
     assert sub.reserve_bytes == 0 and sub.key is data.key
@@ -63,7 +63,7 @@ def test_subject_dirs_are_private_and_inside_the_root(data_root: Path) -> None:
 
 
 def test_delete_removes_everything_of_one_subject_only(data_root: Path) -> None:
-    data = DataDir(data_root, reserve_bytes=0)
+    data = DataDir(data_root, reserve_bytes=0, allow_plaintext=True)
     _fill(data, "s001")
     other = _fill(data, "s002")
     (data_root / "unrelated.ts").write_bytes(b"keep")
@@ -76,7 +76,7 @@ def test_delete_removes_everything_of_one_subject_only(data_root: Path) -> None:
 
 
 def test_dry_run_deletes_nothing(data_root: Path) -> None:
-    data = DataDir(data_root, reserve_bytes=0)
+    data = DataDir(data_root, reserve_bytes=0, allow_plaintext=True)
     sub = _fill(data, "s001")
     result = delete_subject(data, "s001", dry_run=True)
     assert result.found and result.files == 3 and not result.verified
@@ -84,7 +84,7 @@ def test_dry_run_deletes_nothing(data_root: Path) -> None:
 
 
 def test_an_unknown_subject_is_reported_not_an_error(data_root: Path) -> None:
-    result = delete_subject(DataDir(data_root, reserve_bytes=0), "s999")
+    result = delete_subject(DataDir(data_root, reserve_bytes=0, allow_plaintext=True), "s999")
     assert not result.found and result.files == 0 and result.verified
 
 
@@ -93,7 +93,7 @@ def test_a_symlink_inside_is_removed_but_never_followed(data_root: Path, tmp_pat
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "precious").write_bytes(b"keep")
-    data = DataDir(data_root, reserve_bytes=0)
+    data = DataDir(data_root, reserve_bytes=0, allow_plaintext=True)
     sub = _fill(data, "s001")
     (sub.root / "link").symlink_to(outside)
     result = delete_subject(data, "s001")
@@ -109,7 +109,7 @@ def test_a_symlinked_subject_dir_is_refused(data_root: Path, tmp_path: Path) -> 
     (data_root / "subjects").mkdir(mode=0o700)
     (data_root / "subjects" / "s001").symlink_to(outside)
     with pytest.raises(DataDirError, match="symlink"):
-        delete_subject(DataDir(data_root, reserve_bytes=0), "s001")
+        delete_subject(DataDir(data_root, reserve_bytes=0, allow_plaintext=True), "s001")
     assert (outside / "precious").exists()
 
 
@@ -148,7 +148,7 @@ def _config(tmp_path: Path, data_root: Path) -> Path:
 
 
 def test_cli_delete_subject_needs_yes_then_deletes(tmp_path: Path, data_root: Path) -> None:
-    _fill(DataDir(data_root, reserve_bytes=0), "s001")
+    _fill(DataDir(data_root, reserve_bytes=0, allow_plaintext=True), "s001")
     cfg = _config(tmp_path, data_root)
     dry = _cli(cfg, "delete-subject", "s001")
     assert dry.returncode == 0, dry.stderr
@@ -167,7 +167,7 @@ def test_cli_delete_subject_refuses_while_the_camera_is_owned(
     tmp_path: Path, data_root: Path
 ) -> None:
     """The camera owner is the only writer: no deletion while it may be recording."""
-    _fill(DataDir(data_root, reserve_bytes=0), "s001")
+    _fill(DataDir(data_root, reserve_bytes=0, allow_plaintext=True), "s001")
     lock = CameraLock()
     try:
         lock.acquire()
@@ -185,3 +185,26 @@ def test_cli_delete_subject_refuses_while_the_camera_is_owned(
 def test_cli_subject_option_is_checked(tmp_path: Path, data_root: Path) -> None:
     result = _cli(_config(tmp_path, data_root), "delete-subject", "../etc", "--yes")
     assert result.returncode == 2
+
+
+def test_a_delete_that_fails_partway_says_so(
+    data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Code review: an incomplete deletion is reported with what remains, never as a
+    generic internal error."""
+    from iriskey.sinks import datadir as datadir_module
+
+    data = DataDir(data_root, reserve_bytes=0, allow_plaintext=True)
+    _fill(data, "s001")
+    real_unlink = os.unlink
+    calls = {"n": 0}
+
+    def flaky_unlink(path, *args, **kwargs):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise PermissionError(13, "Permission denied")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(datadir_module.os, "unlink", flaky_unlink)
+    with pytest.raises(DataDirError, match="incomplete: 2 files remain"):
+        delete_subject(data, "s001")

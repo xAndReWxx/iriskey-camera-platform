@@ -22,12 +22,13 @@ import tempfile
 import time
 from pathlib import Path
 
+from iriskey.bench.media import count_video_packets
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import owned_camera
 from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.core.bus import FrameBus
-from iriskey.core.sealed import DataKey, copy_plain
+from iriskey.core.sealed import DataKey
 from iriskey.sinks.burst import RawBurstRecorder
 from iriskey.sinks.datadir import DataDir
 from iriskey.sinks.video import VideoRecorder
@@ -41,28 +42,6 @@ def _run(args: list[str]) -> str:
         return ""
     out = subprocess.run([exe, *args[1:]], capture_output=True, text=True, check=False)  # noqa: S603
     return out.stdout.strip()
-
-
-def _video_packets(path: Path, key: DataKey) -> int | None:
-    """Packets in the sealed video: decrypted into ffprobe's stdin, never onto the card."""
-    exe = shutil.which("ffprobe")
-    if exe is None:
-        return None
-    args = "-v error -select_streams v:0 -count_packets -show_entries"
-    args += " stream=nb_read_packets -of csv=p=0 -f mpegts -i pipe:0"
-    proc = subprocess.Popen(  # noqa: S603 - fixed tool, our own data on stdin
-        [exe, *args.split()], stdin=subprocess.PIPE, stdout=subprocess.PIPE
-    )
-    assert proc.stdin is not None  # noqa: S101
-    try:
-        copy_plain(path, key, proc.stdin)
-    except BrokenPipeError:
-        pass
-    finally:
-        proc.stdin.close()
-    text = proc.communicate(timeout=600)[0].decode()
-    first = next((line for line in text.splitlines() if line.strip()), "")
-    return int(first) if first.strip().isdigit() else None  # MPEG-TS: printed per program
 
 
 def _rss_mb() -> float:
@@ -134,7 +113,7 @@ def main() -> int:
             "video": {
                 "seconds": round(result.seconds, 1) if result else None,
                 "mb": round(result.size_bytes / 1e6, 1) if result else None,
-                "packets": _video_packets(video_path, key),
+                "packets": count_video_packets(video_path, key),
                 "stopped_by": result.stopped_by if result else None,
             },
             "bursts": bursts,

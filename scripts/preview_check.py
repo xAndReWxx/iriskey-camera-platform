@@ -33,7 +33,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from iriskey.core.sealed import load_secret_file
+from iriskey.core.secret_file import load_secret_file
 from iriskey.sinks.preview_auth import client_handshake
 
 TS_PACKET = 188

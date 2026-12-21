@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from iriskey.app.config import load_config
 
@@ -57,6 +58,17 @@ def judge(listening: set[str], peers: set[str], preview: str | None) -> list[str
     return problems
 
 
+def _global(extra: list[str]) -> list[str]:
+    """``--config FILE`` goes before the command."""
+    i = extra.index("--config") if "--config" in extra else -1
+    return extra[i : i + 2] if i >= 0 else []
+
+
+def _local(extra: list[str]) -> list[str]:
+    i = extra.index("--config") if "--config" in extra else -1
+    return extra[:i] + extra[i + 2 :] if i >= 0 else list(extra)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seconds", type=float, default=20.0)
@@ -67,10 +79,12 @@ def main(argv: list[str] | None = None) -> int:
     if ss is None:
         print("network_check: 'ss' not found (Pi only)", file=sys.stderr)
         return 2
-    config = load_config(None)
+    config_arg = next((extra[i + 1] for i, a in enumerate(extra[:-1]) if a == "--config"), None)
+    config = load_config(Path(config_arg) if config_arg else None)
     preview = f"{config.preview.host}:{config.preview.port}" if "--preview" in extra else None
     child = subprocess.Popen(  # noqa: S603 - our own module, fixed arguments
-        [sys.executable, "-m", "iriskey", "run", "--seconds", str(args.seconds), *extra],
+        [sys.executable, "-m", "iriskey", *_global(extra), "run", "--seconds", str(args.seconds)]
+        + _local(extra),
         stdout=subprocess.DEVNULL,
     )
     listening: set[str] = set()
