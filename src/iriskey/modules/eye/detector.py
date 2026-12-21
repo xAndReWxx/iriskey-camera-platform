@@ -395,6 +395,9 @@ class PupilDetector:
     ) -> PupilResult | None:
         r = max(r, self.min_d / 2)
         h, w = y.shape
+        values = (cx, cy, r, pupil_level, dark_level)
+        if not all(math.isfinite(v) for v in values) or not (0 <= cx < w and 0 <= cy < h):
+            return None  # a first ellipse centred outside the image (ISSUE-055)
         span_in, span_out = 0.5 * r, 0.6 * r + 6
         x0, y0 = max(0, int(cx - r - span_out - 4)), max(0, int(cy - r - span_out - 4))
         x1, y1 = min(w, int(cx + r + span_out + 5)), min(h, int(cy + r + span_out + 5))

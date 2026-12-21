@@ -274,3 +274,13 @@ def test_diagnose_uses_the_roi_in_frame_coordinates() -> None:
     d = PupilDetector(roi=(800, 200, 1400, 700)).diagnose(img)
     assert d.stage == "found" and d.candidate is not None
     assert abs(d.candidate.x - 1100) < 28 and abs(d.result.cx - 1100) < 1.0  # type: ignore[union-attr]
+
+
+def test_a_first_ellipse_outside_the_image_gives_none() -> None:
+    """ISSUE-055 (replay of a real eye, Pi): a first ellipse centred outside the image
+    (window search) crashed the ray stage with an empty region."""
+    img, _ = make_eye(EyeParams())
+    from iriskey.modules.eye.detector import FirstEllipse
+
+    for cx, cy in [(-40.0, 100.0), (2000.0, 100.0), (100.0, -5.0), (math.nan, 10.0)]:
+        assert DET.fit_rays(img, FirstEllipse(cx, cy, 30.0, 20.0, 30.0)) is None
