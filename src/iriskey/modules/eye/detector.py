@@ -174,7 +174,9 @@ class PupilDetector:
         one, so ``detect`` tries them in order and a false one fails at stage 2/3."""
         # Every COARSE-th pixel (a view, no copy): the box filters below average the
         # noise, so an area-average reduction (3 ms on the Pi) is not needed.
-        small = y[COARSE // 2 :: COARSE, COARSE // 2 :: COARSE].astype(np.float32)
+        # uint8 throughout (blur, min/max, saturating subtract): 4x less memory traffic
+        # than float on the Pi; a negative score saturates at 0 (never a candidate).
+        small = np.ascontiguousarray(y[COARSE // 2 :: COARSE, COARSE // 2 :: COARSE])
         sh, sw = small.shape
         found: list[tuple[float, int, int, float, float, float]] = []
         reduced: dict[int, np.ndarray] = {1: small}
@@ -198,11 +200,13 @@ class PupilDetector:
             core = level[o : wh - o, o : ww - o]
             shifts = [(-o, 0), (o, 0), (0, -o), (0, o), (-od, -od), (od, -od), (-od, od), (od, od)]
             low1 = level[o - o : wh - o - o, o : ww - o].copy()  # first shift (-o, 0)
-            low2 = np.full_like(low1, np.inf)
+            low2 = np.full_like(low1, 255)
+            tmp = np.empty_like(low1)
             for dy, dx in shifts[1:]:
                 side = level[o + dy : wh - o + dy, o + dx : ww - o + dx]
-                cv2.min(low2, cv2.max(low1, side), dst=low2)
-                cv2.min(low1, side, dst=low1)
+                np.maximum(low1, side, out=tmp)
+                np.minimum(low2, tmp, out=low2)
+                np.minimum(low1, side, out=low1)
             _, top, _, loc = cv2.minMaxLoc(cv2.subtract(low2, core))
             c, sur = float(core[loc[1], loc[0]]), float(low2[loc[1], loc[0]])
             cx = min(sw - 1, (loc[0] + o) * f + f // 2)
