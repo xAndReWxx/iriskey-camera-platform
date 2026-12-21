@@ -32,6 +32,9 @@ def test_restart_policy_is_the_a14_contract() -> None:
     assert "SIGKILL" in prevent  # A30
     assert s["StartLimitBurst"] == ["5"] and s["StartLimitIntervalSec"] == ["300"]
     assert s["SuccessExitStatus"] == ["129 130 143"]
+    from iriskey.app.exit_codes import RESTART_CODES
+
+    assert not {str(c) for c in RESTART_CODES} & set(prevent)  # camera errors restart
 
 
 def test_the_camera_is_never_stopped_with_sigkill() -> None:
@@ -47,6 +50,7 @@ def test_the_service_is_sandboxed_and_private() -> None:
         "ProtectSystem": "strict",
         "PrivateTmp": "yes",
         "LimitCORE": "0",
+        "MemorySwapMax": "0",
         "UMask": "0077",
         "DevicePolicy": "closed",
         "CapabilityBoundingSet": "",

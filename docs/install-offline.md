@@ -11,11 +11,13 @@ Picamera2 and PyYAML (`docs/setup-pi.md`); only the pip packages in
 
 ```
 python -m pip download --only-binary=:all: --platform manylinux2014_aarch64 --platform manylinux_2_28_aarch64 --python-version 3.13 --implementation cp -r requirements.lock -d wheelhouse
-python -m pip wheel --no-deps -w wheelhouse .
 ```
 
-Check the hashes in `requirements.lock` are honoured (pip checks them when the lock has
-`--hash` lines) and copy the folder to the Pi: `scp -r wheelhouse <pi-user>@<pi-host>:~/`.
+(Only the pip packages: today these are the dev tools in `requirements.lock`; the
+runtime packages numpy, OpenCV, SciPy, Picamera2, PyYAML and cryptography come from apt.
+The lock has no `--hash` lines yet: making a hashed runtime lock is open, ISSUE-065.)
+
+Copy the folder to the Pi: `scp -r wheelhouse <pi-user>@<pi-host>:~/`.
 
 ## 2. On the Pi (no internet needed)
 
@@ -23,18 +25,25 @@ Check the hashes in `requirements.lock` are honoured (pip checks them when the l
 cd ~/iriskey-camera-platform
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install --no-index --find-links ~/wheelhouse -r requirements.lock
-.venv/bin/pip install --no-index --find-links ~/wheelhouse --no-deps iriskey
+.venv/bin/pip install --no-index --no-deps -e .
 .venv/bin/python -m iriskey.envcheck
 .venv/bin/python -m iriskey init-keys
 ```
 
-Back up `~/.config/iriskey/data.key` off the Pi (without it no recording or template
-can be read).
+Install **editable from the checkout** (`-e .`): the camera profiles and the default
+config are found next to the source (`config/`); a normal wheel install cannot find
+them (ISSUE-065). Back up `~/.config/iriskey/data.key` off the Pi (without it no
+recording or template can be read).
 
 ## 3. Service (needs sudo; P10-T1)
 
 1. Fill the placeholders in `deploy/systemd/iriskey.service` (`<service-user>`,
    `<pi-project-path>`, `<home>`) in a **local copy** (never commit real values).
+   **`<service-user>` must be the login user who ran `init-keys`** and owns
+   `~/iriskey-data`: the keys, the data root and the camera lock all belong to one user
+   (a different service user cannot read the keys, and `delete-subject` run as you
+   would look in your own data folder). Before the first start create the state folder:
+   `mkdir -p -m 700 ~/.local/state/iriskey` (the unit needs it to exist).
 2. Install: copy it to `/etc/systemd/system/iriskey.service`, then
    `sudo systemctl daemon-reload` and `sudo systemctl enable --now iriskey`.
 3. Check the sandbox: `systemd-analyze security iriskey.service` (target: "OK" or
@@ -42,9 +51,9 @@ can be read).
 4. Check the restart policy (A14) without a person in front of the camera: unplugging
    the camera needs power off (AGENTS.md rule 8), so use the simulated camera loss in
    the tests instead; `journalctl -u iriskey -f` shows the events.
-5. Optional log rotation for a JSONL event file: copy `deploy/logrotate/iriskey` to
-   `/etc/logrotate.d/` with the placeholders filled.
-6. Optional journald limits: `SystemMaxUse=200M` in `/etc/systemd/journald.conf`.
+5. Events go to the journal (stdout). Optional journald limits: `SystemMaxUse=200M` in
+   `/etc/systemd/journald.conf`. `deploy/logrotate/iriskey` is for a JSONL event file,
+   which the app does not write yet (no config key): skip it for now.
 
 ## 4. Before running with a person
 

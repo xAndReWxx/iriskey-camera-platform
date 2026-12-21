@@ -1,6 +1,9 @@
 # IrisKey camera platform: systemd service (Sprint 13, P10-T1). WRITTEN, NOT INSTALLED.
 # Installing needs sudo: the user does it (docs/install-offline.md). Values in <...>
 # are placeholders for the user's own (LOCAL.md); never commit real ones.
+# <service-user> must be the login user who ran init-keys and owns ~/iriskey-data
+# (keys, data root and camera lock belong to one user). The package must be installed
+# editable from the checkout (pip install -e .): config/ is found next to the source.
 #
 # Restart policy = A14 (app/exit_codes.py): restart after a camera error (3) and native
 # crashes; never after a bug (1), usage/config (2) or storage (4), never after an
@@ -23,6 +26,8 @@ SupplementaryGroups=video gpio
 WorkingDirectory=<pi-project-path>
 ExecStart=<pi-project-path>/.venv/bin/python -m iriskey run --config <pi-project-path>/config/iriskey.yaml
 Environment=PYTHONUNBUFFERED=1
+# lgpio writes notification files in its working dir; keep them in the private /tmp
+Environment=LG_WD=/tmp
 
 # --- restart policy (A14, A30) ---
 Restart=on-failure
@@ -38,8 +43,9 @@ KillMode=mixed
 TimeoutStopSec=30
 SendSIGKILL=no
 
-# --- no core dumps of frames in memory (ISSUE-050) ---
+# --- no frames on the card through core dumps or swap (ISSUE-050) ---
 LimitCORE=0
+MemorySwapMax=0
 
 # --- sandbox ---
 NoNewPrivileges=yes

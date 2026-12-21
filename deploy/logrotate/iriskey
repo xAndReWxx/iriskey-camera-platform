@@ -2,7 +2,8 @@
 # /etc/logrotate.d/iriskey with sudo). Events hold no images, templates or names
 # (gate S9), but they are still kept private (0600) and short.
 # The service writes events to stdout (journald); this file is for the optional JSONL
-# sink (sinks/jsonl.py) in the data dir's sibling folder <home>/iriskey-logs.
+# sink (sinks/jsonl.py) in <home>/iriskey-logs. NOT USED YET: no config key turns the
+# JSONL file on, and the unit would need a ReadWritePaths entry for it (ISSUE-065).
 <home>/iriskey-logs/*.jsonl {
     daily
     rotate 14
@@ -12,6 +13,5 @@
     compress
     delaycompress
     copytruncate
-    create 0600 <service-user> <service-user>
     su <service-user> <service-user>
 }

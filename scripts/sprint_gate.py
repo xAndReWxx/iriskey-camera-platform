@@ -437,7 +437,7 @@ def check_s5(data_dir: Path, on_pi: bool | None = None) -> Result:
     return Result(
         "S5",
         "PASS",
-        f"{redact_home(str(data_dir))}: dirs 0700, files 0600 (owner check from Sprint 13)",
+        f"{redact_home(str(data_dir))}: dirs 0700, files 0600 (modes only; owner not checked)",
     )
 
 
@@ -1036,6 +1036,8 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
             SPRINT13_EXTRAS,
         ):
             results += [extra_tests(root, c, w, n) for c, (w, n) in extras.items()]
+        results.append(extra_preview_port(root))  # A13: loopback only (Pi)
+        results += [extra_ssh_password(), extra_stray_keys(Path.home())]
         results.append(extra_safety_docs(root))
         results.append(extra_hardening_docs(root))
         results.append(extra_no_process_kills(root))

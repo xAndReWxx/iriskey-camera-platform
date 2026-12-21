@@ -44,8 +44,9 @@ preview to a laptop, event consumers. The platform **reports**; it never opens a
 | T8 | Elevation of privilege | non-root service user, systemd sandbox (`deploy/systemd`) | not installed yet; `systemd-analyze security` score to record |
 | T9 | Eye injury from IR | software interlock (A23) + required hardware time limit (ISSUE-059) + approved exposure document pinned in code | no IR hardware yet; the calculation is a template |
 | T10 | Seizure risk from the LED | < 3 Hz hard limit per pin, on-fraction and session caps (A28) | LED stays on after `kill -9` without a hardware limit |
-| T11 | Supply chain | pinned pip lock with pip-audit (S2); offline wheelhouse | apt packages not audited (ISSUE-013) |
+| T11 | Supply chain | pip-audit on the pip lock (S2); offline wheelhouse; runtime packages from apt | apt packages not audited (ISSUE-013); the lock has no hashes (ISSUE-065) |
 | T12 | Wrong person deleted / data kept | `delete-subject` dry run first, refused while the camera is owned | supervisor back-off window (ISSUE-051) |
+| T13 | Restored files: a deleted template (or a deleted subject's templates under a reused code) copied back from an old card image still authenticates | **never reuse a subject code** (procedure, A19) | per-subject seal generation not built (ISSUE-065) |
 
 ## 4. Not covered
 
