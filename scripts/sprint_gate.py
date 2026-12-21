@@ -825,6 +825,30 @@ SPRINT9_EXTRAS = {
 }
 
 
+TPL_TESTS = "tests/unit/test_templates.py"
+SPRINT10_EXTRAS = {
+    "X10-templates": (
+        "templates sealed (no plaintext), forged/moved/other-key refused, deleted with the subject",
+        [
+            f"{TPL_TESTS}::test_a_template_is_sealed_on_disk",
+            f"{TPL_TESTS}::test_a_store_needs_a_key_and_a_subject_folder",
+            f"{TPL_TESTS}::test_a_template_moved_to_another_subject_is_refused",
+            f"{TPL_TESTS}::test_a_forged_or_damaged_template_is_refused",
+            f"{TPL_TESTS}::test_another_key_can_not_open_templates",
+            f"{TPL_TESTS}::test_delete_subject_removes_its_templates",
+        ],
+    ),
+    "X10-no-score-list": (
+        "results/events never expose the gallery score list",
+        [f"{TPL_TESTS}::test_results_carry_no_score_list_and_pass_the_event_schema"],
+    ),
+    "X10-enrol-quality": (
+        "enrolment requires passing quality",
+        [f"{TPL_TESTS}::test_enrolment_requires_passing_quality"],
+    ),
+}
+
+
 def extra_print_and_screen_tests() -> Result:
     """Plan gate extra: printed-iris and screen tests need real images (after IR)."""
     return Result(
@@ -895,6 +919,8 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT8_EXTRAS.items()]
         results.append(extra_safety_docs(root))
         results.append(extra_no_process_kills(root))  # the interlock signals no process
+    if sprint == 10:
+        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT10_EXTRAS.items()]
     if sprint == 9:
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT9_EXTRAS.items()]
         results.append(extra_print_and_screen_tests())
