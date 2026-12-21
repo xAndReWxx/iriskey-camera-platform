@@ -34,7 +34,7 @@ def _pct(values: list[float], digits: int = 1) -> dict[str, float | None]:
     return {f"p{q}": round(float(np.percentile(a, q)), digits) for q in (5, 50, 95)}
 
 
-def diagnose(source: FileReplaySource, every: int) -> dict[str, object]:
+def diagnose(source: FileReplaySource, every: int, window: int = 0) -> dict[str, object]:
     d = det.PupilDetector()
     stages: Counter[str] = Counter()
     coarse, first_contrast, spots_x, spots_y, sharp, cover = [], [], [], [], [], []
@@ -47,6 +47,11 @@ def diagnose(source: FileReplaySource, every: int) -> dict[str, object]:
         if (n - 1) % every:
             continue
         y = frame.pixels
+        if window:  # only the middle of the frame (where the user aimed the eye)
+            h, w = y.shape
+            y = y[
+                max(0, h // 2 - window) : h // 2 + window, max(0, w // 2 - window) : w // 2 + window
+            ]
         for key, q in zip(levels, (1, 5, 50, 95, 99), strict=True):
             levels[key].append(float(np.percentile(y[::4, ::4], q)))
         small = y[det.COARSE // 2 :: det.COARSE, det.COARSE // 2 :: det.COARSE]
@@ -105,13 +110,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("recordings", nargs="+", type=Path)
     parser.add_argument("--every", type=int, default=5)
+    parser.add_argument("--window", type=int, default=0, help="half size of a centre crop (px)")
     parser.add_argument("--config", type=Path)
     args = parser.parse_args(argv)
     key = DataKey.load(load_config(args.config).data_key_path)
     for rec in args.recordings:
         with FileReplaySource(rec.expanduser(), key=key) as source:
-            report = diagnose(source, max(1, args.every))
-        print(json.dumps({"recording": rec.name, **report}))
+            report = diagnose(source, max(1, args.every), max(0, args.window))
+        print(json.dumps({"recording": rec.name, "window": args.window, **report}))
     return 0
 
 
