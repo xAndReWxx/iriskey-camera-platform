@@ -168,7 +168,7 @@ def test_after_a_loss_the_old_window_is_forgotten() -> None:
 def test_a_blink_searches_the_whole_frame_only_every_nth_missed_frame() -> None:
     """Sprint 7 follow-up: on the real eye every missed frame searched everything and
     took ~35-60 ms on the Pi. During a short miss run the full search is rationed."""
-    tracker = PupilTracker(PupilDetector(), SCALE, fps=FPS, max_blink_ms=500.0)
+    tracker = PupilTracker(PupilDetector(), SCALE, fps=FPS, max_blink_ms=500.0, full_search_every=4)
     open_eye, _ = make_eye(EyeParams())
     closed, _ = make_eye(EyeParams(upper_lid=60.0))
     tracker.update(0, 0, open_eye)

@@ -61,7 +61,7 @@ class PupilTracker:
         fps: float,
         max_blink_ms: float = 500.0,
         occluded_below: float = 0.85,
-        full_search_every: int = 4,
+        full_search_every: int = 2,
         window_candidates: int = 3,
     ) -> None:
         if fps <= 0 or max_blink_ms <= 0:
