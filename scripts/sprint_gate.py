@@ -884,6 +884,46 @@ SPRINT11_EXTRAS = {
 }
 
 
+SIG_TESTS = "tests/unit/test_signed_events.py"
+FLOW_TESTS = "tests/replay/test_verify_flow.py"
+SPRINT12_EXTRAS = {
+    "X12-signed": (
+        "events HMAC-signed; any change breaks the signature",
+        [
+            f"{SIG_TESTS}::test_events_are_signed_and_any_change_breaks_the_signature",
+            f"{SIG_TESTS}::test_the_cli_signs_when_the_events_key_exists",
+        ],
+    ),
+    "X12-consumer": (
+        "consumer refuses forged/unsigned/duplicate/stale events; imports nothing from core; "
+        "no door logic",
+        [
+            f"{SIG_TESTS}::test_the_consumer_accepts_signed_events_once",
+            f"{SIG_TESTS}::test_the_consumer_refuses_forged_unsigned_stale_and_reordered_events",
+            f"{SIG_TESTS}::test_the_consumer_imports_nothing_from_iriskey",
+            f"{SIG_TESTS}::test_the_consumer_has_no_door_logic",
+        ],
+    ),
+    "X12-abuse-replay": (
+        "replay abuse: no light reflex (print/screen) refused, wrong person no match",
+        [
+            f"{FLOW_TESTS}::test_no_light_reflex_is_refused_even_for_the_right_iris",
+            f"{FLOW_TESTS}::test_a_live_impostor_does_not_match",
+            f"{FLOW_TESTS}::test_without_a_calibration_nothing_matches",
+        ],
+    ),
+}
+
+
+def extra_abuse_hardware() -> Result:
+    return Result(
+        "X12-abuse-hw",
+        "INFO",
+        "print, screen and covered-camera tests on hardware not run: need IR, the LED and a "
+        "PLR calibration (docs/todo-for-user.md)",
+    )
+
+
 def extra_print_and_screen_tests() -> Result:
     """Plan gate extra: printed-iris and screen tests need real images (after IR)."""
     return Result(
@@ -954,6 +994,10 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT8_EXTRAS.items()]
         results.append(extra_safety_docs(root))
         results.append(extra_no_process_kills(root))  # the interlock signals no process
+    if sprint == 12:
+        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT12_EXTRAS.items()]
+        results.append(extra_abuse_hardware())
+        results.append(extra_no_process_kills(root))
     if sprint == 11:
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT11_EXTRAS.items()]
         results.append(extra_no_process_kills(root))

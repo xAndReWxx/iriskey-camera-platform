@@ -58,3 +58,12 @@ off or delete them when done.
   target (script written with the wiring).
 - [ ] PLR recordings for calibration: protocol in `docs/reports/p8-t3-plan.md` (your own
   eye first, manual exposure, consent; others only after ethics approval).
+
+## Sprint 12 (branch `sprint12/p9`): integration (synthetic replay)
+
+- [ ] Review and approve Sprint 12 (A29 signed events and PLR attempt sequence).
+- [ ] On the Pi, create the events key: `.venv/bin/python -m iriskey init-keys` (creates
+  only missing keys; then events are signed). Copy `~/.config/iriskey/events.key` to a
+  consumer over SSH only if you run one; never commit it.
+- [ ] After IR, LED and PLR calibration: hardware abuse tests (printed iris, phone screen,
+  covered camera, wrong person) with the verify flow.
