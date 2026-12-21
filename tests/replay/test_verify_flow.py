@@ -115,7 +115,13 @@ def test_a_live_genuine_attempt_matches(setup) -> None:  # type: ignore[no-untyp
     assert out.verify.decision == "match"
     assert out.pupil_found == out.frames
     assert [e[0] for e in events] == ["liveness_result", "verify_result"]
-    assert events[1][1] == {"decision": "match", "reason": "", "templates": 1}
+    assert events[1][1] == {
+        "decision": "match",
+        "reason": "",
+        "templates": 1,
+        "attempt_id": "",
+        "input": "replay",
+    }
 
 
 def test_no_light_reflex_is_refused_even_for_the_right_iris(setup) -> None:  # type: ignore[no-untyped-def]
@@ -143,3 +149,29 @@ def test_events_of_the_flow_pass_the_schema(setup) -> None:  # type: ignore[no-u
     _, events = _run(setup, "live")
     for name, fields in events:
         assert check_payload(name, fields) == fields  # scalars only, known fields
+
+
+def test_a_print_shown_before_the_baseline_can_not_become_the_probe(setup) -> None:  # type: ignore[no-untyped-def]
+    """Code review: a print of the enrolled iris early, then a live impostor eye with a
+    real reflex: the probe must come from the baseline, tracked up to the flash."""
+    gallery, _key, _ = setup
+    early = [f for f in _frames(7, None, start=-2.0, end=-0.6)]  # the print (no reflex)
+    live = [f for f in _frames(8, PlrParams(bpd=5.0, ca=1.2), start=-0.6, end=4.3)]
+    frames = [
+        Frame(index=i, sensor_ts_ns=f.sensor_ts_ns, pixels=f.pixels)
+        for i, f in enumerate([*early, *live])
+    ]
+    out = VerifyFlow(gallery, SPEC, CAL, SCALE, FPS).run(iter(frames), ONSET, "s001")
+    assert out.verify.decision != "match"
+
+
+def test_dropped_frames_invalidate_the_attempt(setup) -> None:  # type: ignore[no-untyped-def]
+    gallery, key, recordings = setup
+    flow = VerifyFlow(gallery, SPEC, CAL, SCALE, FPS)
+    with FileReplaySource(recordings["live"], key=key) as source:
+        out = flow.run(source, ONSET, "s001", dropped_frames=2)
+    assert out.liveness.decision == "invalid" and out.verify.reason == "liveness"
+    with FileReplaySource(recordings["live"], key=key) as source:
+        frames = [f for f in source if f.index != 40]  # a hole in the indices
+    out = flow.run(iter(frames), ONSET, "s001")
+    assert out.liveness.decision == "invalid"

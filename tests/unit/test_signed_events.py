@@ -73,8 +73,23 @@ def test_the_consumer_refuses_forged_unsigned_stale_and_reordered_events() -> No
     later = dt.datetime.now(dt.UTC) + dt.timedelta(seconds=120)
     assert c.check(_events(1)[0], now=later) == (False, "stale")
     first, second = _events(2)
-    assert c.check(second)[0] and c.check(first) == (False, "stale")  # mono went back
-    for junk in ["", "{", "[]", '{"schema": "x"}', "x" * 70_000, json.dumps({"schema": None})]:
+    assert c.check(second)[0] and c.check(first)[0]  # small reordering is allowed
+    old = json.loads(_events(1)[0])
+    c2 = cons.Consumer(KEY)
+    newer = dict(old, event_id="f" * 32, ts_mono_ns=old["ts_mono_ns"] + 60 * 10**9)
+    newer["sig"] = sign(newer, KEY)
+    assert c2.check(json.dumps(newer))[0]
+    assert c2.check(json.dumps(old)) == (False, "stale")  # a minute behind its run
+    for junk in [
+        "",
+        "{",
+        "[]",
+        '{"schema": "x"}',
+        "x" * 70_000,
+        json.dumps({"schema": None}),
+        '{"schema": "iriskey.event/v1", "sig": "\u00e9"}',  # non-ASCII sig: no crash
+        '{"schema": "iriskey.event/v1", "n": ' + "9" * 5000 + "}",  # huge integer
+    ]:
         assert c.check(junk)[0] is False
 
 
@@ -124,3 +139,27 @@ def test_the_cli_signs_when_the_events_key_exists(tmp_path: Path) -> None:
     signed = _signed_writer(plain, config)
     assert signed.sign_key == load_secret_file(keys / "events.key")
     assert sign({"a": 1}, signed.sign_key) != sign({"a": 2}, signed.sign_key)
+
+
+def test_real_bus_output_with_both_lanes_passes_the_consumer() -> None:
+    """Code review: the bus delivers its two lanes out of stamp order."""
+    from iriskey.core.events import EventBus, StreamSink
+
+    out = io.StringIO()
+    writer = EventWriter(out, source="iriskey-run", sign_key=KEY)
+    bus = EventBus([StreamSink(writer)], source="iriskey-run", run_id=writer.run_id, sign_key=KEY)
+    bus.register("frame_stats", frozenset({"mean"}))
+    for i in range(50):
+        bus.publish("frame_stats", module="frame_stats", mean=float(i))
+        if i % 10 == 0:
+            bus.publish("events_dropped", count=i)
+    bus.close(2.0)
+    c = cons.Consumer(KEY)
+    results = [c.check(line) for line in out.getvalue().splitlines()]
+    assert results and all(ok for ok, _ in results), results
+
+
+def test_signature_check_refuses_non_hex() -> None:
+    record = json.loads(_events(1)[0])
+    record["sig"] = "é" * 64
+    assert not verify_signature(record, KEY)

@@ -405,7 +405,13 @@ def test_looking_up_subjects_creates_no_folder(data: DataDir) -> None:
 def test_the_biometric_events_are_in_the_schema() -> None:
     from iriskey.core.events import EVENT_FIELDS, EventError, check_payload
 
-    assert EVENT_FIELDS["verify_result"] == {"decision", "reason", "templates"}
+    assert EVENT_FIELDS["verify_result"] == {
+        "decision",
+        "reason",
+        "templates",
+        "attempt_id",
+        "input",
+    }
     check_payload("verify_result", {"decision": "match", "reason": "", "templates": 2})
     with pytest.raises(EventError):
         check_payload("verify_result", {"best_hd": 0.2})  # never a distance

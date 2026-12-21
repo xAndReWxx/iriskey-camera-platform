@@ -10,7 +10,9 @@
 
 Schema v1 (``docs/events.md``): every ``event_type`` declares its payload fields in
 ``EVENT_FIELDS``; unknown event types and unknown fields are refused. A new event type
-is one new entry there: the envelope never changes. Values are scalars only (str, int,
+is one new entry there. The envelope keeps its keys; within v1 only **optional**
+envelope keys may be added (``sig``, Sprint 12, A29) and consumers ignore keys they do
+not know. Values are scalars only (str, int,
 float, bool, None), finite, and text is short and printable: arrays, bytes, lists,
 dicts and long strings are refused, so no image, template (IrisCode) or frame data can
 leave in an event (rule 6, gate S9). Only ``error`` texts are cut instead of refused.
@@ -101,11 +103,11 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     "events_dropped": frozenset({"count"}),
     # Sprint 10 (A26): biometric outcomes. Decision and counts only: never a distance,
     # a score list, a template or a subject code.
-    "verify_result": frozenset({"decision", "reason", "templates"}),
+    "verify_result": frozenset({"decision", "reason", "templates", "attempt_id", "input"}),
     "identify_result": frozenset({"identified", "skipped"}),
     "gallery_error": frozenset({"damaged", "stale_format"}),
     # Sprint 12: PLR liveness of one attempt (A28): decision and reason names only.
-    "liveness_result": frozenset({"decision", "reasons"}),
+    "liveness_result": frozenset({"decision", "reasons", "attempt_id", "input"}),
     # Sprint 8/11 (A23, A28): IR interlock and PLR stimulus, core lane (never dropped
     # behind module data). Onset times are not events (ts_mono_ns is publish time).
     "ir_on": frozenset({"seconds"}),
@@ -189,7 +191,7 @@ def sign(record: Mapping[str, object], key: bytes) -> str:
 
 def verify_signature(record: Mapping[str, object], key: bytes) -> bool:
     sig = record.get("sig")
-    if not isinstance(sig, str) or len(sig) != 64:
+    if not isinstance(sig, str) or not re.fullmatch(r"[0-9a-f]{64}", sig):
         return False
     try:
         expected = sign(record, key)
