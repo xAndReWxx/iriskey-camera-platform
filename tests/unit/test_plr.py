@@ -27,8 +27,12 @@ LED = 27
 
 @pytest.fixture(autouse=True)
 def _no_leaked_claims() -> None:
+    import iriskey.stimulus.controller as ctl
+
+    ctl._HISTORY.clear()  # per-pin history lives for the process; tests start clean
     yield
     port._CLAIMED.clear()
+    ctl._HISTORY.clear()
 
 
 class Clock:
@@ -137,10 +141,11 @@ def test_session_and_on_fraction_limits() -> None:
 def test_the_limits_are_not_configurable() -> None:
     import inspect
 
-    sig = inspect.signature(build_stimulus)
-    assert set(sig.parameters) == {"backend", "pin", "on_event", "clock_ns"}
-    sig = inspect.signature(StimulusController)
-    assert set(sig.parameters) == {"output", "on_event", "clock_ns"}
+    limits = {"FLASH_MAX_S", "MIN_ONSET_INTERVAL_S", "MAX_FLASHES", "MAX_ON_FRACTION"}
+    for fn in (build_stimulus, StimulusController):
+        names = set(inspect.signature(fn).parameters)
+        assert names <= {"backend", "pin", "output", "on_event", "results", "clock_ns"}
+        assert not {n.lower() for n in limits} & names
 
 
 def test_a_gpio_error_stops_the_stimulus_for_good() -> None:
@@ -150,7 +155,8 @@ def test_a_gpio_error_stops_the_stimulus_for_good() -> None:
     s.flash(0.5)
     gpio.fail_write = True
     s.off()
-    assert s.state == "stopped" and ("stimulus_fault", {"reason": "off_write"}) in events
+    assert s.state == "stopped"
+    assert _wait(lambda: ("stimulus_fault", {"reason": "off_write"}) in events)
     gpio.fail_write = False
     with pytest.raises(StimulusError):
         s.flash(0.1)
@@ -277,12 +283,16 @@ def test_without_a_calibration_liveness_never_passes() -> None:
     assert evaluate(None, None).decision == "invalid"
 
 
+WINDOW = (0, 10**12)
+
+
 def test_rules_with_a_test_calibration() -> None:
     cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/test.md")
-    assert evaluate(_feat(), cal).passed
-    flat = evaluate(_feat(ca=0.0), cal)
+    assert evaluate(_feat(), cal, WINDOW).passed
+    assert evaluate(_feat(), cal).decision == "invalid"  # no frame window: not bound
+    flat = evaluate(_feat(ca=0.0), cal, WINDOW)
     assert flat.decision == "not_live" and "no_constriction" in flat.reasons
-    late = evaluate(_feat(l0=0.9), cal)
+    late = evaluate(_feat(l0=0.9), cal, WINDOW)
     assert "latency" in late.reasons
     assert set(late.event_fields()) == {"decision", "reasons"}
 
@@ -365,3 +375,101 @@ def test_the_led_is_off_when_the_process_ends(tmp_path, mode: str) -> None:  # t
     proc.wait(timeout=10)
     lines = levels.read_text().split()
     assert lines[:2] == ["0", "1"] and lines[-2:] == ["0", "released"]
+
+
+# --- Sprint 11 review fixes ----------------------------------------------------------------
+
+
+def test_the_rate_limit_holds_across_rebuilt_controllers() -> None:
+    """Code review: build/flash/close loops started with an empty history."""
+    gpio = FakeGpio()
+    s = build_stimulus(gpio)
+    s.flash(0.02)
+    s.close()
+    again = build_stimulus(gpio)
+    try:
+        with pytest.raises(StimulusError, match="rate"):
+            again.flash(0.02)
+    finally:
+        again.close()
+
+
+def test_a_blocking_event_sink_never_keeps_the_led_on() -> None:
+    release = threading.Event()
+    gpio = FakeGpio()
+    s = build_stimulus(gpio, on_event=lambda n, f: release.wait(10))
+    try:
+        s.flash(0.1)
+        assert _wait(lambda: not s.is_on, timeout=1.0)
+        assert gpio.levels[LED] is False and gpio.on_time_s(LED) < 0.3
+    finally:
+        release.set()
+        s.close()
+
+
+def test_onsets_go_to_the_results_channel() -> None:
+    from iriskey.core.results import ResultsChannel
+
+    results = ResultsChannel()
+    results.lane("stimulus_onset")
+    s = build_stimulus(FakeGpio(), results=results)
+    try:
+        onset = s.flash(0.05)
+        assert results.drain("stimulus_onset") == [(onset, 50)]
+    finally:
+        s.close()
+
+
+def test_nan_features_never_pass() -> None:
+    from iriskey.vision.plr import PlrFeatures
+
+    cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/t.md")
+    nan = float("nan")
+    for f in (
+        PlrFeatures(5.0, nan, nan, 0.3, nan, None, nan),
+        PlrFeatures(5.0, 1.0, 0.2, None, 3.0, 1.0, 1.0),
+        PlrFeatures(5.0, 1.0, 0.2, 0.3, float("inf"), 1.0, 1.0),
+    ):
+        assert evaluate(f, cal, WINDOW).decision == "invalid"
+
+
+def test_a_hand_made_live_result_does_not_pass() -> None:
+    from iriskey.vision.liveness import LivenessResult
+
+    assert not LivenessResult("live", (), WINDOW).passed  # not from evaluate()
+    with pytest.raises(ValueError):
+        LivenessResult("alive", ())
+    with pytest.raises(ValueError):
+        LivenessResult("live", ("latency",))
+
+
+@pytest.mark.parametrize("fps", [30.0, 60.0])
+def test_a_lone_glitch_between_missing_frames_does_not_fake_a_reflex(fps: float) -> None:
+    p = PlrParams(ca=0.0, fps=fps, seed=7)
+    ts, d, _ = make_plr(p)
+    d = list(d)
+    k = next(i for i, t in enumerate(ts) if t - p.onset_ns > 0.3e9)
+    d[k] = 1.5  # one bad detection at 0.3 s ...
+    d[k - 1] = d[k + 1] = None  # ... with the frames around it lost
+    f = features(ts, d, p.onset_ns)
+    assert f.ca < 0.1
+
+
+def test_slow_frames_or_a_gap_in_the_response_invalidate_the_attempt() -> None:
+    slow = PlrParams(fps=20.0)
+    ts, d, _ = make_plr(slow)
+    with pytest.raises(PlrError, match="slower"):
+        features(ts, d, slow.onset_ns)
+    p = PlrParams(blinks=((0.2, 0.2),))  # 0.2 s gap right where LAT is measured
+    ts, d, _ = make_plr(p)
+    with pytest.raises(PlrError, match="response"):
+        features(ts, d, p.onset_ns)
+
+
+def test_timestamps_must_be_integers_and_the_offset_shifts_the_onset() -> None:
+    p = PlrParams()
+    ts, d, truth = make_plr(p)
+    with pytest.raises(PlrError, match="integers"):
+        features([float(t) for t in ts], d, p.onset_ns)
+    shifted = features(ts, d, p.onset_ns, onset_offset_ns=50_000_000)
+    assert shifted.lat == pytest.approx(truth["lat"] - 0.05, abs=0.03)

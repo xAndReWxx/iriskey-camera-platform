@@ -4,10 +4,14 @@ Input: the pupil diameter per frame (mm, or None when not found: blink, lost) wi
 ``SensorTimestamp`` (ns), and the stimulus onset (ns, same clock). **Timestamps must
 strictly increase**: otherwise the attempt is invalid (``PlrError``, P8 gate).
 
-Curve: gaps of at most ``MAX_GAP_S`` are filled linearly (blinks); a longer gap in the
-analysis window makes the attempt invalid. The curve is resampled on a uniform
-``RATE_HZ`` grid and smoothed with a running median (``SMOOTH_S``), then a short moving
-average, so a single bad detection cannot fake a reflex.
+Curve (Sprint 11 review): the frames must come at ``MIN_FPS`` or more (median
+interval); a running median over ``RAW_MEDIAN`` **raw** samples removes single bad
+detections before anything is interpolated; gaps of at most ``MAX_GAP_S`` are filled
+linearly (blinks), but inside the response ``(0, RESPONSE_S]`` at most
+``MAX_RESPONSE_GAP_S``; a longer gap makes the attempt invalid. ``coverage`` = frames
+with a pupil / frames expected in the window (from the measured rate). The curve is
+resampled on a uniform ``RATE_HZ`` grid and smoothed. ``onset_offset_ns`` (the
+LED-to-frame delay from P2-T5) moves the onset to when the light reaches the image.
 
 Features (all relative to the stimulus onset t = 0):
 
@@ -39,6 +43,9 @@ BASELINE_S = 0.5
 RESPONSE_S = 1.5  # the minimum is searched here
 WINDOW_S = 4.0  # analysis window after the onset (re-dilation)
 MAX_GAP_S = 0.35  # longer gaps (a long blink) invalidate the attempt
+MAX_RESPONSE_GAP_S = 0.12  # inside the response, where LAT and CV are measured
+MIN_FPS = 25.0
+RAW_MEDIAN = 5  # samples (odd)
 SMOOTH_S = 0.05
 VELOCITY_S = 0.1  # least-squares slope window for the velocity (noise would bias a peak)
 MIN_SAMPLES = 20
@@ -59,7 +66,9 @@ class PlrFeatures:
     t63: float | None  # s
     coverage: float  # share of frames in the window with a diameter
 
-    def as_fields(self) -> dict[str, float | None]:
+    def report_fields(self) -> dict[str, float | None]:
+        """For evaluation reports only: **never in events** (an attacker could tune a
+        fake against the feature values, A28)."""
         return {
             "bpd_mm": round(self.bpd, 3),
             "ca_mm": round(self.ca, 3),
@@ -72,7 +81,10 @@ class PlrFeatures:
 
 
 def curve(
-    ts_ns: Sequence[int], diameter_mm: Sequence[float | None], onset_ns: int
+    ts_ns: Sequence[int],
+    diameter_mm: Sequence[float | None],
+    onset_ns: int,
+    onset_offset_ns: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """(t seconds from onset, smoothed diameter, coverage) on a uniform grid over
     ``[-BASELINE_S, WINDOW_S]``. Raises PlrError for an invalid attempt."""
@@ -80,12 +92,20 @@ def curve(
         raise PlrError("timestamps and diameters differ in length")
     if len(ts_ns) < MIN_SAMPLES:
         raise PlrError("too few frames")
+    if not all(isinstance(v, int | np.integer) and not isinstance(v, bool) for v in ts_ns):
+        raise PlrError("timestamps must be integers (ns)")
     ts = np.asarray([int(t) for t in ts_ns], dtype=np.int64)
     if np.any(np.diff(ts) <= 0):
         raise PlrError("timestamps do not strictly increase: the attempt is invalid")
-    if isinstance(onset_ns, bool) or not isinstance(onset_ns, int | np.integer):
-        raise PlrError("onset must be an integer timestamp (ns)")
-    t = (ts - int(onset_ns)) / 1e9
+    for v in (onset_ns, onset_offset_ns):
+        if isinstance(v, bool) or not isinstance(v, int | np.integer):
+            raise PlrError("onset and its offset must be integer timestamps (ns)")
+    if not 0 <= int(onset_offset_ns) <= 200_000_000:
+        raise PlrError("onset_offset_ns must be 0..200 ms")
+    period = float(np.median(np.diff(ts))) / 1e9
+    if period > 1.0 / MIN_FPS:
+        raise PlrError(f"frames come slower than {MIN_FPS:g} fps")
+    t = (ts - int(onset_ns) - int(onset_offset_ns)) / 1e9
     d = np.array([np.nan if v is None else float(v) for v in diameter_mm], dtype=float)
     d[~np.isfinite(d)] = np.nan
     d[(d < MIN_BPD_MM / 4) | (d > MAX_BPD_MM * 1.5)] = np.nan  # impossible sizes
@@ -93,13 +113,19 @@ def curve(
         raise PlrError("the frames do not cover the baseline and the response window")
     inside = (t >= -BASELINE_S) & (t <= WINDOW_S)
     ok = inside & np.isfinite(d)
-    coverage = float(ok.sum() / max(1, inside.sum()))
+    expected = (WINDOW_S + BASELINE_S) / period
+    coverage = float(min(1.0, ok.sum() / expected))
     if ok.sum() < MIN_SAMPLES:
         raise PlrError("too few frames with a pupil in the window")
-    tv, dv = t[ok], d[ok]
+    tv = t[ok]
+    dv = _running_median(d[ok], RAW_MEDIAN)  # on raw samples: a lone glitch goes here
     edges = np.concatenate([[-BASELINE_S], tv, [WINDOW_S]])
-    if np.max(np.diff(edges)) > MAX_GAP_S:
+    gaps = np.diff(edges)
+    if np.max(gaps) > MAX_GAP_S:
         raise PlrError("a gap longer than a blink in the window: the attempt is invalid")
+    in_response = (edges[1:] > 0) & (edges[:-1] < RESPONSE_S)
+    if np.any(gaps[in_response] > MAX_RESPONSE_GAP_S):
+        raise PlrError("a gap in the response (latency, velocity): the attempt is invalid")
     grid = np.arange(-BASELINE_S, WINDOW_S + 1e-9, 1.0 / RATE_HZ)
     g = np.interp(grid, tv, dv)
     k = max(1, int(SMOOTH_S * RATE_HZ)) | 1
@@ -109,9 +135,12 @@ def curve(
 
 
 def features(
-    ts_ns: Sequence[int], diameter_mm: Sequence[float | None], onset_ns: int
+    ts_ns: Sequence[int],
+    diameter_mm: Sequence[float | None],
+    onset_ns: int,
+    onset_offset_ns: int = 0,
 ) -> PlrFeatures:
-    t, d, coverage = curve(ts_ns, diameter_mm, onset_ns)
+    t, d, coverage = curve(ts_ns, diameter_mm, onset_ns, onset_offset_ns)
     base = d[t < 0]
     bpd = float(np.median(base))
     if not MIN_BPD_MM <= bpd <= MAX_BPD_MM:

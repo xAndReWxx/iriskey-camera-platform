@@ -405,7 +405,7 @@ def test_a_pulse_longer_than_max_on_or_malformed_is_refused(seconds: object) -> 
         with pytest.raises(IrSafetyError):
             il.pulse(seconds)  # type: ignore[arg-type]
         assert gpio.levels[PIN] is False and il.state == "armed"
-        assert events[-1][0] == "ir_refused"
+        assert _wait_until(lambda: bool(events) and events[-1][0] == "ir_refused")
     finally:
         il.close()
 
@@ -541,9 +541,9 @@ def test_a_gpio_error_on_off_trips_reports_a_fault_and_keeps_retrying() -> None:
     gpio.fail_write = True
     il.off()
     assert il.state == "tripped" and il.fault == "off_write" and not il.off_confirmed
-    assert ("ir_fault", {"reason": "off_write"}) in events
+    assert _wait_until(lambda: ("ir_fault", {"reason": "off_write"}) in events)
     assert ("ir_off", {"reason": "requested"}) not in events
-    assert faults == [1]  # the app is told to end the process
+    assert _wait_until(lambda: faults == [1])  # the app is told to end the process
     assert gpio.levels[PIN] is True  # honest: the pin may still be high
     time.sleep(0.3)
     assert gpio.levels[PIN] is True and not il.off_confirmed  # still failing, still trying
@@ -721,3 +721,21 @@ def test_ir_is_forced_off_when_the_process_ends(tmp_path: Path, mode: str) -> No
     lines = levels.read_text().split()
     assert lines[:2] == ["0", "1"]  # claimed low, then on
     assert lines[-2:] == ["0", "released"]  # forced off, then released
+
+
+def test_a_blocking_event_sink_never_delays_the_off() -> None:
+    """Sprint 11 review: the watchdog called the sink itself; a blocked sink kept IR on."""
+    release = threading.Event()
+    gpio = FakeGpio()
+    cfg = IrConfig(enabled=True, hardware_ready=True, exposure_doc_sha256=DIGEST)
+    il = build_ir_interlock(
+        cfg, gpio, REPO, on_event=lambda n, f: release.wait(10), approved=frozenset({DIGEST})
+    )
+    try:
+        il.arm(ARM_PHRASE)
+        il.pulse(0.2)  # the sink blocks on ir_on
+        assert _wait_until(lambda: not il.is_on, timeout=1.5)
+        assert gpio.levels[PIN] is False and gpio.on_time_s(PIN) < 0.4
+    finally:
+        release.set()
+        il.close()

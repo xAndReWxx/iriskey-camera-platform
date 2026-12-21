@@ -77,7 +77,7 @@ class VerifyResult:
     best_hd: float | None  # for the caller (and tests); never in events
     bits: int | None  # common bits at the best shift
     templates: int
-    reason: str = ""  # for no_decision: no_templates | gallery_error | too_few_bits
+    reason: str = ""  # no_decision: no_templates|gallery_error|too_few_bits|quality|liveness
 
     def __post_init__(self) -> None:
         if self.decision not in DECISIONS:
@@ -208,11 +208,13 @@ def _best(probe: Probe, codes: tuple[PackedCode, ...], spec: ThresholdSpec) -> V
 
 @dataclass(frozen=True)
 class Attempt:
-    """One verification attempt: the probe and what was checked before matching."""
+    """One verification attempt: the probe, the timestamp of the frame it came from,
+    and what was checked before matching."""
 
     probe: IrisCode
     quality_passed: bool
     liveness: LivenessResult | None  # None = liveness was skipped
+    probe_ts_ns: int = -1  # SensorTimestamp of the probe frame
 
 
 def verify_attempt(
@@ -223,7 +225,23 @@ def verify_attempt(
         return VerifyResult("no_decision", None, None, 0, "quality")
     if not isinstance(attempt.liveness, LivenessResult) or not attempt.liveness.passed:
         return VerifyResult("no_decision", None, None, 0, "liveness")
+    if not attempt.liveness.covers(attempt.probe_ts_ns):
+        return VerifyResult("no_decision", None, None, 0, "liveness")  # another capture
     return gallery.verify(subject, attempt.probe, spec)
+
+
+def identify_attempt(gallery: Gallery, attempt: Attempt, spec: ThresholdSpec) -> IdentifyResult:
+    """1:N with the same P8 gate as ``verify_attempt`` (no identity without quality and
+    liveness of this capture)."""
+    ok = (
+        attempt.quality_passed is True
+        and isinstance(attempt.liveness, LivenessResult)
+        and attempt.liveness.passed
+        and attempt.liveness.covers(attempt.probe_ts_ns)
+    )
+    if not ok:
+        return IdentifyResult(None, None, 0)
+    return gallery.identify(attempt.probe, spec)
 
 
 def verify(store: TemplateStore, probe: IrisCode, spec: ThresholdSpec) -> VerifyResult:

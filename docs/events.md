@@ -65,6 +65,8 @@ fit in 64 bits.
 | `events_dropped` | `count` | the EventBus data queue was full; this many module events were lost |
 | `verify_result` | `decision`, `reason`, `templates` | 1:1 verification (Sprint 10, A26): `match` / `no_match` / `no_decision` (`reason`: `no_templates`, `gallery_error`, `too_few_bits`, later `liveness`, `quality`); number of templates compared. **No distance, no score list, no subject code** |
 | `identify_result` | `identified`, `skipped` | 1:N identification: whether a subject was found (not which one) and how many subjects were skipped for a gallery error |
+| `ir_on` / `ir_off` / `ir_refused` / `ir_fault` | `seconds` / `reason` | IR interlock (Sprint 8, A23): a pulse, its end (`deadline`, `requested`, `watchdog`, `disarm`, `close`, `fault_retry`), a refusal, a GPIO fault |
+| `stimulus_on` / `stimulus_off` / `stimulus_refused` / `stimulus_fault` | `flash_ms` / `reason` | PLR stimulus LED (Sprint 11, A28); the onset time itself goes through the results channel, not events |
 | `gallery_error` | `damaged`, `stale_format` | counts of subjects whose templates could not be used (refused, never skipped silently) |
 
 ### Module events (declared in the module's manifest)
