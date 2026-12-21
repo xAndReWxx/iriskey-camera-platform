@@ -32,3 +32,12 @@ off or delete them when done.
   program ends; **off within the hardware time limit after `kill -9` during a pulse**.
   The test script is written with the driver (it needs the approved document flow).
 - [ ] P6-T4: adapt `docs/ethics/consent-template.md` to the university form and submit it.
+
+## Sprint 9 (branch `sprint9/p7`): iris recognition core (synthetic only)
+
+- [ ] Review and approve Sprint 9 (A24 iris code format).
+- [ ] P7-T2 decision: install open-iris on the laptop in a separate venv and run
+  `scripts/open_iris_eval.py` (commands in `docs/reports/p7-t2.md`), or reject it.
+- [ ] After the IR gate: record NIR images of your own eye (consent), annotate pupil and
+  iris circles on ~20 frames (P7-T1 acceptance), and run the printed-iris and screen
+  tests (gate extra X9-print-screen).

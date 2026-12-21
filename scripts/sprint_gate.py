@@ -797,6 +797,42 @@ SPRINT8_EXTRAS = {
 }
 
 
+IRIS_TESTS = "tests/unit/test_iris_core.py"
+SPRINT9_EXTRAS = {
+    "X9-malformed": (
+        "malformed/adversarial images and inputs fail cleanly (no crash)",
+        [
+            f"{IRIS_TESTS}::test_malformed_images_are_refused_cleanly",
+            f"{IRIS_TESTS}::test_bad_pupil_circles_are_refused",
+            f"{IRIS_TESTS}::test_black_and_white_frames_do_not_crash",
+            f"{IRIS_TESTS}::test_adversarial_noise_never_crashes",
+            f"{IRIS_TESTS}::test_encode_refuses_malformed_strips",
+            f"{IRIS_TESTS}::test_match_arguments_are_checked",
+            f"{IRIS_TESTS}::test_too_few_common_bits_gives_no_decision",
+        ],
+    ),
+    "X9-matcher": (
+        "HD(x,x)=0, symmetry, rotation, determinism (synthetic)",
+        [
+            f"{IRIS_TESTS}::test_hd_of_a_code_with_itself_is_zero",
+            f"{IRIS_TESTS}::test_hd_is_symmetric_with_the_opposite_shift",
+            f"{IRIS_TESTS}::test_rotation_is_found_by_the_shift_search",
+            f"{IRIS_TESTS}::test_code_size_and_determinism",
+        ],
+    ),
+}
+
+
+def extra_print_and_screen_tests() -> Result:
+    """Plan gate extra: printed-iris and screen tests need real images (after IR)."""
+    return Result(
+        "X9-print-screen",
+        "INFO",
+        "printed-iris and screen tests not run: need NIR images of a real eye and the IR "
+        "gate (Sprint 8); listed in docs/todo-for-user.md",
+    )
+
+
 def extra_safety_docs(root: Path) -> Result:
     """P6 gate: the safety documents are version-controlled and referenced by the config."""
     needed = ["docs/safety/ir-exposure.md", "docs/ethics/consent-template.md"]
@@ -857,6 +893,9 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT8_EXTRAS.items()]
         results.append(extra_safety_docs(root))
         results.append(extra_no_process_kills(root))  # the interlock signals no process
+    if sprint == 9:
+        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT9_EXTRAS.items()]
+        results.append(extra_print_and_screen_tests())
     if not skip_tests:
         results.append(check_tests(root))
     return results
