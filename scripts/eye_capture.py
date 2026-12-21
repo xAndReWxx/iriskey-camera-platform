@@ -20,8 +20,10 @@ capture keeps 60 fps while recording (P5-T5 lost ~12 fps with every frame shown)
     .venv/bin/python scripts/eye_capture.py --subject s001          # eye-60-auto
     .venv/bin/python scripts/eye_capture.py --measure 30            # no person, no recording
 
-``--measure N``: no recording, no analysis; runs the window for N s and prints the
-capture rate and the frames lost (from SensorTimestamp), as one JSON line.
+``--measure N``: no analysis; runs the window for N s and prints the capture rate and
+the frames lost (from SensorTimestamp), as one JSON line. With ``--measure-burst`` it
+also records one sealed 5 s burst (from second 3) into a temporary folder in the data
+dir, never a subject folder, and deletes that folder afterwards. **No person in view.**
 
 Visible light only (IR boards unplugged). Run it from a terminal on the Pi desktop.
 """
@@ -31,8 +33,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import statistics
 import sys
+import tempfile
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -184,13 +188,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gain", type=float, default=8.0, help="start if AE is off")
     parser.add_argument("--show-every", type=int, default=3, help="show every Nth frame")
     parser.add_argument("--scale", type=int, choices=(2, 3, 4), default=2, help="1/N size")
-    parser.add_argument("--measure", type=float, help="seconds: measure only, no recording")
+    parser.add_argument("--measure", type=float, help="seconds: measure only (no person)")
+    parser.add_argument("--measure-burst", action="store_true", help="with --measure")
     parser.add_argument("--config", type=Path)
     args = parser.parse_args(argv)
     if args.show_every < 1:
         parser.error("--show-every must be >= 1")
-    if args.measure is not None and not 1 <= args.measure <= 600:
-        parser.error("--measure must be 1..600 seconds")
+    if args.measure is not None and not 10 <= args.measure <= 600:
+        parser.error("--measure must be 10..600 seconds")
+    if args.measure_burst and args.measure is None:
+        parser.error("--measure-burst needs --measure")
 
     import cv2
 
@@ -199,12 +206,18 @@ def main(argv: list[str] | None = None) -> int:
     measuring = args.measure is not None
     key: DataKey | None = None
     data: DataDir | None = None
-    if not measuring:  # --measure records nothing and touches no subject folder
+    scratch: Path | None = None
+    if not measuring or args.measure_burst:  # --measure alone touches no data at all
         config = load_config(args.config)
         config.check_keys_dir()
         key = DataKey.load(config.data_key_path)
-        base = DataDir(config.data_path, reserve_bytes=config.reserve_mb * 1024 * 1024, key=key)
-        data = base.for_subject(args.subject)
+        reserve = config.reserve_mb * 1024 * 1024
+        base = DataDir(config.data_path, reserve_bytes=reserve, key=key)
+        if measuring:  # never a subject folder; removed at the end
+            scratch = Path(tempfile.mkdtemp(prefix=".measure-", dir=config.data_path))
+            data = DataDir(scratch, reserve_bytes=reserve, key=key)
+        else:
+            data = base.for_subject(args.subject)
     profile = load_profile(args.profile)
     period_us = int(1e6 / profile.fps)
     exposure = Exposure(
@@ -245,6 +258,10 @@ def main(argv: list[str] | None = None) -> int:
                     bursts[-1]["seen"].append(seen)  # type: ignore[union-attr]
                 if ends is not None and time.monotonic() >= ends:
                     break
+                auto_burst = measuring and recorder is not None and burst is None
+                if auto_burst and ends is not None and ends - time.monotonic() < args.measure - 3:
+                    burst = recorder.start(BURST_SECONDS)  # type: ignore[union-attr]
+                    bursts.append({"name": burst.name, "burst": burst, "seen": []})
                 if frame.index - shown < args.show_every:
                     continue  # lighter window: the capture keeps its frame rate
                 shown = frame.index
@@ -298,13 +315,20 @@ def main(argv: list[str] | None = None) -> int:
             manager.stop()
 
     if measuring:
-        line = {
+        line: dict[str, object] = {
             "evidence": "physical camera",
             "profile": args.profile,
             "show_every": args.show_every,
             "scale": args.scale,
             **gaps.report(),
         }
+        if bursts:
+            result = bursts[0]["burst"].wait(120)  # type: ignore[attr-defined]
+            line["burst_frames"] = result.frames_written
+            line["burst_recorder_drops"] = result.recorder_drops
+            line["burst_complete"] = result.complete
+        if scratch is not None:
+            shutil.rmtree(scratch)  # the empty-scene burst of this measurement only
         print(json.dumps(line), flush=True)
         return 0
     if not bursts:
