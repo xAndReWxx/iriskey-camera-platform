@@ -111,9 +111,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("recordings", nargs="+", type=Path)
     parser.add_argument("--every", type=int, default=5)
     parser.add_argument("--window", type=int, default=0, help="half size of a centre crop (px)")
+    parser.add_argument(
+        "--min-contrast", type=float, help="experiment: override the detector's MIN_CONTRAST"
+    )
     parser.add_argument("--config", type=Path)
     args = parser.parse_args(argv)
     key = DataKey.load(load_config(args.config).data_key_path)
+    if args.min_contrast is not None:  # experiment only; the module keeps its value
+        det.MIN_CONTRAST = float(args.min_contrast)
     for rec in args.recordings:
         with FileReplaySource(rec.expanduser(), key=key) as source:
             report = diagnose(source, max(1, args.every), max(0, args.window))
