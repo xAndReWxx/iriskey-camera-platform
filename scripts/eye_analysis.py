@@ -32,7 +32,7 @@ from iriskey.app.config import ConfigError, load_config
 from iriskey.camera.replay_source import FileReplaySource, ReplayFormatError
 from iriskey.core.sealed import DataKey
 from iriskey.core.secret_file import KeyFileError
-from iriskey.modules.eye import EyePipeline
+from iriskey.modules.eye import ROI_KEYS, EyePipeline, make_detector
 from iriskey.modules.eye.calibration import scale_for
 from iriskey.modules.eye.detector import PupilDetector
 from iriskey.modules.eye.quality import IrisQuality
@@ -61,10 +61,14 @@ def analyse(
     px_per_mm: float,
     quality_every: int,
     max_blink_ms: float,
+    detector: PupilDetector | None = None,
 ) -> dict[str, object]:
+    """``detector``: default = the ``eye`` module's default detector."""
     info = source.info
     scale = scale_for(info.width, distance_mm, px_per_mm)
-    tracker = PupilTracker(PupilDetector(), scale, fps=info.fps, max_blink_ms=max_blink_ms)
+    if detector is None:
+        detector = make_detector({k: v.default for k, v in EYE.items()})
+    tracker = PupilTracker(detector, scale, fps=info.fps, max_blink_ms=max_blink_ms)
     quality = IrisQuality()
     flags: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
@@ -115,6 +119,11 @@ def analyse(
                 iris_px.append(float(q.iris_px))
     return {
         "evidence": "replay",
+        "detector": {
+            "min_contrast": detector.min_contrast,
+            "min_relative_contrast": detector.min_relative_contrast,
+            "roi": None if detector.roi is None else list(detector.roi),
+        },
         "width": info.width,
         "height": info.height,
         "fps": info.fps,
@@ -148,6 +157,14 @@ def analyse(
     }
 
 
+def _roi(text: str) -> tuple[int, int, int, int]:
+    parts = text.split(",")
+    if len(parts) != 4 or not all(p.strip().isdigit() for p in parts):
+        raise argparse.ArgumentTypeError("use x0,y0,x1,y1 (non-negative integers)")
+    x0, y0, x1, y1 = (int(p) for p in parts)
+    return x0, y0, x1, y1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--recording", type=Path, required=True)
@@ -158,7 +175,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--px-per-mm", type=float, default=EYE["px_per_mm"].default)
     parser.add_argument("--quality-every", type=int, default=EYE["quality_every"].default)
     parser.add_argument("--max-blink-ms", type=float, default=EYE["max_blink_ms"].default)
+    parser.add_argument("--min-contrast", type=float, default=EYE["min_contrast"].default)
+    parser.add_argument(
+        "--min-relative-contrast", type=float, default=EYE["min_relative_contrast"].default
+    )
+    parser.add_argument("--roi", type=_roi, help="eye region x0,y0,x1,y1 (frame px)")
     args = parser.parse_args(argv)
+    settings: dict[str, object] = {k: v.default for k, v in EYE.items()}
+    settings["min_contrast"] = args.min_contrast
+    settings["min_relative_contrast"] = args.min_relative_contrast
+    if args.roi is not None:
+        settings.update(zip(ROI_KEYS, args.roi, strict=True))
+    try:
+        detector = make_detector(settings)
+    except ValueError as exc:
+        parser.error(str(exc))
     try:
         if args.key_file is not None:
             key_file = args.key_file
@@ -175,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
                 px_per_mm=args.px_per_mm,
                 quality_every=args.quality_every,
                 max_blink_ms=args.max_blink_ms,
+                detector=detector,
             )
     except (KeyFileError, ReplayFormatError, ConfigError) as exc:
         print(f"eye_analysis: {exc}", file=sys.stderr)

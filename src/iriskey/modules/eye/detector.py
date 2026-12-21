@@ -2,12 +2,20 @@
 
 Steps (all on the Y plane, numbers out, no pixels kept):
 
-1. **Coarse search:** the frame reduced 4x and box-filtered at about the smallest pupil
-   size; the darkest spot is the pupil candidate. No candidate if the spot is not
-   clearly darker than the frame (``MIN_CONTRAST``).
+1. **Coarse search (eye region, Sprint 7 follow-up, ISSUE-053):** on the frame reduced
+   4x, a *local-contrast* score at a few pupil scales: the mean of a box (the dark
+   core) against 8 boxes around it (the ring). The score is the **second-lowest** ring
+   box minus the core, so a dark spot counts only if it is brighter around it on
+   (almost) every side: the edge of a large shadow, hair or an eyebrow (dark on one
+   side or along a band) scores low; a pupil inside a brighter iris, or an iris inside
+   sclera/skin, scores high. The best place is then refined to the darkest small spot
+   near it (the pupil inside the iris). Optional configured ``roi`` (an eye region in
+   frame pixels): search only there. The candidate must be darker than its own
+   surround by ``max(min_contrast, min_relative_contrast x surround)`` (relative to the
+   local level, not to the frame median).
 2. **First ellipse:** in a region around the candidate, threshold between the pupil
    level and the surrounding level, take the dark component under the candidate and
-   fit an ellipse to its outline.
+   fit an ellipse to its outline (same relative contrast rule).
 3. **Sub-pixel edge:** ``RAYS`` rays from that centre; along each (bilinear samples
    every 0.25 px on a lightly smoothed image) the strongest dark→bright step is the
    edge, refined with a parabola through the derivative peak. A ray is rejected when
@@ -32,7 +40,14 @@ import cv2
 import numpy as np
 
 COARSE = 4  # reduction for the coarse search
-MIN_CONTRAST = 25.0  # grey levels between the darkest spot and the frame median
+# Darker than the local surround by at least max(MIN_CONTRAST, MIN_RELATIVE_CONTRAST x
+# surround level). Sprint 6 used 25 levels against the frame median; the real eye under
+# visible light gave 11-22 levels against the iris (P5-T5), so the rule is now local.
+MIN_CONTRAST = 10.0
+MIN_RELATIVE_CONTRAST = 0.15
+SCALE_STEP = 1.8  # pupil scales of the coarse search: min_d, x1.6, ... up to max_d
+MAX_CANDIDATES = 3  # places tried per search (stage 2/3 reject false ones)
+RING_OFFSET = 0.85  # ring boxes at this x scale from the core (core box = 0.7 x scale)
 RAYS = 72
 STEP = 0.25  # px along a ray
 SMOOTH_SIGMA = 1.0
@@ -45,6 +60,42 @@ MIN_POINTS = 12
 MIN_COVERAGE = 0.35  # fewer accepted rays: not a pupil (e.g. an iris strip under a lid)
 MIN_AXIS_RATIO = 0.45  # minor / major: a pupil is close to round at the rig's angles
 FIT_ROUNDS = 3
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """Coarse search result (frame pixels): the dark core and its local surround."""
+
+    x: float
+    y: float
+    core: float  # mean level of the dark core box
+    surround: float  # second-lowest ring box level
+    scale_px: float  # the pupil scale (diameter, full-size px) that scored best
+
+    @property
+    def contrast(self) -> float:
+        return self.surround - self.core
+
+
+@dataclass(frozen=True)
+class FirstEllipse:
+    """Stage 2 result: a first pupil outline and the two levels the rays use."""
+
+    cx: float
+    cy: float
+    r: float
+    pupil_level: float
+    dark_level: float
+
+
+@dataclass(frozen=True)
+class Diagnosis:
+    """Where ``detect`` stops for one frame (``stage``) and what each stage gave."""
+
+    stage: str  # no_candidate | low_contrast | first_ellipse_failed | ray_fit_failed | found
+    candidate: Candidate | None
+    first: FirstEllipse | None
+    result: PupilResult | None
 
 
 @dataclass(frozen=True)
@@ -64,29 +115,171 @@ class PupilResult:
 
 
 class PupilDetector:
-    def __init__(self, min_diameter: float = 12.0, max_diameter: float = 140.0) -> None:
+    def __init__(
+        self,
+        min_diameter: float = 12.0,
+        max_diameter: float = 140.0,
+        *,
+        min_contrast: float = MIN_CONTRAST,
+        min_relative_contrast: float = MIN_RELATIVE_CONTRAST,
+        roi: tuple[int, int, int, int] | None = None,
+    ) -> None:
+        """``min_contrast`` (grey levels) and ``min_relative_contrast`` (share of the
+        surround level): how much darker than its surround a pupil must be. ``roi`` =
+        (x0, y0, x1, y1) in frame pixels: the configured eye region searched when no
+        ``region`` is given (None = whole frame)."""
         if not 4 <= min_diameter < max_diameter:
             raise ValueError("need 4 <= min_diameter < max_diameter")
+        if not (math.isfinite(min_contrast) and 1.0 <= min_contrast <= 128.0):
+            raise ValueError("min_contrast must be in [1, 128] grey levels")
+        if not (math.isfinite(min_relative_contrast) and 0.0 <= min_relative_contrast < 1.0):
+            raise ValueError("min_relative_contrast must be in [0, 1)")
+        if roi is not None:
+            if len(roi) != 4 or not all(isinstance(v, int) and v >= 0 for v in roi):
+                raise ValueError("roi must be 4 non-negative ints (x0, y0, x1, y1)")
+            if roi[2] - roi[0] < 2 * min_diameter or roi[3] - roi[1] < 2 * min_diameter:
+                raise ValueError("roi must be at least 2 x min_diameter wide and high")
         self.min_d = float(min_diameter)
         self.max_d = float(max_diameter)
+        self.min_contrast = float(min_contrast)
+        self.min_relative_contrast = float(min_relative_contrast)
+        self.roi = None if roi is None else tuple(roi)
         angles = np.linspace(0, 2 * np.pi, RAYS, endpoint=False)
         self._cos = np.cos(angles).astype(np.float32)
         self._sin = np.sin(angles).astype(np.float32)
+        scales, d = [], self.min_d
+        while d < self.max_d:
+            scales.append(d)
+            d *= SCALE_STEP
+        if self.max_d / scales[-1] > math.sqrt(SCALE_STEP):
+            scales.append(self.max_d)
+        self._scales = tuple(scales)
+
+    def needed_contrast(self, surround: float) -> float:
+        """Grey levels a pupil must be below a surround at this level."""
+        return max(self.min_contrast, self.min_relative_contrast * surround)
 
     # --- 1. coarse search ---------------------------------------------------------------
 
-    def _candidate(self, y: np.ndarray) -> tuple[float, float] | None:
-        # Every COARSE-th pixel (a view, no copy): the box blur below averages the noise,
-        # so an area-average reduction (3 ms on the Pi) is not needed.
-        small = y[COARSE // 2 :: COARSE, COARSE // 2 :: COARSE]
+    def candidate(self, y: np.ndarray) -> Candidate | None:
+        """Best local-contrast dark spot (stage 1), or None if the frame is too small.
+        The caller checks ``contrast`` against ``needed_contrast(surround)``."""
+        found = self.candidates(y, 1)
+        return found[0] if found else None
+
+    def candidates(self, y: np.ndarray, limit: int = MAX_CANDIDATES) -> list[Candidate]:
+        """Up to ``limit`` candidates, best score first: the best place of each pupil
+        scale, places closer than their scale to a better one left out. A small dark
+        thing (a hair tip) can win at the smallest scale while the eye wins at a larger
+        one, so ``detect`` tries them in order and a false one fails at stage 2/3."""
+        # Every COARSE-th pixel (a view, no copy): the box filters below average the
+        # noise, so an area-average reduction (3 ms on the Pi) is not needed.
+        small = y[COARSE // 2 :: COARSE, COARSE // 2 :: COARSE].astype(np.float32)
+        sh, sw = small.shape
+        found: list[tuple[float, int, int, float, float, float]] = []
+        reduced: dict[int, np.ndarray] = {1: small}
+        for scale in self._scales:
+            s = scale / COARSE
+            # Larger scales on a further reduced image (area average): every scale costs
+            # about the same and the refine step below gives back the detail.
+            f = max(1, int(s // 4))
+            if sw // f < 3 or sh // f < 3:
+                continue
+            if f not in reduced:
+                reduced[f] = cv2.resize(small, (sw // f, sh // f), interpolation=cv2.INTER_AREA)
+            work, sf = reduced[f], s / f
+            wh, ww = work.shape
+            k = max(3, int(0.7 * sf) | 1)  # core box (odd), inside the pupil
+            o = max(k, round(RING_OFFSET * sf + k / 2))  # ring box centres, axis directions
+            od = max(1, round(o / math.sqrt(2)))  # diagonal directions
+            if wh <= 2 * o or ww <= 2 * o:
+                continue
+            level = cv2.blur(work, (k, k))
+            core = level[o : wh - o, o : ww - o]
+            shifts = [(-o, 0), (o, 0), (0, -o), (0, o), (-od, -od), (od, -od), (-od, od), (od, od)]
+            low1 = level[o - o : wh - o - o, o : ww - o].copy()  # first shift (-o, 0)
+            low2 = np.full_like(low1, np.inf)
+            for dy, dx in shifts[1:]:
+                side = level[o + dy : wh - o + dy, o + dx : ww - o + dx]
+                cv2.min(low2, cv2.max(low1, side), dst=low2)
+                cv2.min(low1, side, dst=low1)
+            _, top, _, loc = cv2.minMaxLoc(cv2.subtract(low2, core))
+            c, sur = float(core[loc[1], loc[0]]), float(low2[loc[1], loc[0]])
+            cx = min(sw - 1, (loc[0] + o) * f + f // 2)
+            cy = min(sh - 1, (loc[1] + o) * f + f // 2)
+            found.append((top, cx, cy, c, sur, s))
+        found.sort(key=lambda f: -f[0])
+        kept: list[tuple[float, int, int, float, float, float]] = []
+        for f in found:
+            if all(math.hypot(f[1] - g[1], f[2] - g[2]) > max(f[5], g[5]) / 2 for g in kept):
+                kept.append(f)
+            if len(kept) >= limit:
+                break
+        return [self._refine(small, *f[1:]) for f in kept]
+
+    def _refine(
+        self, small: np.ndarray, cx: int, cy: int, core_level: float, surround: float, s: float
+    ) -> Candidate:
+        """The darkest min_d-scale spot within the found blob (the pupil in the iris)."""
+        sh, sw = small.shape
         k = max(3, int(self.min_d / COARSE) | 1)
-        level = cv2.blur(small, (k, k))
-        lo, _, loc, _ = cv2.minMaxLoc(level)
-        if float(np.median(small[::2, ::2])) - lo < MIN_CONTRAST:
-            return None
-        return loc[0] * COARSE + COARSE // 2, loc[1] * COARSE + COARSE // 2
+        r = max(1, round(s / 2))
+        x0, y0 = max(0, cx - r), max(0, cy - r)
+        patch = cv2.blur(
+            small[max(0, y0 - k) : cy + r + k + 1, max(0, x0 - k) : cx + r + k + 1], (k, k)
+        )
+        oy, ox = min(k, y0), min(k, x0)
+        inner = patch[oy : oy + (min(sh, cy + r + 1) - y0), ox : ox + (min(sw, cx + r + 1) - x0)]
+        if inner.size:
+            lo, _, loc, _ = cv2.minMaxLoc(inner)
+            cx, cy, core_level = x0 + loc[0], y0 + loc[1], min(core_level, float(lo))
+        return Candidate(
+            x=float(cx * COARSE + COARSE // 2),
+            y=float(cy * COARSE + COARSE // 2),
+            core=round(core_level, 2),
+            surround=round(surround, 2),
+            scale_px=round(s * COARSE, 1),
+        )
 
     # --- 2. first ellipse ---------------------------------------------------------------
+
+    def first_ellipse(self, y: np.ndarray, cand: Candidate) -> FirstEllipse | None:
+        """Stage 2: a first outline around the candidate, or None."""
+        found = self._first(y, (cand.x, cand.y))
+        return None if found is None else FirstEllipse(*found)
+
+    def fit_rays(self, y: np.ndarray, first: FirstEllipse) -> PupilResult | None:
+        """Stages 3-4: sub-pixel edge points and the robust ellipse, or None."""
+        return self._rays(y, first.cx, first.cy, first.r, first.pupil_level, first.dark_level)
+
+    def diagnose(self, y: np.ndarray) -> Diagnosis:
+        """Run the whole-frame search (no hint, ``roi`` applied) stage by stage: the
+        first candidate that gives a pupil, else where the best candidate stopped."""
+        if y.ndim != 2 or y.dtype != np.uint8:
+            raise ValueError("diagnose() takes a 2-D uint8 Y plane")
+        x0, y0, view = self._roi_view(y)
+        tried: list[Diagnosis] = []
+        for cand in self.candidates(view):
+            tried.append(self._try(y, replace(cand, x=cand.x + x0, y=cand.y + y0)))
+            if tried[-1].stage == "found":
+                return tried[-1]
+        return tried[0] if tried else Diagnosis("no_candidate", None, None, None)
+
+    def _try(self, y: np.ndarray, cand: Candidate) -> Diagnosis:
+        if cand.contrast < self.needed_contrast(cand.surround):
+            return Diagnosis("low_contrast", cand, None, None)
+        first = self.first_ellipse(y, cand)
+        if first is None:
+            return Diagnosis("first_ellipse_failed", cand, None, None)
+        result = self.fit_rays(y, first)
+        return Diagnosis("found" if result else "ray_fit_failed", cand, first, result)
+
+    def _roi_view(self, y: np.ndarray) -> tuple[int, int, np.ndarray]:
+        if self.roi is None:
+            return 0, 0, y
+        h, w = y.shape
+        x0, y0 = min(self.roi[0], w), min(self.roi[1], h)
+        return x0, y0, y[y0 : min(self.roi[3], h), x0 : min(self.roi[2], w)]
 
     def _first(self, y: np.ndarray, cand: tuple[float, float]) -> tuple | None:
         h, w = y.shape
@@ -103,7 +296,7 @@ class PupilDetector:
             np.median(smooth[max(0, cy - r0) : cy + r0 + 1, max(0, cx - r0) : cx + r0 + 1])
         )
         around = float(np.median(smooth[::4, ::4]))  # a sample is enough for a level
-        if around - pupil < MIN_CONTRAST:
+        if around - pupil < self.needed_contrast(around):
             return None
         # Just above the pupil: a dark iris must not merge with the pupil.
         level = pupil + min(0.4 * (around - pupil), MAX_LEVEL_STEP)
@@ -143,6 +336,8 @@ class PupilDetector:
             found = self._from_hint(y, hint)
             if found is not None:
                 return found
+        if region is None:
+            region = self.roi
         if region is not None:
             h, w = y.shape
             rx0, ry0 = max(0, int(region[0])), max(0, int(region[1]))
@@ -169,7 +364,7 @@ class PupilDetector:
         ]
         pupil = float(np.median(core))
         around = float(np.median(ring))
-        if around - pupil < MIN_CONTRAST:
+        if around - pupil < self.needed_contrast(around):
             return None
         level = pupil + min(0.4 * (around - pupil), MAX_LEVEL_STEP)
         found = self._rays(y, cx, cy, r, pupil, level)
@@ -180,14 +375,14 @@ class PupilDetector:
         return found
 
     def _detect(self, y: np.ndarray) -> PupilResult | None:
-        cand = self._candidate(y)
-        if cand is None:
-            return None
-        first = self._first(y, cand)
-        if first is None:
-            return None
-        cx, cy, r, pupil_level, dark_level = first
-        return self._rays(y, cx, cy, r, pupil_level, dark_level)
+        for cand in self.candidates(y):
+            if cand.contrast < self.needed_contrast(cand.surround):
+                continue
+            first = self.first_ellipse(y, cand)
+            result = None if first is None else self.fit_rays(y, first)
+            if result is not None:
+                return result
+        return None
 
     def _rays(
         self, y: np.ndarray, cx: float, cy: float, r: float, pupil_level: float, dark_level: float
@@ -225,7 +420,9 @@ class PupilDetector:
         outside = prof[rows[:, None], cols].max(axis=1)
         typical = float(np.median(outside))
         contrast = typical - pupil_level
-        if contrast < MIN_RAY_CONTRAST:
+        # The pupil against its own surround (the iris along the rays): the same relative
+        # rule as the search, never below MIN_RAY_CONTRAST.
+        if contrast < max(MIN_RAY_CONTRAST, self.needed_contrast(typical)):
             return None
         ok = allowed[rows, i] & (outside <= typical + MAX_OUTSIDE_RISE * contrast)
         ok &= d1 >= MIN_EDGE_STEP * contrast

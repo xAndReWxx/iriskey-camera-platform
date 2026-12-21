@@ -22,7 +22,7 @@ visible light, encryption first).
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import numpy as np
 
@@ -35,11 +35,25 @@ from iriskey.core.module import (
     VisionModule,
 )
 from iriskey.modules.eye.calibration import scale_for
-from iriskey.modules.eye.detector import PupilDetector
+from iriskey.modules.eye.detector import MIN_CONTRAST, MIN_RELATIVE_CONTRAST, PupilDetector
 from iriskey.modules.eye.quality import IrisQuality
 from iriskey.modules.eye.tracker import PupilTracker
 
 QUALITY_FIELDS = frozenset({"frame_index", "iris_px", "edge_blur_px", "occlusion"})
+ROI_KEYS = ("roi_x0", "roi_y0", "roi_x1", "roi_y1")
+
+
+def make_detector(settings: Mapping[str, object]) -> PupilDetector:
+    """The detector for these ``eye`` settings (also used by ``scripts/eye_analysis.py``
+    so replays use the same detector as the module). The ROI is on when x1 > x0 and
+    y1 > y0 (all 0 = whole frame)."""
+    x0, y0, x1, y1 = (int(settings[k]) for k in ROI_KEYS)  # type: ignore[call-overload]
+    roi = (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
+    return PupilDetector(
+        min_contrast=float(settings["min_contrast"]),  # type: ignore[arg-type]
+        min_relative_contrast=float(settings["min_relative_contrast"]),  # type: ignore[arg-type]
+        roi=roi,
+    )
 
 
 class EyePipeline(VisionModule):
@@ -75,6 +89,14 @@ class EyePipeline(VisionModule):
         "summary_every": Setting(60, 1, 100_000),
         "quality_every": Setting(6, 1, 1000),
         "max_blink_ms": Setting(500.0, 50.0, 2000.0),
+        # Detector (Sprint 7 follow-up, ISSUE-053): contrast against the local surround,
+        # and an optional eye region in frame pixels (all 0 = whole frame).
+        "min_contrast": Setting(MIN_CONTRAST, 1.0, 128.0),
+        "min_relative_contrast": Setting(MIN_RELATIVE_CONTRAST, 0.0, 0.95),
+        "roi_x0": Setting(0, 0, 4608),
+        "roi_y0": Setting(0, 0, 2592),
+        "roi_x1": Setting(0, 0, 4608),
+        "roi_y1": Setting(0, 0, 2592),
     }
 
     def __init__(self, settings: object = None) -> None:
@@ -92,7 +114,10 @@ class EyePipeline(VisionModule):
         configured = float(self.settings["px_per_mm"]) or float(calibrated)
         scale = scale_for(width, float(self.settings["distance_mm"]), configured)
         self._tracker = PupilTracker(
-            PupilDetector(), scale, fps=fps, max_blink_ms=float(self.settings["max_blink_ms"])
+            make_detector(self.settings),
+            scale,
+            fps=fps,
+            max_blink_ms=float(self.settings["max_blink_ms"]),
         )
 
     def _reset_window(self) -> None:

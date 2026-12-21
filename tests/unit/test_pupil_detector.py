@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+import cv2
 import numpy as np
 import pytest
 
@@ -153,3 +154,123 @@ def test_a_far_hint_still_finds_the_pupil() -> None:
 @pytest.mark.parametrize("level", [0, 255])
 def test_black_and_saturated_frames_give_none(level: int) -> None:
     assert DET.detect(np.full((864, 1536), level, np.uint8)) is None
+
+
+# --- Sprint 7 follow-up (ISSUE-053): eye-region search, relative contrast ---------------
+
+
+def _real_like(**kw: object) -> tuple[np.ndarray, object]:
+    """Visible-light-like eye (P5-T5): dark iris, pupil ~20 levels below it, dim skin."""
+    base = dict(
+        iris_level=62.0,
+        pupil_level=41.0,
+        iris_texture=4.0,
+        sclera_level=120.0,
+        skin_level=95.0,
+        glints=((10.0, -8.0, 3.0),),
+        noise_sigma=3.0,
+        blur_sigma=1.2,
+    )
+    base.update(kw)
+    return make_eye(EyeParams(**base))  # type: ignore[arg-type]
+
+
+def _hair(img: np.ndarray, rows: int = 70, level: int = 12, seed: int = 1) -> np.ndarray:
+    """Dark hair/shadow along the top edge with strands hanging down (the P5-T5 failure:
+    the darkest spot of the frame was there, not the pupil)."""
+    out = img.copy()
+    rng = np.random.default_rng(seed)
+    out[:rows] = np.clip(level + rng.normal(0, 3, (rows, out.shape[1])), 0, 255)
+    for x in rng.integers(0, out.shape[1] - 6, 40):
+        length = int(rng.integers(20, 160))
+        out[rows : rows + length, x : x + 3] = level
+    return out
+
+
+def test_dark_hair_at_the_frame_edge_does_not_hide_the_pupil() -> None:
+    img, truth = _real_like(pupil_center=(760.0, 470.0))
+    img = _hair(img)
+    old_style = np.unravel_index(np.argmin(cv2.blur(img[2::4, 2::4], (3, 3))), (216, 384))
+    assert old_style[0] * 4 < 70  # the frame's darkest spot is in the hair
+    r = DET.detect(img)
+    assert r is not None
+    assert math.hypot(r.cx - 760.0, r.cy - 470.0) < 1.5
+    assert abs(r.diameter - 56.0) < 2.0
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_shadowed_corners_and_hair_with_a_low_contrast_eye(seed: int) -> None:
+    img, truth = _real_like(pupil_center=(700.0 + 40 * seed, 430.0), seed=seed)
+    img = _hair(img, seed=seed)
+    h, w = img.shape
+    yy, xx = np.mgrid[0:h, 0:w]
+    vignette = 1.0 - 0.6 * (((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2) / 2
+    img = np.clip(img * vignette, 0, 255).astype(np.uint8)  # dark corners
+    r = DET.detect(img)
+    assert r is not None, seed
+    assert math.hypot(r.cx - truth.pupil_center[0], r.cy - truth.pupil_center[1]) < 1.5
+
+
+def test_a_dark_band_alone_gives_no_pupil() -> None:
+    img = _hair(np.full((864, 1536), 150, np.uint8))
+    assert DET.detect(img) is None
+    assert DET.diagnose(img).stage in ("low_contrast", "first_ellipse_failed", "ray_fit_failed")
+
+
+def test_a_configured_roi_ignores_a_dark_spot_outside_it() -> None:
+    img, _ = make_eye(EyeParams(pupil_center=(1100.0, 430.0)))
+    # A pupil-like dark disc (a mole, a lens hole) on the skin far from the eye.
+    cv2.circle(img, (250, 430), 30, 5, -1)
+    det = PupilDetector(roi=(800, 200, 1400, 700))
+    r = det.detect(img)
+    assert r is not None and abs(r.cx - 1100.0) < 1.0
+    assert PupilDetector(roi=(0, 0, 600, 864)).detect(img).cx < 600  # type: ignore[union-attr]
+
+
+def test_the_contrast_rule_is_relative_to_the_surround() -> None:
+    det = PupilDetector(min_contrast=10.0, min_relative_contrast=0.15)
+    assert det.needed_contrast(40.0) == 10.0
+    assert det.needed_contrast(200.0) == pytest.approx(30.0)
+    img, _ = make_eye(EyeParams(iris_level=200.0, pupil_level=180.0, iris_texture=2.0))
+    assert det.detect(img) is None  # 20 levels below a bright iris: not enough
+    img, _ = make_eye(EyeParams(iris_level=60.0, pupil_level=40.0, iris_texture=2.0))
+    assert det.detect(img) is not None  # 20 levels below a dark iris: enough
+    assert PupilDetector(min_contrast=30.0).detect(img) is None  # constructor parameter
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"min_contrast": 0.5},
+        {"min_contrast": math.nan},
+        {"min_relative_contrast": 1.0},
+        {"min_relative_contrast": -0.1},
+        {"roi": (0, 0, 10, 10)},
+        {"roi": (0, 0, 100)},
+        {"roi": (-1, 0, 300, 300)},
+        {"roi": (0.0, 0, 300, 300)},
+    ],
+)
+def test_detector_parameters_are_validated(kwargs: dict[str, object]) -> None:
+    with pytest.raises(ValueError):
+        PupilDetector(**kwargs)  # type: ignore[arg-type]
+
+
+def test_diagnose_reports_every_stage() -> None:
+    img, truth = make_eye(EyeParams())
+    d = DET.diagnose(img)
+    assert d.stage == "found" and d.result is not None and d.first is not None
+    assert d.candidate is not None and d.candidate.contrast > 50
+    assert math.hypot(d.candidate.x - 768, d.candidate.y - 432) < 28  # inside the pupil
+    assert d.result == DET.detect(img)
+    assert DET.diagnose(np.full((864, 1536), 120, np.uint8)).stage == "low_contrast"
+    assert DET.diagnose(np.zeros((20, 20), np.uint8)).stage == "no_candidate"
+    with pytest.raises(ValueError):
+        DET.diagnose(np.zeros((8, 8, 3), np.uint8))
+
+
+def test_diagnose_uses_the_roi_in_frame_coordinates() -> None:
+    img, _ = make_eye(EyeParams(pupil_center=(1100.0, 430.0)))
+    d = PupilDetector(roi=(800, 200, 1400, 700)).diagnose(img)
+    assert d.stage == "found" and d.candidate is not None
+    assert abs(d.candidate.x - 1100) < 28 and abs(d.result.cx - 1100) < 1.0  # type: ignore[union-attr]
