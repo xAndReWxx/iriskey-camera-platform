@@ -7,6 +7,7 @@ texture = one "person"). Results are an upper bound, not real performance.
 from __future__ import annotations
 
 import math
+import sys
 
 import numpy as np
 import pytest
@@ -15,7 +16,7 @@ pytest.importorskip("cv2")
 
 from fixtures.synth_eye import EyeParams, make_eye  # noqa: E402
 from iriskey.modules.eye.detector import PupilDetector  # noqa: E402
-from iriskey.modules.iris import (  # noqa: E402
+from iriskey.vision.iris import (  # noqa: E402
     BITS,
     Circle,
     IrisCode,
@@ -25,8 +26,8 @@ from iriskey.modules.iris import (  # noqa: E402
     hamming,
     normalize,
 )
-from iriskey.modules.iris.encode import ROWS  # noqa: E402
-from iriskey.modules.iris.normalize import ANGULAR, RADIAL  # noqa: E402
+from iriskey.vision.iris.encode import ROWS  # noqa: E402
+from iriskey.vision.iris.normalize import ANGULAR, RADIAL  # noqa: E402
 
 SEG = IrisSegmenter()
 DET = PupilDetector()
@@ -64,6 +65,8 @@ def _code(person: int, **kw: object) -> IrisCode:
         {"iris_diameter": 200.0},
         {"pupil_center": (770.0, 430.0), "iris_center": (766.0, 433.0)},  # off-centre pupil
         {"upper_lid": -50.0},  # lid over the top of the iris
+        {"pupil_axes": (112.0, 112.0)},  # dilated: pupil 0.67 of the iris (dark NIR rig)
+        {"pupil_axes": (30.0, 30.0)},  # constricted: 0.18
     ],
 )
 def test_iris_circle_matches_the_ground_truth(kw: dict) -> None:
@@ -191,7 +194,7 @@ def test_code_size_and_determinism() -> None:
 
 
 def test_a_flat_iris_gives_fragile_bits_masked() -> None:
-    from iriskey.modules.iris.normalize import NormalizedIris
+    from iriskey.vision.iris.normalize import NormalizedIris
 
     flat = np.full((RADIAL, ANGULAR), 90.0, np.float32)
     code = encode(NormalizedIris(flat, np.ones((RADIAL, ANGULAR), bool)))
@@ -199,7 +202,7 @@ def test_a_flat_iris_gives_fragile_bits_masked() -> None:
 
 
 def test_encode_refuses_malformed_strips() -> None:
-    from iriskey.modules.iris.normalize import NormalizedIris
+    from iriskey.vision.iris.normalize import NormalizedIris
 
     with pytest.raises(ValueError):
         encode(NormalizedIris(np.zeros((8, 8), np.float32), np.ones((8, 8), bool)))
@@ -219,7 +222,8 @@ def test_iris_code_shape_is_checked() -> None:
 def test_hd_of_a_code_with_itself_is_zero() -> None:
     a = _code(6)
     r = hamming(a, a)
-    assert r is not None and r.hd == 0.0 and r.shift == 0 and r.bits == a.usable_bits
+    assert r is not None and r.hd == 0.0 and r.shift == 0 and r.common_bits == a.usable_bits
+    assert r.hd_norm < 0.0  # normalised: more bits than N_REF make it lower still
 
 
 def test_hd_is_symmetric_with_the_opposite_shift() -> None:
@@ -237,7 +241,7 @@ def test_rotation_is_found_by_the_shift_search(degrees: float) -> None:
     r = hamming(a, b)
     assert r is not None and r.hd < 0.2
     expected = degrees * ANGULAR / 360.0
-    assert abs(abs(r.shift) - abs(expected)) <= 1.5
+    assert abs(r.shift + expected) <= 1.5  # the shift corrects B's rotation (sign too)
 
 
 def test_genuine_pairs_are_far_below_impostor_pairs() -> None:
@@ -248,19 +252,19 @@ def test_genuine_pairs_are_far_below_impostor_pairs() -> None:
         again = _code(
             p, seed=p + 100, pupil_axes=(64.0, 64.0), iris_rotation=2.5, pupil_center=(740.0, 450.0)
         )
-        genuine.append(hamming(code, again).hd)  # type: ignore[union-attr]
+        genuine.append(hamming(code, again).hd_norm)  # type: ignore[union-attr]
     for p in codes:
         for q in codes:
             if p < q:
-                impostor.append(hamming(codes[p], codes[q]).hd)  # type: ignore[union-attr]
+                impostor.append(hamming(codes[p], codes[q]).hd_norm)  # type: ignore[union-attr]
     assert max(genuine) < 0.25
-    assert 0.38 < min(impostor) and np.mean(impostor) > 0.44
+    assert 0.35 < min(impostor) and np.mean(impostor) > 0.42  # normalised HD
     assert max(genuine) < min(impostor)
 
 
 def test_too_few_common_bits_gives_no_decision() -> None:
     a = _code(9)
-    hidden = IrisCode(a.bits, np.zeros_like(a.mask))
+    hidden = IrisCode(np.zeros_like(a.bits), np.zeros_like(a.mask))
     assert hamming(a, hidden) is None
 
 
@@ -271,3 +275,79 @@ def test_match_arguments_are_checked(bad: object) -> None:
         hamming(a, a, max_shift=bad)  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         hamming(a, "code")  # type: ignore[arg-type]
+
+
+# --- Sprint 9 review fixes ------------------------------------------------------------------
+
+
+def test_templates_never_show_values_in_repr_and_compare_safely() -> None:
+    """Reviews (high): the default repr printed template bits and iris pixels."""
+    img, _ = _eye(14)
+    seg = SEG.segment(img, _pupil(img))
+    assert seg is not None
+    norm = normalize(img, seg)
+    code = encode(norm)
+    for obj in (code, norm):
+        text = repr(obj) + str(obj)
+        assert "[" not in text and "array" not in text
+    assert "usable_bits" in repr(code)
+    assert code.same_as(_code(14)) and not code.same_as(_code(15))
+    assert (code == code) is True and (code == _code(14)) is False  # identity, no crash
+
+
+def test_iris_code_validates_values_and_freezes_its_arrays() -> None:
+    a = _code(16)
+    bits = np.array(a.bits)
+    bits[0, 0, 0] = 2
+    with pytest.raises(ValueError, match="0 and 1"):
+        IrisCode(bits, np.array(a.mask))
+    leak = np.array(a.bits)
+    mask = np.array(a.mask)
+    mask[0, 0, 0], leak[0, 0, 0] = 0, 1
+    with pytest.raises(ValueError, match="masked bits"):
+        IrisCode(leak, mask)
+    src = np.array(a.bits)
+    code = IrisCode(src, np.array(a.mask))
+    src[...] = 0  # the caller's array changes; the code does not
+    assert code.same_as(a)
+    with pytest.raises(ValueError):
+        code.bits[0, 0, 0] = 1
+    with pytest.raises(ValueError, match="format"):
+        IrisCode(np.array(a.bits), np.array(a.mask), format="iris-old")
+
+
+def test_codes_of_different_formats_are_never_compared(monkeypatch: pytest.MonkeyPatch) -> None:
+    enc = sys.modules["iriskey.vision.iris.encode"]  # the package exports encode()
+    a = _code(17)
+    monkeypatch.setattr(enc, "CODE_FORMAT", "iris-test-v9")
+    b = IrisCode(np.array(a.bits), np.array(a.mask), format="iris-test-v9")
+    with pytest.raises(ValueError, match="formats differ"):
+        hamming(a, b)
+
+
+def test_fewer_compared_bits_do_not_make_an_impostor_look_closer() -> None:
+    """Code review: the minimum over shifts of a raw HD with few bits falls lower."""
+    a, b = _code(18), _code(19)
+    full = hamming(a, b)
+    keep = np.zeros_like(b.mask)
+    keep[:, :64] = 1  # a quarter of the iris visible
+    partial = IrisCode(np.array(b.bits) & keep, np.array(b.mask) & keep)
+    part = hamming(a, partial)
+    assert full is not None and part is not None and part.common_bits < full.common_bits
+    assert part.hd_norm > 0.45 and full.hd_norm > 0.4  # normalised towards 0.5
+
+
+def test_numpy_numbers_are_accepted_for_the_pupil() -> None:
+    img, _ = _eye(3)
+    c = _pupil(img)
+    seg = SEG.segment(img, Circle(np.float32(c.cx), np.float64(c.cy), np.float32(c.r)))
+    assert seg is not None
+
+
+def test_normalize_refuses_impossible_circles() -> None:
+    from iriskey.vision.iris import IrisSegmentation
+
+    img, _ = _eye(3)
+    bad = IrisSegmentation(Circle(768.0, 432.0, 90.0), Circle(768.0, 432.0, 80.0), 10.0)
+    with pytest.raises(SegmentationError):
+        normalize(img, bad)

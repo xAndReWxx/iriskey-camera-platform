@@ -8,10 +8,10 @@ Evidence so far: synthetic irises only (``tests/fixtures/synth_eye.py`` with
 ``iris_pattern``). Real accuracy needs NIR images (Sprint 8 IR gate) and annotations.
 """
 
-from iriskey.modules.iris.encode import BITS, IrisCode, encode
-from iriskey.modules.iris.match import MatchResult, hamming
-from iriskey.modules.iris.normalize import NormalizedIris, normalize
-from iriskey.modules.iris.segment import (
+from iriskey.vision.iris.encode import BITS, IrisCode, encode
+from iriskey.vision.iris.match import MatchResult, hamming
+from iriskey.vision.iris.normalize import NormalizedIris, normalize
+from iriskey.vision.iris.segment import (
     Circle,
     IrisSegmentation,
     IrisSegmenter,

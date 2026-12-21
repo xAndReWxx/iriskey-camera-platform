@@ -24,13 +24,13 @@ import cv2
 import numpy as np
 
 SECTOR_DEG = 40.0  # half width of each lateral sector
-MIN_RATIO = 1.6  # iris radius / pupil radius search range (pupil 20-70 % of the iris)
-MAX_RATIO = 5.0
+MIN_RATIO = 1.35  # iris radius / pupil radius search range: pupil 14-74 % of the iris
+MAX_RATIO = 7.0  # (dilated in the dark NIR rig ~0.7; constricted ~0.17)
 ARC_POINTS = 64  # samples per arc (both sectors)
 CENTRE_SEARCH = 0.15  # x pupil radius: how far the iris centre may be from the pupil's
 CENTRE_STEPS = 5  # per axis
 RADIUS_SMOOTH = 1.5  # Gaussian sigma (in radius steps) before the derivative
-MIN_EDGE = 8.0  # grey levels per pixel x radius step: weaker = no iris boundary
+MIN_EDGE = 2.5  # grey levels per pixel of radius at the iris edge: weaker = no boundary
 MAX_SIDE = 4096  # refuse absurd inputs (adversarial images)
 
 
@@ -49,7 +49,7 @@ class Circle:
 class IrisSegmentation:
     pupil: Circle
     iris: Circle
-    edge_strength: float  # mean level step at the iris edge (grey levels)
+    edge_strength: float  # level rise per pixel of radius at the iris edge (grey levels/px)
 
     @property
     def dilation(self) -> float:
@@ -81,9 +81,13 @@ class IrisSegmenter:
         if not isinstance(pupil, Circle):
             raise SegmentationError("pupil must be a Circle")
         h, w = img.shape
-        values = (pupil.cx, pupil.cy, pupil.r)
-        if not all(isinstance(v, int | float) and math.isfinite(v) for v in values):
+        try:
+            values = tuple(float(v) for v in (pupil.cx, pupil.cy, pupil.r))  # numpy reals too
+        except (TypeError, ValueError):
+            raise SegmentationError("pupil circle values must be numbers") from None
+        if not all(math.isfinite(v) for v in values):
             raise SegmentationError("pupil circle has non-finite values")
+        pupil = Circle(*values)
         if not (0 <= pupil.cx < w and 0 <= pupil.cy < h and 3 <= pupil.r <= min(h, w) / 4):
             raise SegmentationError("pupil circle outside the image or of an absurd size")
         p = Circle(float(pupil.cx), float(pupil.cy), float(pupil.r))
@@ -94,6 +98,17 @@ class IrisSegmenter:
         return IrisSegmentation(p, iris, round(strength, 2))
 
     def _iris(self, y: np.ndarray, p: Circle) -> tuple[Circle, float] | None:
+        # Only the part of the frame the search can reach (no full-frame blur).
+        reach = int(MAX_RATIO * p.r + CENTRE_SEARCH * p.r + 8)
+        ox, oy = max(0, int(p.cx) - reach), max(0, int(p.cy) - reach)
+        crop = y[oy : int(p.cy) + reach + 1, ox : int(p.cx) + reach + 1]
+        found = self._iris_in(crop, Circle(p.cx - ox, p.cy - oy, p.r))
+        if found is None:
+            return None
+        c, strength = found
+        return Circle(c.cx + ox, c.cy + oy, c.r), strength
+
+    def _iris_in(self, y: np.ndarray, p: Circle) -> tuple[Circle, float] | None:
         h, w = y.shape
         smooth = cv2.GaussianBlur(y, (0, 0), 1.5).astype(np.float32)
         radii = np.arange(MIN_RATIO * p.r, MAX_RATIO * p.r, max(1.0, p.r / 20), dtype=np.float32)
@@ -127,6 +142,7 @@ class IrisSegmenter:
                 means = _fill(means)
                 grad = np.gradient(_smooth1d(means, RADIUS_SMOOTH))
                 grad[~usable] = -np.inf
+                grad[[0, -1]] = -np.inf  # a peak needs a radius on both sides
                 i = int(np.argmax(grad))
                 score = float(grad[i])
                 if best is None or score > best[0]:
@@ -134,7 +150,7 @@ class IrisSegmenter:
         if best is None or not math.isfinite(best[0]):
             return None
         score, cx, cy, r = best
-        strength = score / step * max(1.0, p.r / 20)  # grey levels per radius step
+        strength = score / step  # grey levels per pixel of radius
         if strength < MIN_EDGE:
             return None
         return Circle(cx, cy, r), strength

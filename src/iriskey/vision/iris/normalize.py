@@ -19,12 +19,12 @@ most samples are skin-bright are taken as eyelid.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 
-from iriskey.modules.iris.segment import IrisSegmentation, check_image
+from iriskey.vision.iris.segment import IrisSegmentation, SegmentationError, check_image
 
 RADIAL = 32
 ANGULAR = 256
@@ -33,14 +33,19 @@ MASK_MAD = 3.5  # x MAD (scaled to sigma) from the iris median
 MIN_MAD = 3.0  # grey levels: floor for a very flat (synthetic) iris
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class NormalizedIris:
-    strip: np.ndarray  # float32 [RADIAL, ANGULAR], read-only
-    mask: np.ndarray  # bool [RADIAL, ANGULAR], True = usable, read-only
+    """Iris pixels: ``repr`` shows only the usable share, never values (rule 6)."""
+
+    strip: np.ndarray = field(repr=False)  # float32 [RADIAL, ANGULAR], read-only
+    mask: np.ndarray = field(repr=False)  # bool [RADIAL, ANGULAR], True = usable
 
     @property
     def usable(self) -> float:
         return float(self.mask.mean())
+
+    def __repr__(self) -> str:
+        return f"NormalizedIris(usable={self.usable:.3f})"
 
 
 def sample_grid(seg: IrisSegmentation) -> tuple[np.ndarray, np.ndarray]:
@@ -57,9 +62,15 @@ def sample_grid(seg: IrisSegmentation) -> tuple[np.ndarray, np.ndarray]:
 
 def normalize(y: object, seg: IrisSegmentation) -> NormalizedIris:
     img = check_image(y)
+    if not isinstance(seg, IrisSegmentation):
+        raise SegmentationError("normalize() needs an IrisSegmentation")
+    values = (seg.pupil.cx, seg.pupil.cy, seg.pupil.r, seg.iris.cx, seg.iris.cy, seg.iris.r)
+    if not all(np.isfinite(values)) or not 0 < seg.pupil.r < seg.iris.r:
+        raise SegmentationError("segmentation circles must be finite with pupil r < iris r")
     h, w = img.shape
     x, yy = sample_grid(seg)
-    strip = cv2.remap(img.astype(np.float32), x, yy, cv2.INTER_LINEAR)
+    # Remap the uint8 image (no full-frame float copy), then work in float.
+    strip = cv2.remap(img, x, yy, cv2.INTER_LINEAR).astype(np.float32)
     mask = (x >= 0) & (x <= w - 1) & (yy >= 0) & (yy <= h - 1)
     mask &= strip < GLINT_LEVEL
     # Robust iris level from the lower lateral quadrants (θ 0..60° and 120..180° below

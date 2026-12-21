@@ -7,8 +7,12 @@ the frequency domain with a 1-D Log-Gabor filter
 
 which gives a complex (analytic) response. Each sample gives **2 bits**: the signs of
 the real and the imaginary part (phase quadrant). Bits of masked samples, and bits
-whose response is too weak to have a stable sign (``FRAGILE`` x the row's median
-magnitude), are masked.
+whose part (real or imaginary, each on its own) is too weak to have a stable sign
+(``FRAGILE`` x the row's median magnitude), are masked.
+
+Every code carries ``format`` (``CODE_FORMAT``): change it whenever any parameter here
+or in ``normalize.py`` changes, so codes of two formats are never compared (``hamming``
+refuses) and stored templates of an old format are refused (re-enrol).
 
 Bit count (A24): rows ``SKIP_RADIAL``..``RADIAL - SKIP_RADIAL`` (28 of 32) x 256
 columns x 2 = **14 336 bits**, stored as ``uint8`` 0/1 arrays of shape [28, 256, 2]
@@ -18,11 +22,11 @@ Deterministic: no randomness, float64 FFT.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
-from iriskey.modules.iris.normalize import ANGULAR, RADIAL, NormalizedIris
+from iriskey.vision.iris.normalize import ANGULAR, RADIAL, NormalizedIris
 
 WAVELENGTH = 18.0  # samples per cycle along θ
 SIGMA_ON_F = 0.5
@@ -30,22 +34,50 @@ SKIP_RADIAL = 2  # rows left out at each edge
 FRAGILE = 0.1  # x median |response| of the row: weaker bits are masked
 ROWS = RADIAL - 2 * SKIP_RADIAL
 BITS = ROWS * ANGULAR * 2
+CODE_FORMAT = "iris-a24-v1"  # A24 parameters; bump on any change
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class IrisCode:
-    bits: np.ndarray  # uint8 0/1 [ROWS, ANGULAR, 2], read-only
-    mask: np.ndarray  # uint8 0/1, same shape, 1 = usable
+    """A biometric template: ``repr`` shows only its size, never bits (rule 6);
+    compare codes with ``same_as`` (arrays have no plain ``==``)."""
+
+    bits: np.ndarray = field(repr=False)  # uint8 0/1 [ROWS, ANGULAR, 2], read-only
+    mask: np.ndarray = field(repr=False)  # uint8 0/1, same shape, 1 = usable
+    format: str = CODE_FORMAT
 
     @property
     def usable_bits(self) -> int:
         return int(self.mask.sum())
 
     def __post_init__(self) -> None:
+        if self.format != CODE_FORMAT:
+            raise ValueError(f"unknown iris code format {self.format!r}")
+        clean = {}
         for name in ("bits", "mask"):
             a = getattr(self, name)
-            if a.shape != (ROWS, ANGULAR, 2) or a.dtype != np.uint8:
+            if not isinstance(a, np.ndarray) or a.shape != (ROWS, ANGULAR, 2):
                 raise ValueError(f"IrisCode.{name} must be uint8 {(ROWS, ANGULAR, 2)}")
+            if a.dtype != np.uint8 or not np.isin(a, (0, 1)).all():
+                raise ValueError(f"IrisCode.{name} must hold only 0 and 1 (uint8)")
+            copy = np.array(a, dtype=np.uint8, copy=True)
+            copy.setflags(write=False)
+            clean[name] = copy
+        if (clean["bits"] & (1 - clean["mask"])).any():
+            raise ValueError("IrisCode: masked bits must be 0")
+        object.__setattr__(self, "bits", clean["bits"])
+        object.__setattr__(self, "mask", clean["mask"])
+
+    def __repr__(self) -> str:
+        return f"IrisCode(format={self.format!r}, usable_bits={self.usable_bits})"
+
+    def same_as(self, other: object) -> bool:
+        return (
+            isinstance(other, IrisCode)
+            and other.format == self.format
+            and np.array_equal(other.bits, self.bits)
+            and np.array_equal(other.mask, self.mask)
+        )
 
 
 def log_gabor(n: int = ANGULAR, wavelength: float = WAVELENGTH) -> np.ndarray:
@@ -75,11 +107,9 @@ def encode(norm: NormalizedIris) -> IrisCode:
     s = np.where(m, s, fill[:, None])
     s = s - s.mean(axis=1, keepdims=True)
     response = np.fft.ifft(np.fft.fft(s, axis=1) * _FILTER[None, :], axis=1)
-    mag = np.abs(response)
-    floor = FRAGILE * np.median(mag, axis=1, keepdims=True)
+    floor = FRAGILE * np.median(np.abs(response), axis=1, keepdims=True)
     bits = np.stack([response.real > 0, response.imag > 0], axis=-1).astype(np.uint8)
-    usable = (m & (mag > floor))[..., None].repeat(2, axis=-1).astype(np.uint8)
+    stable = np.stack([np.abs(response.real) > floor, np.abs(response.imag) > floor], axis=-1)
+    usable = (m[..., None] & stable).astype(np.uint8)
     bits = bits & usable  # masked bits are always 0 (no information leaks into them)
-    bits.setflags(write=False)
-    usable.setflags(write=False)
     return IrisCode(bits, usable)

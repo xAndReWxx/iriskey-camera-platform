@@ -613,7 +613,9 @@ def extra_preview_port(root: Path) -> Result:
 def extra_tests(root: Path, check: str, what: str, nodes: list[str]) -> Result:
     out = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *nodes], root, 600)
     summary = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr
-    status = "PASS" if out.returncode == 0 else "FAIL"
+    # Sprint 9 review: all tests skipped (e.g. cv2 missing) exits 0 but checks nothing.
+    passed = re.search(r"\b(\d+) passed\b", summary)
+    status = "PASS" if out.returncode == 0 and passed and int(passed.group(1)) > 0 else "FAIL"
     return Result(check, status, _short(f"{what}: {summary}"))
 
 
