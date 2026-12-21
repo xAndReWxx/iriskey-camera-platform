@@ -9,6 +9,12 @@ pattern, and every path is checked to be inside the root (gate: no ``../`` trave
 writes (``core.sealed``). The app always passes the key; only tests and scripts that
 delete their own non-human data run without one.
 
+**Subjects (S7-T3):** a person's data goes into ``<root>/subjects/<code>/`` (``for_subject``;
+the code is a pseudonym such as ``s001``, never a name). ``delete_subject`` removes that
+folder completely (``.partial`` recordings included), never following a symlink, and
+checks that it is gone. On an SD card deleted blocks may stay on the flash until they
+are reused; they hold only sealed (encrypted) data, readable only with the data key.
+
 Free space is checked before a write starts: the planned size plus a reserve must fit,
 so the SD card is never filled to the last byte.
 """
@@ -23,12 +29,15 @@ import shutil
 import stat
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from iriskey.core.recording import inside_data_root
 from iriskey.core.sealed import DataKey
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
+SUBJECT_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+SUBJECTS_DIR = "subjects"
 DEFAULT_RESERVE = 1024**3  # bytes always left free on the card
 
 
@@ -38,6 +47,26 @@ class DataDirError(Exception):
 
 class DiskSpaceError(DataDirError):
     """Not enough free space for the planned write (reserve included)."""
+
+
+def subject_code(value: object) -> str:
+    """A subject pseudonym: lowercase letters, digits, ``_``, ``-``; at most 32; never
+    a real name (gate S9)."""
+    if not isinstance(value, str) or not SUBJECT_RE.fullmatch(value):
+        raise DataDirError(
+            "a subject code uses lowercase letters, digits, '_' and '-' (max 32), e.g. s001"
+        )
+    return value
+
+
+@dataclass(frozen=True)
+class DeletionResult:
+    subject: str
+    found: bool
+    files: int  # files (and symlinks) removed, or that would be removed
+    bytes: int
+    dry_run: bool
+    verified: bool  # the subject's folder no longer exists
 
 
 class DataDir:
@@ -76,6 +105,20 @@ class DataDir:
     def encrypted(self) -> bool:
         return self.key is not None
 
+    def for_subject(self, subject: str) -> DataDir:
+        """The DataDir of one subject (``subjects/<code>``, 0700, created if missing);
+        same reserve and key."""
+        code = subject_code(subject)
+        for directory in (self.root / SUBJECTS_DIR, self.root / SUBJECTS_DIR / code):
+            if directory.is_symlink():
+                raise DataDirError("a subject directory must not be a symlink")
+            directory.mkdir(mode=0o700, exist_ok=True)
+            if os.name == "posix":
+                directory.chmod(0o700)
+        return DataDir(
+            self.root / SUBJECTS_DIR / code, reserve_bytes=self.reserve_bytes, key=self.key
+        )
+
     def path(self, name: str, suffix: str = "") -> Path:
         """``<root>/<name><suffix>`` after checking the name; never outside the root."""
         if not isinstance(name, str) or not NAME_RE.fullmatch(name):
@@ -108,3 +151,40 @@ class DataDir:
                 f"not enough free space: need {planned_bytes / 1e6:.0f} MB + "
                 f"{self.reserve_bytes / 1e6:.0f} MB reserve, free {free / 1e6:.0f} MB"
             )
+
+
+def delete_subject(data: DataDir, subject: str, *, dry_run: bool = False) -> DeletionResult:
+    """Delete everything in ``subjects/<code>`` (S7-T3). Symlinks are removed, never
+    followed; the subject folder itself must not be a symlink. Only call it while no
+    process records (the CLI holds the camera lock)."""
+    code = subject_code(subject)
+    target = data.root / SUBJECTS_DIR / code
+    try:
+        info = os.lstat(target)
+    except FileNotFoundError:
+        return DeletionResult(code, False, 0, 0, dry_run, verified=True)
+    if stat.S_ISLNK(info.st_mode):
+        raise DataDirError("the subject directory is a symlink: refused")
+    if not stat.S_ISDIR(info.st_mode):
+        raise DataDirError("the subject entry is not a directory")
+    inside_data_root(target, data.root)
+    walk = list(os.walk(target, topdown=False, followlinks=False))
+    files = size = 0
+    for parent, dirs, names in walk:
+        for name in names + [d for d in dirs if os.path.islink(os.path.join(parent, d))]:
+            entry = os.lstat(os.path.join(parent, name))
+            files += 1
+            size += entry.st_size if stat.S_ISREG(entry.st_mode) else 0
+    if dry_run:
+        return DeletionResult(code, True, files, size, True, verified=False)
+    for parent, dirs, names in walk:  # bottom-up: a folder is empty when it is reached
+        for name in names:
+            os.unlink(os.path.join(parent, name))
+        for name in dirs:
+            path = os.path.join(parent, name)
+            if os.path.islink(path):
+                os.unlink(path)
+            else:
+                os.rmdir(path)
+    os.rmdir(target)
+    return DeletionResult(code, True, files, size, False, verified=not os.path.lexists(target))

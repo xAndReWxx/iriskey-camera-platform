@@ -66,7 +66,7 @@ from iriskey.core.sealed import DataKey, SealedKeyError, load_secret_file
 from iriskey.modules import load_module_class
 from iriskey.sinks.burst import DEFAULT_MAX_SECONDS as MAX_BURST_SECONDS
 from iriskey.sinks.burst import Burst, RawBurstRecorder
-from iriskey.sinks.datadir import DataDir, DataDirError
+from iriskey.sinks.datadir import DataDir, DataDirError, subject_code
 from iriskey.sinks.preview_stream import PreviewStream
 from iriskey.sinks.stills import StillWriter
 from iriskey.sinks.video import VideoRecorder
@@ -95,8 +95,14 @@ class RunRequest:
     burst_seconds: float | None = None
     stills: int = 0
     simulate_loss_after: int | None = None  # frames
+    subject: str | None = None  # S7-T3: record into subjects/<code> (a pseudonym)
 
     def __post_init__(self) -> None:
+        if self.subject is not None:
+            try:
+                subject_code(self.subject)
+            except DataDirError as exc:
+                raise UsageError(str(exc)) from None
         if self.seconds is not None and not (0 < self.seconds <= 7 * 24 * 3600):
             raise UsageError("seconds must be in (0, 1 week]")
         if not 0 <= self.stills <= 100:
@@ -200,6 +206,8 @@ class Runner:
                     reserve_bytes=self._config.reserve_mb * 1024 * 1024,
                     key=key,
                 )
+                if request.subject is not None:
+                    data = data.for_subject(request.subject)
             except DataDirError as exc:
                 self._events.emit("storage_error", error=error_text(exc))
                 return EXIT_STORAGE

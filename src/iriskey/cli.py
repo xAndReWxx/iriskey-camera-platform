@@ -3,6 +3,7 @@
 
     python -m iriskey init-keys                       # data key + preview token (S7)
     python -m iriskey cat <sealed file> > out         # decrypt to stdout (S7-T1)
+    python -m iriskey delete-subject s001 [--yes]     # S7-T3 (dry run without --yes)
     python -m iriskey info
     python -m iriskey run [--video] [--preview] [--seconds S]
     python -m iriskey record --seconds 60 [--burst 5] [--preview]
@@ -35,6 +36,7 @@ import json
 import os
 import platform
 import sys
+from dataclasses import asdict
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -62,6 +64,7 @@ from iriskey.core.sealed import (
     copy_plain,
     create_secret_file,
 )
+from iriskey.sinks.datadir import DataDir, DataDirError, delete_subject, subject_code
 
 CHILD_COMMANDS = ("run", "record", "still")
 CONFIG_ENV = "IRISKEY_CONFIG"
@@ -95,6 +98,9 @@ def _parser() -> argparse.ArgumentParser:
     cat = sub.add_parser("cat", help="decrypt one sealed file to stdout")
     cat.add_argument("file", type=Path)
     cat.add_argument("--salvage", action="store_true", help="read a file cut off by a crash")
+    delete = sub.add_parser("delete-subject", help="delete all data of one subject (S7-T3)")
+    delete.add_argument("subject", help="the subject code, e.g. s001")
+    delete.add_argument("--yes", action="store_true", help="really delete (default: dry run)")
 
     def session(name: str, help_text: str) -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_text)
@@ -103,6 +109,7 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--seconds", type=float)
         p.add_argument("--preview", action="store_true", help="serve the preview stream")
         p.add_argument("--simulate-camera-loss-after", type=int, metavar="FRAMES")
+        p.add_argument("--subject", help="record into subjects/<code> (a pseudonym, S7-T3)")
         return p
 
     run = session("run", "capture until stopped (optional video and preview)")
@@ -197,6 +204,30 @@ def _cat(config: AppConfig, path: Path, salvage: bool) -> int:
     return EXIT_OK
 
 
+def _delete_subject(config: AppConfig, subject: str, yes: bool) -> dict[str, Any]:
+    """S7-T3. Holds the camera lock: the camera owner is the only writer of data, so
+    nothing records into the folder while it is deleted."""
+    try:
+        code = subject_code(subject)
+    except DataDirError as exc:
+        raise UsageError(str(exc)) from None
+    lock = CameraLock()
+    try:
+        lock.acquire()
+    except CameraBusyError:
+        raise UsageError(
+            "the camera is owned by a running IrisKey process: stop it first"
+        ) from None
+    try:
+        data = DataDir(config.data_path, reserve_bytes=0)
+        result = delete_subject(data, code, dry_run=not yes)
+    except DataDirError as exc:
+        raise UsageError(str(exc)) from None
+    finally:
+        lock.release()
+    return asdict(result)
+
+
 def _request(args: argparse.Namespace, config: AppConfig) -> RunRequest:
     fault = args.simulate_camera_loss_after
     if fault is not None:
@@ -212,6 +243,7 @@ def _request(args: argparse.Namespace, config: AppConfig) -> RunRequest:
             video=args.video or config.video.enabled,
             preview=args.preview or config.preview.enabled,
             simulate_loss_after=fault,
+            subject=args.subject,
         )
     if args.command == "record":
         if args.seconds is None:
@@ -222,10 +254,13 @@ def _request(args: argparse.Namespace, config: AppConfig) -> RunRequest:
             preview=args.preview,
             burst_seconds=args.burst,
             simulate_loss_after=fault,
+            subject=args.subject,
         )
     if not 1 <= args.count <= 100:
         raise UsageError("still --count must be in 1..100")
-    return RunRequest(seconds=args.seconds, stills=args.count, preview=args.preview)
+    return RunRequest(
+        seconds=args.seconds, stills=args.count, preview=args.preview, subject=args.subject
+    )
 
 
 def _session(args: argparse.Namespace, config: AppConfig, events: EventWriter) -> int:
@@ -300,6 +335,9 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_OK
         if args.command == "cat":
             return _cat(config, args.file, args.salvage)
+        if args.command == "delete-subject":
+            sys.stdout.write(json.dumps(_delete_subject(config, args.subject, args.yes)) + "\n")
+            return EXIT_OK
         if args.command == "supervise":
             child = list(args.child)
             if child and child[0] == "--":
