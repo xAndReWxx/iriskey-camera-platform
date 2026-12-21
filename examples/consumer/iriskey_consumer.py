@@ -7,7 +7,11 @@ only if:
    (copy it from the Pi's keys dir over SSH; never commit it);
 2. its ``event_id`` was not seen before (replay/duplicate);
 3. it is not stale: ``ts_wall`` within ``--max-age`` seconds of now (and not more than
-   5 s in the future), and ``ts_mono_ns`` does not go backwards within one ``run_id``.
+   5 s in the future; ``--max-age 0`` turns this off when the clocks are not synced:
+   the Pi has no hardware clock), and ``ts_mono_ns`` is not more than
+   ``MONO_TOLERANCE_S`` behind the newest event of the same ``run_id`` (the producer
+   delivers its two lanes slightly out of stamp order, so a strict order would refuse
+   real events; a duplicate is caught by ``event_id``).
 
 It **imports nothing from IrisKey** (standard library only), so it shows the contract
 a real consumer (a door controller, a logger) must implement. It decides nothing about
@@ -23,6 +27,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import re
 import sys
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
@@ -31,7 +36,10 @@ from pathlib import Path
 SCHEMA = "iriskey.event/v1"
 MAX_LINE = 64 * 1024
 SEEN_LIMIT = 100_000
+RUNS_LIMIT = 1_000
 FUTURE_S = 5.0
+MONO_TOLERANCE_S = 5.0
+SIG_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def canonical(record: Mapping[str, object]) -> bytes:
@@ -49,12 +57,12 @@ def load_key(path: Path) -> bytes:
 
 class Consumer:
     def __init__(self, key: bytes, max_age_s: float = 30.0) -> None:
-        if len(key) < 32 or not 0 < max_age_s <= 86_400:
-            raise ValueError("need a 32-byte key and 0 < max_age_s <= 86400")
+        if len(key) < 32 or not 0 <= max_age_s <= 86_400:
+            raise ValueError("need a 32-byte key and 0 <= max_age_s <= 86400 (0 = off)")
         self._key = key
         self._max_age = max_age_s
         self._seen: OrderedDict[str, None] = OrderedDict()
-        self._last_mono: dict[str, int] = {}
+        self._last_mono: OrderedDict[str, int] = OrderedDict()
 
     def check(self, line: str, now: dt.datetime | None = None) -> tuple[bool, str]:
         """(accepted, reason). Never raises on bad input."""
@@ -62,13 +70,15 @@ class Consumer:
             return False, "too_long"
         try:
             record = json.loads(line)
-        except (json.JSONDecodeError, RecursionError):
+        except (ValueError, RecursionError):  # also huge integers (ValueError)
             return False, "not_json"
         if not isinstance(record, dict) or record.get("schema") != SCHEMA:
             return False, "schema"
         sig = record.get("sig")
-        if not isinstance(sig, str):
+        if sig is None:
             return False, "unsigned"
+        if not isinstance(sig, str) or not SIG_RE.fullmatch(sig):
+            return False, "bad_signature"
         try:
             expected = hmac.new(self._key, canonical(record), hashlib.sha256).hexdigest()
         except (TypeError, ValueError):
@@ -87,15 +97,19 @@ class Consumer:
             when = dt.datetime.strptime(wall, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=dt.UTC)
         except ValueError:
             return False, "envelope"
-        now = now or dt.datetime.now(dt.UTC)
-        age = (now - when).total_seconds()
-        if age > self._max_age or age < -FUTURE_S:
-            return False, "stale"
+        if self._max_age > 0:
+            now = now or dt.datetime.now(dt.UTC)
+            age = (now - when).total_seconds()
+            if age > self._max_age or age < -FUTURE_S:
+                return False, "stale"
         last = self._last_mono.get(run_id)
-        if last is not None and mono <= last:
+        if last is not None and mono < last - MONO_TOLERANCE_S * 1e9:
             return False, "stale"
         self._remember(event_id)
-        self._last_mono[run_id] = mono
+        self._last_mono[run_id] = max(mono, last or mono)
+        self._last_mono.move_to_end(run_id)
+        if len(self._last_mono) > RUNS_LIMIT:
+            self._last_mono.popitem(last=False)
         return True, str(record.get("event_type"))
 
     def _remember(self, event_id: str) -> None:
@@ -124,9 +138,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     consumer = Consumer(load_key(args.key_file), args.max_age)
     if args.events is None:
+        sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
         counts = run(sys.stdin, consumer)
     else:
-        with args.events.open(encoding="utf-8") as stream:
+        with args.events.open(encoding="utf-8", errors="replace") as stream:
             counts = run(stream, consumer)
     print(json.dumps(counts, sort_keys=True))
     return 0

@@ -183,7 +183,10 @@ def _init_keys(config: AppConfig) -> dict[str, Any]:
         except KeyFileError as exc:
             raise UsageError(str(exc)) from None
     result["key_id"] = DataKey.load(config.data_key_path).key_id.hex()
-    result["note"] = "back up data.key: without it the recordings cannot be read"
+    result["note"] = (
+        "back up data.key: without it the recordings cannot be read; copy only "
+        "events.key to an event consumer, never data.key or preview.token"
+    )
     return result
 
 
@@ -320,7 +323,7 @@ def _code(exc: SystemExit) -> int:
 def _signed_writer(events: EventWriter, config: AppConfig) -> EventWriter:
     """Sign every event when ``events.key`` exists in the keys dir (A29)."""
     path = config.events_key_path
-    if not path.exists():
+    if not (path.exists() or path.is_symlink()):  # a dangling link is an error below
         return events
     config.check_keys_dir()
     try:
@@ -341,7 +344,8 @@ def main(argv: list[str] | None = None) -> int:
     path = _config_path(args.config)
     try:
         config = load_config(path)
-        events = _signed_writer(events, config)
+        if args.command in CHILD_COMMANDS or args.command == "supervise":
+            events = _signed_writer(events, config)  # a bad key never blocks info/cat
         if args.command == "info":
             sys.stdout.write(json.dumps(_info(config, path)) + "\n")
             return EXIT_OK

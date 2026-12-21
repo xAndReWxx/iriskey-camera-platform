@@ -34,6 +34,7 @@ results at the full frame rate do not belong in events (A16).
 | `run_id` | str | 16 hex characters, one per process (ties a process's events together) |
 | `attempt` | int | restart attempt under the supervisor (0 = first start) |
 | `payload` | object | the fields below; **scalars only** (str, int, float, bool, null) |
+| `sig` | str | only when `events.key` exists (Sprint 12, A29): 64 hex characters, HMAC-SHA256 with that key over the record **without** `sig`, serialised as Python `json.dumps(record, sort_keys=True, separators=(",", ":"), allow_nan=False)` (ASCII-escaped). Consumers: check it with a constant-time compare, refuse a repeated `event_id`, refuse old `ts_wall` only if the clocks are synced (the Pi has no hardware clock), and allow a few seconds of `ts_mono_ns` reordering within a `run_id` (the two bus lanes are delivered out of stamp order); see `examples/consumer` |
 
 No event may carry an image, template, frame data, a path or a subject name (rule 6,
 gate S9): arrays, bytes, lists, dicts, non-finite numbers and text longer than 200
@@ -63,9 +64,9 @@ fit in 64 bits.
 | `module_stopped` | `module`, `frames`, `events`, `overruns`, `errors`, `bus_dropped`, `processing_p95_ms` | the runner stopped normally |
 | `module_failed` | `module`, `reason` (`exception`, `hang`, `budget`, `bad_event`), `error`, `frames` | the module was stopped; the camera keeps running |
 | `events_dropped` | `count` | the EventBus data queue was full; this many module events were lost |
-| `verify_result` | `decision`, `reason`, `templates` | 1:1 verification (Sprint 10, A26): `match` / `no_match` / `no_decision` (`reason`: `no_templates`, `gallery_error`, `too_few_bits`, later `liveness`, `quality`); number of templates compared. **No distance, no score list, no subject code** |
+| `verify_result` | `decision`, `reason`, `templates`, `attempt_id`, `input` | 1:1 verification (Sprint 10, A26): `match` / `no_match` / `no_decision` (`reason`: `no_templates`, `gallery_error`, `too_few_bits`, later `liveness`, `quality`); number of templates compared. **No distance, no score list, no subject code** |
 | `identify_result` | `identified`, `skipped` | 1:N identification: whether a subject was found (not which one) and how many subjects were skipped for a gallery error |
-| `liveness_result` | `decision`, `reasons` | PLR liveness of one attempt (Sprint 12, A28): `live` / `not_live` / `not_calibrated` / `invalid`; reason names joined by commas |
+| `liveness_result` | `decision`, `reasons`, `attempt_id`, `input` | PLR liveness of one attempt (Sprint 12, A28): `live` / `not_live` / `not_calibrated` / `invalid`; reason names joined by commas |
 | `ir_on` / `ir_off` / `ir_refused` / `ir_fault` | `seconds` / `reason` | IR interlock (Sprint 8, A23): a pulse, its end (`deadline`, `requested`, `watchdog`, `disarm`, `close`, `fault_retry`), a refusal, a GPIO fault |
 | `stimulus_on` / `stimulus_off` / `stimulus_refused` / `stimulus_fault` | `flash_ms` / `reason` | PLR stimulus LED (Sprint 11, A28); the onset time itself goes through the results channel, not events |
 | `gallery_error` | `damaged`, `stale_format` | counts of subjects whose templates could not be used (refused, never skipped silently) |

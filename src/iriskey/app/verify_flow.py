@@ -30,7 +30,10 @@ from iriskey.modules.eye.calibration import Scale
 from iriskey.modules.eye.quality import IrisQuality
 from iriskey.vision.iris import Circle, IrisSegmenter, encode, normalize
 from iriskey.vision.liveness import Calibration, LivenessResult, evaluate
-from iriskey.vision.plr import PlrError, features
+from iriskey.vision.plr import BASELINE_S, WINDOW_S, PlrError, features
+
+MAX_FRAMES = 2000  # a bounded attempt (the live path stops after the window)
+MAX_DRIFT = 0.5  # x pupil diameter: probe-to-onset tracking must stay this close
 
 Emit = Callable[[str, Mapping[str, object]], None]
 
@@ -61,27 +64,62 @@ class VerifyFlow:
         self._segmenter = IrisSegmenter()
 
     def run(
-        self, frames: Iterable[Frame], onset_ns: int, subject: str, emit: Emit | None = None
+        self,
+        frames: Iterable[Frame],
+        onset_ns: int,
+        subject: str,
+        emit: Emit | None = None,
+        *,
+        attempt_id: str = "",
+        source: str = "replay",
+        dropped_frames: int = 0,
     ) -> FlowOutcome:
+        """``attempt_id``: echoed in the events (a consumer matches the answer to its
+        request); ``source``: ``replay`` or ``camera``; ``dropped_frames``: frames the
+        subscription dropped (fifo): any drop, or a gap in frame indices, makes the
+        liveness invalid (A29)."""
         tracker = make_tracker(make_detector({}), self._scale, self._fps, 500.0)
         ts: list[int] = []
         diam: list[float | None] = []
         best: tuple[np.ndarray, Circle, int] | None = None
+        last_index: int | None = None
+        index_gap = False
+        unbroken = True  # the pupil tracked in every frame from the probe to the onset
+        start = onset_ns - int(BASELINE_S * 1e9)
+        end = onset_ns + int(WINDOW_S * 1e9) + 200_000_000
         n = found = 0
         for frame in frames:
+            if n >= MAX_FRAMES or frame.sensor_ts_ns > end:
+                break
             n += 1
+            if last_index is not None and frame.index != last_index + 1:
+                index_gap = True
+            last_index = frame.index
             r = tracker.update(frame.index, frame.sensor_ts_ns, frame.pixels)
             ts.append(frame.sensor_ts_ns)
             usable = r.found and "occluded" not in r.flags
             diam.append(float(r.diameter_mm) if usable and r.diameter_mm else None)
             found += int(r.found)
             pupil = tracker.last_pupil
-            # The iris frame: before the flash (pupil not constricted), quality passed.
-            if best is None and usable and pupil is not None and frame.sensor_ts_ns < onset_ns:
+            ts_now = frame.sensor_ts_ns
+            if best is not None and ts_now < onset_ns:
+                c = best[1]
+                near = pupil is not None and (
+                    np.hypot(pupil.cx - c.cx, pupil.cy - c.cy) <= MAX_DRIFT * 2 * c.r
+                )
+                unbroken = unbroken and r.found and near
+            # The iris frame: in the liveness baseline (just before the flash, pupil not
+            # constricted), quality passed. Code review: never earlier, so a print shown
+            # before the baseline cannot become the probe (splice attack).
+            if best is None and usable and pupil is not None and start <= ts_now < onset_ns:
                 if self._quality.assess(frame.pixels, pupil).passed:
                     circle = Circle(pupil.cx, pupil.cy, pupil.diameter / 2)
-                    best = (frame.pixels, circle, frame.sensor_ts_ns)
-        liveness = self._liveness(ts, diam, onset_ns)
+                    best = (frame.pixels, circle, ts_now)
+        probe_ts = best[2] if best is not None else None
+        if dropped_frames or index_gap:
+            liveness = LivenessResult("invalid", ("dropped_frames",))
+        else:
+            liveness = self._liveness(ts, diam, onset_ns, probe_ts if unbroken else None)
         probe = None
         if best is not None:
             seg = self._segmenter.segment(best[0], best[1])
@@ -93,15 +131,20 @@ class VerifyFlow:
             attempt = Attempt(probe, quality_passed=True, liveness=liveness, probe_ts_ns=best[2])
             result = verify_attempt(self._gallery, subject, attempt, self._spec)
         if emit is not None:
-            emit("liveness_result", liveness.event_fields())
-            emit("verify_result", result.event_fields())
+            tag = {"attempt_id": attempt_id, "input": source}
+            emit("liveness_result", {**liveness.event_fields(), **tag})
+            emit("verify_result", {**result.event_fields(), **tag})
         return FlowOutcome(result, liveness, n, found)
 
-    def _liveness(self, ts: list[int], diam: list[float | None], onset_ns: int) -> LivenessResult:
+    def _liveness(
+        self, ts: list[int], diam: list[float | None], onset_ns: int, probe_ts: int | None
+    ) -> LivenessResult:
         offset = 0 if self._calibration is None else self._calibration.onset_offset_ns
         try:
             plr = features(ts, diam, onset_ns, offset)
         except PlrError:
             return LivenessResult("invalid", ("plr",))
-        # Bound to this attempt's frames: the probe frame must lie inside (A28).
-        return evaluate(plr, self._calibration, (ts[0], ts[-1]) if ts else None)
+        # Bound to the probe frame and the frames after it (A28): the pupil was tracked
+        # without a break from the probe frame to the flash, else no window (invalid).
+        window = (probe_ts, ts[-1]) if probe_ts is not None and ts else None
+        return evaluate(plr, self._calibration, window)
