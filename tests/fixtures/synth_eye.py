@@ -14,6 +14,13 @@ about 166 px, ``docs/reports/p2-t3.md``).
 Ground truth: pupil centre/axes/angle, iris centre/diameter, glint positions, the
 visible fraction of the pupil (after the lids) and ``blink`` (lid over the pupil
 centre).
+
+Sprint 9 (iris recognition): ``iris_pattern`` (a seed) replaces the random texture by a
+**polar** pattern: a sum of seeded sinusoids in (normalised radius ρ, angle θ), with ρ
+running from the pupil edge (0) to the iris edge (1). The same seed gives the same iris
+for any pupil size (dilation), position and ``iris_rotation`` (degrees, the eye or head
+turned), so a rubber-sheet normalisation of two images of one "person" must match.
+Different seeds are different people. ``iris_texture`` is the pattern's std.
 """
 
 from __future__ import annotations
@@ -49,6 +56,8 @@ class EyeParams:
     blur_sigma: float = 0.8
     noise_sigma: float = 2.0
     seed: int = 0
+    iris_pattern: int | None = None  # Sprint 9: seed of a polar iris pattern (a "person")
+    iris_rotation: float = 0.0  # degrees; rotates the polar pattern
 
 
 @dataclass(frozen=True)
@@ -89,6 +98,23 @@ def _lid_mask(
     return covered
 
 
+PATTERN_TERMS = 40
+
+
+def polar_pattern(seed: int, rho: np.ndarray, theta: np.ndarray) -> np.ndarray:
+    """Seeded iris texture with std ~1 as a function of (ρ, θ): a sum of sinusoids with
+    whole angular frequencies (so it is continuous around the eye) and radial
+    frequencies up to ~4 cycles across the iris, plus radial "crypt" lines."""
+    rng = np.random.default_rng(10_000 + int(seed))
+    out = np.zeros(rho.shape, dtype=np.float32)
+    for _ in range(PATTERN_TERMS):
+        m = int(rng.integers(3, 48))  # angular cycles around the iris
+        f = float(rng.uniform(0.3, 4.0))  # radial cycles across the iris
+        phase = float(rng.uniform(0, 2 * math.pi))
+        out += np.cos(m * theta + 2 * math.pi * f * rho + phase).astype(np.float32)
+    return out / math.sqrt(PATTERN_TERMS / 2)
+
+
 def make_eye(p: EyeParams) -> tuple[np.ndarray, EyeTruth]:
     _check(p)
     rng = np.random.default_rng(p.seed)
@@ -111,8 +137,14 @@ def make_eye(p: EyeParams) -> tuple[np.ndarray, EyeTruth]:
         box[sclera] = p.sclera_level
         dist = np.hypot(xx - icx, yy - icy)
         iris = dist <= r
-        texture = rng.normal(0, 1, (bh * SS // 8 + 2, bw * SS // 8 + 2)).astype(np.float32)
-        texture = cv2.resize(texture, (bw * SS, bh * SS), interpolation=cv2.INTER_CUBIC)
+        if p.iris_pattern is None:
+            texture = rng.normal(0, 1, (bh * SS // 8 + 2, bw * SS // 8 + 2)).astype(np.float32)
+            texture = cv2.resize(texture, (bw * SS, bh * SS), interpolation=cv2.INTER_CUBIC)
+        else:
+            pr = (p.pupil_axes[0] + p.pupil_axes[1]) / 4
+            rho = (np.hypot(xx - pcx, yy - pcy) - pr) / max(1e-6, r - pr)
+            theta = np.arctan2(yy - pcy, xx - pcx) - math.radians(p.iris_rotation)
+            texture = polar_pattern(p.iris_pattern, rho, theta)
         box[iris] = p.iris_level + p.iris_texture * texture[iris]
         t = math.radians(p.pupil_angle)
         u = (xx - pcx) * math.cos(t) + (yy - pcy) * math.sin(t)
