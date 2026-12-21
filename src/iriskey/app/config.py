@@ -10,11 +10,16 @@ Example (all keys optional)::
     profile: eye-60
     still_profile: full-14
     data_dir: ~/iriskey-data
+    keys_dir: ~/.config/iriskey
     reserve_mb: 1024
     stall_timeout_s: 2.0
     video: {enabled: false, bitrate: 8000000, frame_skip: 2, max_minutes: 30}
     preview: {enabled: false, host: 127.0.0.1, port: 8090}
     modules: {frame_stats: {enabled: false, settings: {every_n: 60}}}
+
+``keys_dir`` (S7-T1) holds ``data.key`` (seals every recording) and ``preview.token``
+(S7-T2); create them with ``python -m iriskey init-keys``. It must be outside the data
+directory and outside the repository (checked when the app starts).
 
 ``modules`` (P4-T1): keys must be names in ``iriskey.modules.AVAILABLE`` (never import
 paths); ``settings`` are checked against the module's declared ``SETTINGS``.
@@ -35,6 +40,10 @@ from iriskey.modules import load_module_class
 from iriskey.sinks.preview_stream import PreviewSettings
 
 DEFAULT_CONFIG = Path(__file__).resolve().parents[3] / "config" / "iriskey.yaml"
+CHECKOUT = DEFAULT_CONFIG.parents[1]  # the repository (keys must never be inside it)
+DEFAULT_KEYS_DIR = "~/.config/iriskey"
+DATA_KEY_FILE = "data.key"
+PREVIEW_TOKEN_FILE = "preview.token"  # noqa: S105 - a file name, not a secret
 MAX_CONFIG_BYTES = 64 * 1024
 
 
@@ -61,6 +70,7 @@ class AppConfig:
     profile: str = "eye-60"  # D18
     still_profile: str | None = "full-14"
     data_dir: str = "~/iriskey-data"
+    keys_dir: str = DEFAULT_KEYS_DIR
     reserve_mb: int = 1024
     stall_timeout_s: float = 2.0
     video: VideoConfig = field(default_factory=VideoConfig)
@@ -74,6 +84,18 @@ class AppConfig:
     @property
     def data_path(self) -> Path:
         return Path(self.data_dir).expanduser()
+
+    @property
+    def keys_path(self) -> Path:
+        return Path(self.keys_dir).expanduser()
+
+    @property
+    def data_key_path(self) -> Path:
+        return self.keys_path / DATA_KEY_FILE
+
+    @property
+    def preview_token_path(self) -> Path:
+        return self.keys_path / PREVIEW_TOKEN_FILE
 
 
 def _check_keys(where: str, data: Mapping[str, Any], known: set[str]) -> None:
@@ -100,14 +122,14 @@ def _name(where: str, value: object) -> str:
     return value  # load_profile() checks the exact pattern
 
 
-def check_data_dir(value: object) -> str:
+def check_data_dir(value: object, name: str = "data_dir") -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 256:
-        raise ConfigError("data_dir must be a non-empty path string")
+        raise ConfigError(f"{name} must be a non-empty path string")
     if any(not ch.isprintable() for ch in value):
-        raise ConfigError("data_dir must be printable")
+        raise ConfigError(f"{name} must be printable")
     for parts in (PurePosixPath(value).parts, PureWindowsPath(value).parts):
         if ".." in parts:
-            raise ConfigError("data_dir must not contain '..' (path traversal)")
+            raise ConfigError(f"{name} must not contain '..' (path traversal)")
     return value
 
 
@@ -123,6 +145,7 @@ def parse_config(data: object) -> AppConfig:
             "profile",
             "still_profile",
             "data_dir",
+            "keys_dir",
             "reserve_mb",
             "stall_timeout_s",
             "video",
@@ -138,6 +161,8 @@ def parse_config(data: object) -> AppConfig:
         kwargs["still_profile"] = None if value is None else _name("still_profile", value)
     if "data_dir" in data:
         kwargs["data_dir"] = check_data_dir(data["data_dir"])
+    if "keys_dir" in data:
+        kwargs["keys_dir"] = check_data_dir(data["keys_dir"], "keys_dir")
     if "reserve_mb" in data:
         kwargs["reserve_mb"] = _int("reserve_mb", data["reserve_mb"], 0, 1024 * 1024)
     if "stall_timeout_s" in data:

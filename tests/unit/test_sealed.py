@@ -1,0 +1,268 @@
+"""S7-T1: sealed (encrypted, authenticated) files and key files. Evidence: synthetic."""
+
+from __future__ import annotations
+
+import io
+import os
+import stat
+import struct
+
+import pytest
+
+from iriskey.core.sealed import (
+    HEADER_BYTES,
+    MAGIC,
+    DataKey,
+    SealedFormatError,
+    SealedKeyError,
+    SealedReader,
+    SealedWriter,
+    create_secret_file,
+    is_sealed,
+    load_secret_file,
+    sealed_plain_size,
+)
+
+CHUNK = 1024  # small chunks make boundaries easy to test
+
+
+def _seal(data: bytes, key: DataKey, chunk: int = CHUNK, writes: int = 7) -> bytes:
+    raw = io.BytesIO()
+    writer = SealedWriter(raw, key, chunk_size=chunk, close_raw=False)
+    step = max(1, len(data) // writes)
+    for i in range(0, len(data), step):
+        writer.write(data[i : i + step])
+    writer.close()
+    return raw.getvalue()
+
+
+def _open(blob: bytes, key: DataKey, **kw: object) -> SealedReader:
+    return SealedReader(io.BytesIO(blob), key, **kw)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("size", [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK, 5000])
+def test_round_trip_any_size(size: int) -> None:
+    key = DataKey.generate()
+    data = os.urandom(size)
+    blob = _seal(data, key)
+    assert blob.startswith(MAGIC)
+    assert _open(blob, key).read() == data
+    assert sealed_plain_size(io.BytesIO(blob)) == size
+
+
+def test_no_plaintext_in_the_sealed_bytes() -> None:
+    key = DataKey.generate()
+    data = b"EYE-PIXELS!" * 2000
+    blob = _seal(data, key)
+    assert b"EYE-PIXELS" not in blob
+
+
+def test_reads_in_small_pieces_and_lines_across_chunks() -> None:
+    key = DataKey.generate()
+    lines = [f'{{"index": {i}, "pad": "{"x" * (i % 300)}"}}\n'.encode() for i in range(200)]
+    blob = _seal(b"".join(lines), key)
+    reader = _open(blob, key)
+    got = [reader.readline(64 * 1024) for _ in range(200)]
+    assert got == lines
+    assert reader.readline() == b""
+    reader = _open(blob, key)
+    pieces = []
+    while piece := reader.read(333):
+        pieces.append(piece)
+    assert b"".join(pieces) == b"".join(lines)
+
+
+def test_readline_limit_is_respected() -> None:
+    key = DataKey.generate()
+    reader = _open(_seal(b"a" * 5000 + b"\n", key), key)
+    assert reader.readline(100) == b"a" * 100
+
+
+def test_wrong_key_is_named_clearly() -> None:
+    blob = _seal(b"data" * 100, DataKey.generate())
+    with pytest.raises(SealedKeyError, match="different key"):
+        _open(blob, DataKey.generate())
+
+
+def test_a_flipped_bit_fails_authentication() -> None:
+    key = DataKey.generate()
+    blob = bytearray(_seal(os.urandom(3 * CHUNK), key))
+    blob[HEADER_BYTES + 4 + 10] ^= 0x01
+    with pytest.raises(SealedFormatError, match="authentication"):
+        _open(bytes(blob), key).read()
+
+
+def test_a_changed_header_fails_authentication() -> None:
+    key = DataKey.generate()
+    blob = bytearray(_seal(os.urandom(100), key))
+    blob[20] ^= 0x01  # inside the salt
+    with pytest.raises(SealedFormatError):
+        _open(bytes(blob), key).read()
+
+
+def _records(blob: bytes) -> list[bytes]:
+    out, pos = [], HEADER_BYTES
+    while pos < len(blob):
+        (n,) = struct.unpack(">I", blob[pos : pos + 4])
+        out.append(blob[pos : pos + 4 + n])
+        pos += 4 + n
+    return out
+
+
+def test_swapped_chunks_fail() -> None:
+    key = DataKey.generate()
+    blob = _seal(os.urandom(4 * CHUNK + 10), key)
+    recs = _records(blob)
+    swapped = blob[:HEADER_BYTES] + recs[1] + recs[0] + b"".join(recs[2:])
+    with pytest.raises(SealedFormatError):
+        _open(swapped, key).read()
+
+
+def test_a_missing_final_chunk_is_truncation_unless_salvaging() -> None:
+    key = DataKey.generate()
+    data = os.urandom(4 * CHUNK + 10)
+    blob = _seal(data, key)
+    recs = _records(blob)
+    cut = blob[:HEADER_BYTES] + b"".join(recs[:-1])  # final record removed
+    with pytest.raises(SealedFormatError, match="truncated"):
+        _open(cut, key).read()
+    assert _open(cut, key, salvage=True).read() == data[: 4 * CHUNK]
+
+
+def test_a_final_chunk_can_not_be_dropped_when_it_is_full() -> None:
+    """A file of exactly n chunks: the last full chunk carries the final flag, so
+    removing it leaves a file without a final chunk (truncated), never a valid one."""
+    key = DataKey.generate()
+    data = os.urandom(3 * CHUNK)
+    recs = _records(_seal(data, key))
+    blob = _seal(data, key)
+    cut = blob[:HEADER_BYTES] + b"".join(_records(blob)[:-1])
+    assert len(recs) == 4  # three full chunks + an empty final record
+    with pytest.raises(SealedFormatError, match="truncated"):
+        _open(cut, key).read()
+
+
+def test_a_torn_last_record_is_salvaged() -> None:
+    key = DataKey.generate()
+    data = os.urandom(3 * CHUNK + 5)
+    blob = _seal(data, key)
+    torn = blob[:-7]
+    with pytest.raises(SealedFormatError):
+        _open(torn, key).read()
+    assert _open(torn, key, salvage=True).read() == data[: 3 * CHUNK]
+    assert sealed_plain_size(io.BytesIO(torn)) == 3 * CHUNK
+
+
+def test_trailing_bytes_after_the_final_chunk_are_refused() -> None:
+    key = DataKey.generate()
+    blob = _seal(b"abc", key) + b"junk"
+    with pytest.raises(SealedFormatError):
+        _open(blob, key).read()
+
+
+@pytest.mark.parametrize(
+    "blob",
+    [b"", b"IKSEAL1", MAGIC + b"\0" * 10, b"P5\n640 480\n255\n" + b"\0" * 100],
+)
+def test_short_or_foreign_files_are_refused(blob: bytes) -> None:
+    with pytest.raises(SealedFormatError):
+        _open(blob, DataKey.generate())
+
+
+def test_a_huge_record_length_is_refused_without_reading_it() -> None:
+    key = DataKey.generate()
+    blob = _seal(b"x", key)
+    bad = blob[:HEADER_BYTES] + struct.pack(">I", 2**31) + b"\0" * 32
+    with pytest.raises(SealedFormatError):
+        _open(bad, key).read()
+
+
+def test_is_sealed_peeks_without_moving() -> None:
+    key = DataKey.generate()
+    stream = io.BytesIO(_seal(b"x", key))
+    assert is_sealed(stream)
+    assert stream.tell() == 0
+    assert not is_sealed(io.BytesIO(b"plain"))
+
+
+def test_writer_emits_full_chunks_before_close() -> None:
+    """Crash safety: everything but the last partial chunk is on the stream already."""
+    key = DataKey.generate()
+    raw = io.BytesIO()
+    writer = SealedWriter(raw, key, chunk_size=CHUNK, close_raw=False)
+    writer.write(os.urandom(3 * CHUNK + 5))
+    writer.flush()
+    assert len(raw.getvalue()) == HEADER_BYTES + 3 * (4 + CHUNK + 16)
+    writer.close()
+    writer.close()  # idempotent
+    with pytest.raises(ValueError):
+        writer.write(b"x")
+
+
+def test_commit_seals_pending_bytes_for_crash_safety() -> None:
+    key = DataKey.generate()
+    raw = io.BytesIO()
+    writer = SealedWriter(raw, key, chunk_size=CHUNK, close_raw=False)
+    writer.write(b"line one\n")
+    writer.commit()
+    writer.write(b"line two\n" * 300)
+    writer.commit()
+    crashed = raw.getvalue()  # no final record yet
+    assert _open(crashed, key, salvage=True).read() == b"line one\n" + b"line two\n" * 300
+    assert sealed_plain_size(io.BytesIO(crashed)) == 9 + 2700
+    writer.write(b"end")
+    writer.close()
+    assert _open(raw.getvalue(), key).read().endswith(b"two\nend")
+
+
+def test_key_repr_never_shows_the_secret() -> None:
+    key = DataKey.generate()
+    assert key.secret.hex() not in repr(key)
+    assert key.secret.hex() not in str(key)
+
+
+def test_secret_file_create_and_load(tmp_path) -> None:
+    path = tmp_path / "keys" / "data.key"
+    create_secret_file(path)
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    secret = load_secret_file(path)
+    assert len(secret) == 32
+    assert DataKey.load(path).secret == secret
+    with pytest.raises(FileExistsError):
+        create_secret_file(path)  # never overwrites a key
+
+
+@pytest.mark.parametrize("content", [b"", b"zz" * 32 + b"\n", b"ab" * 31 + b"\n", b"ab" * 200])
+def test_bad_secret_files_are_refused(tmp_path, content: bytes) -> None:
+    path = tmp_path / "data.key"
+    path.write_bytes(content)
+    if os.name == "posix":
+        path.chmod(0o600)
+    with pytest.raises(SealedKeyError):
+        load_secret_file(path)
+
+
+def test_missing_secret_file_has_a_hint(tmp_path) -> None:
+    with pytest.raises(SealedKeyError, match="init-keys"):
+        load_secret_file(tmp_path / "nope.key")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_a_group_readable_key_is_refused(tmp_path) -> None:
+    path = tmp_path / "data.key"
+    create_secret_file(path)
+    path.chmod(0o640)
+    with pytest.raises(SealedKeyError, match="0600"):
+        load_secret_file(path)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="symlinks need privileges on Windows")
+def test_a_symlinked_key_is_refused(tmp_path) -> None:
+    real = tmp_path / "real.key"
+    create_secret_file(real)
+    link = tmp_path / "link.key"
+    link.symlink_to(real)
+    with pytest.raises(SealedKeyError):
+        load_secret_file(link)

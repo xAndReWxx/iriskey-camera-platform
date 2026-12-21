@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-050 — Plaintext frames can still reach the SD card through swap or a core dump
+- Date: 2026-12-21 · Sprint/Task: S7/S7-T1 · Severity: medium · Status: open (user decision, needs `sudo`)
+- Symptom (design review, no observation): S7-T1 seals every file the app writes, but frames held in RAM (a raw burst queue is up to 1 GiB) can be paged out to swap or written into a core dump. If the Pi swaps to a file or partition on the SD card, plaintext pixels land on the card outside `~/iriskey-data`.
+- Root cause: OS memory management; not controlled by IrisKey code.
+- Fix / workaround (proposed, not done): check the Pi's swap setup (`swapon --show`; Trixie may use zram, which stays in RAM); if a disk swap exists, disable it or encrypt it, and set `ulimit -c 0` / systemd `LimitCORE=0` for the service (P10-T1). Needs the user's approval (system change).
+- Regression test: n/a (system configuration); the Sprint 7 gate records the swap state.
+- Evidence: design review only.
+
 ### ISSUE-049 — Sprint 6 review: pupil at the frame edge mismeasured; search cost while the eye is away
 - Date: 2026-12-21 · Sprint/Task: S6 (code review) · Severity: medium · Status: fixed
 - Symptom (review; reproduced synthetic): a pupil cut by the bottom of the frame (centre 12 px above it) was reported as a 74 x 57 px ellipse (true 56 px) with coverage 0.82, so not flagged `occluded`: rays leaving the frame read the replicated border row (`BORDER_REPLICATE`) and gave false edge points. After a loss the tracker kept the old window, so every frame with no eye ran up to three searches (hint, window, full frame) and could lock onto a dark spot near the old position. A hint 25 px off gave a centre 0.65 px off (rays from an off-centre start).

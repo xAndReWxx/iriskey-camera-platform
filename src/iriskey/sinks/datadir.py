@@ -5,6 +5,10 @@ must exist, must not be a symlink and, on POSIX, must be a 0700 directory owned 
 user. Names are generated (``<kind>-<UTC time>-<n>``) or checked against a strict
 pattern, and every path is checked to be inside the root (gate: no ``../`` traversal).
 
+**Encryption at rest (S7-T1):** a DataDir made with ``key`` makes every sink seal what it
+writes (``core.sealed``). The app always passes the key; only tests and scripts that
+delete their own non-human data run without one.
+
 Free space is checked before a write starts: the planned size plus a reserve must fit,
 so the SD card is never filled to the last byte.
 """
@@ -22,6 +26,7 @@ import time
 from pathlib import Path
 
 from iriskey.core.recording import inside_data_root
+from iriskey.core.sealed import DataKey
 
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}")
 DEFAULT_RESERVE = 1024**3  # bytes always left free on the card
@@ -36,7 +41,9 @@ class DiskSpaceError(DataDirError):
 
 
 class DataDir:
-    def __init__(self, root: Path, *, reserve_bytes: int = DEFAULT_RESERVE) -> None:
+    def __init__(
+        self, root: Path, *, reserve_bytes: int = DEFAULT_RESERVE, key: DataKey | None = None
+    ) -> None:
         root = Path(root).expanduser()
         if root.is_symlink():
             raise DataDirError("the data root must not be a symlink")
@@ -59,8 +66,15 @@ class DataDir:
             raise ValueError("reserve_bytes must be an int >= 0")
         self.root = root.resolve(strict=True)
         self.reserve_bytes = reserve_bytes
+        if key is not None and not isinstance(key, DataKey):
+            raise TypeError("key must be a DataKey")
+        self.key = key
         self._counter = itertools.count()
         self._lock = threading.Lock()
+
+    @property
+    def encrypted(self) -> bool:
+        return self.key is not None
 
     def path(self, name: str, suffix: str = "") -> Path:
         """``<root>/<name><suffix>`` after checking the name; never outside the root."""

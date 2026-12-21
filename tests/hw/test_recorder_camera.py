@@ -22,37 +22,35 @@ from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.camera.replay_source import FileReplaySource
 from iriskey.core.bus import FrameBus
+from iriskey.core.sealed import DataKey, copy_plain
 from iriskey.sinks.burst import RawBurstRecorder
 from iriskey.sinks.datadir import DataDir
 from iriskey.sinks.stills import StillWriter, read_pgm
 from iriskey.sinks.video import VideoRecorder
 
 DATA_DIR = Path.home() / "iriskey-data"
+KEY = DataKey.generate()  # S7-T1: everything on the card is sealed (key in RAM only)
 
 
 def _video_frames(path: Path) -> int | None:
+    """Packets in a sealed video: decrypted into ffprobe's stdin, never onto the card."""
     ffprobe = shutil.which("ffprobe")
     if ffprobe is None:
         return None
-    out = subprocess.run(  # noqa: S603 - fixed tool, our own file
-        [
-            ffprobe,
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-count_packets",
-            "-show_entries",
-            "stream=nb_read_packets",
-            "-of",
-            "csv=p=0",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    args = "-v error -select_streams v:0 -count_packets -show_entries"
+    args += " stream=nb_read_packets -of csv=p=0 -f mpegts -i pipe:0"
+    proc = subprocess.Popen(  # noqa: S603 - fixed tool, our own data on stdin
+        [ffprobe, *args.split()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=False
     )
-    first = next((line for line in out.stdout.splitlines() if line.strip()), "")
+    assert proc.stdin is not None  # noqa: S101
+    try:
+        copy_plain(path, KEY, proc.stdin)
+    except BrokenPipeError:
+        pass
+    finally:
+        proc.stdin.close()
+    stdout = proc.communicate(timeout=120)[0].decode()
+    first = next((line for line in stdout.splitlines() if line.strip()), "")
     return int(first) if first.strip().isdigit() else None  # MPEG-TS: printed per program
 
 
@@ -67,7 +65,7 @@ def capture() -> Iterator[tuple[Picamera2Source, CaptureManager, DataDir]]:
             manager = CaptureManager(source, FrameBus())
             manager.start()
             try:
-                yield source, manager, DataDir(work, reserve_bytes=512 * 1024**2)
+                yield source, manager, DataDir(work, reserve_bytes=512 * 1024**2, key=KEY)
             finally:
                 manager.stop()
             assert manager.error is None, f"capture failed: {manager.error}"
@@ -91,7 +89,7 @@ def test_video_and_raw_burst_together(capture) -> None:  # type: ignore[no-untyp
     assert video_result is not None and video_result.stopped_by == "user"
     assert result.complete, result.error
     assert result.recorder_drops == 0
-    with FileReplaySource(result.path) as replay:
+    with FileReplaySource(result.path, key=KEY) as replay:
         assert sum(1 for _ in replay) == result.frames_written
     encoded = _video_frames(path)
     fps = (result.frames_written - 1) / result.sensor_seconds if result.sensor_seconds else 0
@@ -114,7 +112,7 @@ def test_still_then_video_continues(capture) -> None:  # type: ignore[no-untyped
     t0 = time.monotonic()
     result = StillWriter(manager, data).capture(timeout=5)
     took = time.monotonic() - t0
-    pixels = read_pgm(result.image)
+    pixels = read_pgm(result.image, key=KEY)
     assert pixels.shape == (2592, 4608)
     time.sleep(1.0)
     after = manager.stats().frames
@@ -140,7 +138,7 @@ def test_still_pauses_the_video_and_it_continues(capture) -> None:  # type: igno
     result = video.stop()
     assert result is not None and result.error is None and result.stopped_by == "user"
     assert len(result.segments) == 2
-    assert read_pgm(still.image).shape == (2592, 4608)
+    assert read_pgm(still.image, key=KEY).shape == (2592, 4608)
     counts = [_video_frames(path) for path in result.segments]
     for count in counts:
         assert count is None or count > 0

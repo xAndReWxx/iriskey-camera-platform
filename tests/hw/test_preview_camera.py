@@ -27,6 +27,7 @@ from iriskey.camera.ownership import owned_camera
 from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.core.bus import FrameBus
+from iriskey.core.sealed import DataKey
 from iriskey.sinks.datadir import DataDir
 from iriskey.sinks.preview_stream import PreviewSettings, PreviewStream
 from iriskey.sinks.video import VideoRecorder
@@ -78,7 +79,11 @@ def capture() -> Iterator[tuple[Picamera2Source, CaptureManager, DataDir]]:
             manager = CaptureManager(source, FrameBus())
             manager.start()
             try:
-                yield source, manager, DataDir(work, reserve_bytes=512 * 1024**2)
+                yield (
+                    source,
+                    manager,
+                    DataDir(work, reserve_bytes=512 * 1024**2, key=DataKey.generate()),
+                )
             finally:
                 manager.stop()
             assert manager.error is None, f"capture failed: {manager.error}"

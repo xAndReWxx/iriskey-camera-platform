@@ -146,6 +146,7 @@ class RawBurstRecorder:
                 profile=self._profile,
                 data_root=self._data.root,
                 sync_every_bytes=SYNC_EVERY,
+                key=self._data.key,
             )
             writer.open()  # fails here (exists, permissions) before any frame is queued
             self._count += 1

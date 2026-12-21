@@ -3,7 +3,8 @@
 The encoder runs on the owned camera (``EncoderCapable``) through the CaptureManager;
 this sink only chooses safe paths inside the data root, checks free space and watches
 it while recording. Files are MPEG-TS (``.ts``, play in VLC; still playable if the
-process dies), created 0600 and written by a background thread (ISSUE-023).
+process dies), created 0600 and written by a background thread (ISSUE-023). With a DataDir key the
+files are sealed (S7-T1): watch one with ``python -m iriskey cat <file> | vlc -``.
 
 **Segments (D17):** a still pauses the video. The CaptureManager calls this sink's pause
 hook (the encoder stops, the segment file is closed), takes the still, then the resume
@@ -117,7 +118,7 @@ class VideoRecorder:
         path = self._data.path(self._base if n == 0 else f"{self._base}-s{n}", VIDEO_SUFFIX)
         # Room for one check interval of video, plus the reserve.
         self._data.require_free(int(self._interval * self._settings.bitrate / 8) + 1)
-        stream = BackgroundFile(open_new_private(path))  # this sink owns the file
+        stream = BackgroundFile(open_new_private(path), key=self._data.key)  # sink owns it
         try:
             handle = self._manager.start_video(self._settings, stream)
         except BaseException:

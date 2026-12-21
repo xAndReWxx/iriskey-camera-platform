@@ -63,7 +63,7 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     "camera_error": frozenset({"reason", "error"}),
     "storage_error": frozenset({"error"}),
     "internal_error": frozenset({"error"}),
-    "recording_started": frozenset({"kind", "name"}),
+    "recording_started": frozenset({"kind", "name", "encrypted"}),
     "recording_stopped": frozenset(
         {"kind", "name", "seconds", "size_bytes", "segments", "stopped_by", "error"}
     ),

@@ -13,6 +13,8 @@ dependencies = [
     "numpy>=2.2",
     # Pi: python3-yaml 6.0.2 from apt. Only yaml.safe_load is allowed (S7/S8).
     "PyYAML>=6.0",
+    # S7-T1 encryption at rest (ChaCha20-Poly1305, HKDF). Pi: python3-cryptography 43 from apt.
+    "cryptography>=43",
 ]
 
 [project.optional-dependencies]

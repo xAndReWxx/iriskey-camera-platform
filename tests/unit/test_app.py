@@ -31,6 +31,7 @@ from iriskey.app.supervisor import ATTEMPT_ENV, SUPERVISOR_ENV, supervise
 from iriskey.camera.ownership import CameraLock
 from iriskey.camera.synthetic_source import SyntheticSource
 from iriskey.core.events import EventError, EventWriter
+from iriskey.core.sealed import create_secret_file
 from iriskey.sinks import datadir as datadir_module
 from iriskey.sinks.preview_stream import PreviewSettings
 
@@ -183,8 +184,13 @@ def _runner(
     out: io.StringIO,
     factory,  # type: ignore[no-untyped-def]
     data_root: Path | None = None,
+    make_keys: bool = True,
     **config: object,
 ) -> Runner:
+    config.setdefault("keys_dir", str(tmp_path / "keys"))
+    key_file = Path(str(config["keys_dir"])) / "data.key"
+    if make_keys and not key_file.exists():
+        create_secret_file(key_file)  # S7-T1: the app records only with a data key
     cfg = AppConfig(
         data_dir=str(data_root or tmp_path / "missing"),
         reserve_mb=0,

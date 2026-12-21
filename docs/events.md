@@ -49,7 +49,7 @@ fit in 64 bits.
 | `camera_error` | `reason`, `error` | the process will exit 3 (restart). `reason`: `busy`, `start_failed`, `close_failed`, `failed` (source failure, incl. stall), `simulated` (fault injection), `unresponsive` (an encoder or still call failed or timed out) |
 | `storage_error` | `error` | exit 4 (no restart): data dir unsafe or missing, disk full at a start, output file failed. Exception: a burst not written in time at the end of a session is reported without changing the exit code |
 | `internal_error` | `error` | exit 1 (no restart): a bug, not the camera |
-| `recording_started` | `kind` (`video`, `burst`), `name` | a recording began (name only, no path) |
+| `recording_started` | `kind` (`video`, `burst`), `name`, `encrypted` (S7-T1: always true from the app) | a recording began (name only, no path) |
 | `recording_stopped` | `kind`, `name`, `seconds`, `size_bytes`, `segments`, `stopped_by`, `error` | video ended. `stopped_by`: `user`, `max_seconds`, `disk_space`, `write_error`, `capture_ended`, `resume_failed` |
 | `burst_written` | `name`, `complete`, `frames`, `recorder_drops`, `error` | a raw Y burst is on the card |
 | `still_taken` | `name`, `width`, `height` | a still was written (PGM + JSON) |

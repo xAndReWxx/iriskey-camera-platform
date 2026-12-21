@@ -21,6 +21,10 @@ up to the last complete record can be read with ``FileReplaySource(..., salvage=
 which stops at a torn index line or at the first record whose pixels are missing (the
 two files are buffered separately, so either may be ahead after a crash).
 
+**Encryption at rest (S7-T1):** with ``key`` both files are sealed (``core.sealed``):
+nothing but ciphertext reaches the disk, the ``.partial`` directory included. The JSON
+format above is then the plaintext inside the sealed files.
+
 Recordings hold biometric images: write them only under ``data/`` (laptop) or
 ``~/iriskey-data`` (Pi). With ``data_root`` the writer refuses any directory that is not
 inside that root (symlinks resolved). It creates the directory 0700 and the files 0600
@@ -41,6 +45,7 @@ from typing import IO, Any, Self
 import numpy as np
 
 from iriskey.core.frame import Frame
+from iriskey.core.sealed import DataKey, SealedWriter
 
 FORMAT = "iriskey-replay"
 VERSION = 1
@@ -156,7 +161,8 @@ class ReplayWriter:
     ``directory`` must not exist (nor ``<directory>.partial``); its parent must. Frames go
     to ``<directory>.partial`` and the directory gets its final name in close(). If
     close() fails (e.g. disk full) the ``.partial`` directory is kept and the error raised.
-    With ``data_root`` the directory must be inside that root.
+    With ``data_root`` the directory must be inside that root. With ``key`` the files
+    are sealed (encrypted and authenticated, S7-T1).
     """
 
     def __init__(
@@ -170,6 +176,7 @@ class ReplayWriter:
         profile: str = "",
         data_root: Path | None = None,
         sync_every_bytes: int | None = None,
+        key: DataKey | None = None,
     ) -> None:
         for name, side in (("width", width), ("height", height)):
             if isinstance(side, bool) or not isinstance(side, int) or not 0 < side <= MAX_SIDE:
@@ -193,8 +200,9 @@ class ReplayWriter:
             "source": clean_name(source),
             "profile": clean_name(profile),
         }
-        self._frames: IO[bytes] | None = None
-        self._index: IO[bytes] | None = None
+        self._key = key
+        self._frames: IO[bytes] | SealedWriter | None = None
+        self._index: IO[bytes] | SealedWriter | None = None
         self._last: tuple[int, int] | None = None
         if sync_every_bytes is not None and (
             isinstance(sync_every_bytes, bool)
@@ -221,9 +229,23 @@ class ReplayWriter:
         self.partial_directory.mkdir(mode=0o700)  # FileExistsError: never overwrite
         if os.name == "posix":
             self.partial_directory.chmod(0o700)
-        self._frames = os.fdopen(open_new_private(self.partial_directory / FRAMES_FILE), "wb")
-        self._index = os.fdopen(open_new_private(self.partial_directory / INDEX_FILE), "wb")
+        self._frames = self._new_file(FRAMES_FILE)
+        self._index = self._new_file(INDEX_FILE)
         self._index.write((dumps(self._header) + "\n").encode("utf-8"))
+
+    def _new_file(self, name: str) -> IO[bytes] | SealedWriter:
+        raw = os.fdopen(open_new_private(self.partial_directory / name), "wb")
+        if self._key is None:
+            return raw
+        try:
+            return SealedWriter(raw, self._key)
+        except BaseException:
+            raw.close()
+            raise
+
+    @property
+    def encrypted(self) -> bool:
+        return self._key is not None
 
     def write(self, frame: Frame) -> None:
         if self._frames is None or self._index is None:
@@ -266,6 +288,8 @@ class ReplayWriter:
         if self._frames is None or self._index is None:
             raise RuntimeError("open() the ReplayWriter first")
         for stream in (self._frames, self._index):
+            if isinstance(stream, SealedWriter):
+                stream.commit()  # pending bytes sealed: a crash keeps them (salvage)
             stream.flush()
             _datasync(stream.fileno())
         self._unsynced = 0

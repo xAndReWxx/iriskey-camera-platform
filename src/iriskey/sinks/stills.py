@@ -9,10 +9,14 @@ capture, switch back; video frames pause ~0.7-1 s). It is stored as:
   "sensor_ts_ns", "metadata", "skipped"}`` (no path, host or user name).
 
 Both files are created 0600, never overwritten, synced, and only inside the data root.
+With a DataDir key both are sealed (S7-T1, ``core.sealed``); ``read_pgm`` and
+``read_still_meta`` take the key.
 """
 
 from __future__ import annotations
 
+import io
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +26,7 @@ import numpy as np
 from iriskey.camera.capture import CaptureManager
 from iriskey.core.frame import Frame
 from iriskey.core.recording import dumps, open_new_private, safe_metadata
+from iriskey.core.sealed import MAGIC, DataKey, SealedReader, SealedWriter
 from iriskey.sinks.datadir import DataDir
 
 STILL_FORMAT = "iriskey-still"
@@ -38,18 +43,42 @@ class StillResult:
     sensor_ts_ns: int
 
 
-def _write_new(path: Path, data: bytes) -> None:
+MAX_STILL_BYTES = 64 * 1024 * 1024
+
+
+def _write_new(path: Path, data: bytes, key: DataKey | None) -> None:
     fd = open_new_private(path)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(data)
-        stream.flush()
-        os.fsync(stream.fileno())
+    stream = os.fdopen(fd, "wb")
+    if key is None:
+        with stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        return
+    try:
+        sealed = SealedWriter(stream, key)
+    except BaseException:
+        stream.close()
+        raise
+    try:
+        sealed.write(data)
+    finally:
+        sealed.close()  # final record, flush, fsync, close
 
 
-def write_still(image: Path, meta: Path, still: Frame) -> None:
-    """Write ``still`` as PGM + JSON (new files, 0600). Used by StillWriter and tests."""
+def _read(path: Path, key: DataKey | None) -> bytes:
+    data = Path(path).read_bytes()
+    if not data.startswith(MAGIC):
+        return data
+    if key is None:
+        raise ValueError(f"{Path(path).name} is encrypted: a data key is needed")
+    return SealedReader(io.BytesIO(data), key).read()
+
+
+def write_still(image: Path, meta: Path, still: Frame, key: DataKey | None = None) -> None:
+    """Write ``still`` as PGM + JSON (new files, 0600; sealed with ``key``)."""
     header = f"P5\n{still.width} {still.height}\n255\n".encode("ascii")
-    _write_new(image, header + np.ascontiguousarray(still.pixels).tobytes())
+    _write_new(image, header + np.ascontiguousarray(still.pixels).tobytes(), key)
     kept, skipped = safe_metadata(still.metadata)
     record = {
         "format": STILL_FORMAT,
@@ -60,12 +89,22 @@ def write_still(image: Path, meta: Path, still: Frame) -> None:
         "metadata": kept,
         "skipped": skipped,
     }
-    _write_new(meta, (dumps(record) + "\n").encode("utf-8"))
+    _write_new(meta, (dumps(record) + "\n").encode("utf-8"), key)
 
 
-def read_pgm(path: Path) -> np.ndarray:
+def read_still_meta(path: Path, key: DataKey | None = None) -> dict:
+    """The JSON metadata of a still (sealed or not)."""
+    record = json.loads(_read(path, key).decode("utf-8"))
+    if not isinstance(record, dict) or record.get("format") != STILL_FORMAT:
+        raise ValueError("not an IrisKey still metadata file")
+    return record
+
+
+def read_pgm(path: Path, key: DataKey | None = None) -> np.ndarray:
     """Read a PGM written by write_still (for tests and tools; strict, 8-bit P5 only)."""
-    data = Path(path).read_bytes()
+    if Path(path).stat().st_size > MAX_STILL_BYTES:
+        raise ValueError("still file is too large")
+    data = _read(path, key)
     parts = data.split(b"\n", 3)
     if len(parts) != 4 or parts[0] != b"P5" or parts[2] != b"255":
         raise ValueError("not an 8-bit binary PGM written by IrisKey")
@@ -91,5 +130,5 @@ class StillWriter:
         # The still mode is larger than the video mode: plan for the largest IMX708 mode.
         self._data.require_free(max(info.width * info.height, 4608 * 2592) + META_BYTES)
         still = self._manager.capture_still(timeout)
-        write_still(image, meta, still)
+        write_still(image, meta, still, self._data.key)
         return StillResult(image, meta, still.width, still.height, still.sensor_ts_ns)

@@ -1,5 +1,8 @@
-"""``iriskey`` command line (P1-T8): ``info``, ``run``, ``record``, ``still``, ``supervise``.
+"""``iriskey`` command line (P1-T8, S7): ``info``, ``run``, ``record``, ``still``,
+``supervise``, ``init-keys``, ``cat``.
 
+    python -m iriskey init-keys                       # data key + preview token (S7)
+    python -m iriskey cat <sealed file> > out         # decrypt to stdout (S7-T1)
     python -m iriskey info
     python -m iriskey run [--video] [--preview] [--seconds S]
     python -m iriskey record --seconds 60 [--burst 5] [--preview]
@@ -10,6 +13,10 @@ Events (``core.events``, one JSON line each, ``docs/events.md``) go to stdout; `
 prints one JSON object. Output holds names and numbers only, never frame data (gate S9).
 Exit codes: ``app.exit_codes`` (A14): 0 done, 1 internal, 2 usage, 3 camera error (the
 supervisor restarts), 4 storage (no restart), 128+n stopped by signal n.
+
+Recordings are always sealed with the data key in ``keys_dir`` (S7-T1); ``cat`` writes
+the plaintext of one sealed file to stdout (never to a file of its own; it refuses a
+terminal), e.g. ``python -m iriskey cat ~/iriskey-data/video-....ts | vlc -``.
 
 Config: ``--config FILE``, else ``$IRISKEY_CONFIG``, else ``config/iriskey.yaml`` of the
 checkout (defaults if that file is missing). ``info`` shows which one was used.
@@ -48,6 +55,13 @@ from iriskey.camera.profiles import DEFAULT_PROFILES_DIR, ProfileError, load_pro
 from iriskey.camera.source import CameraSource
 from iriskey.core.events import EventWriter
 from iriskey.core.recording import error_text
+from iriskey.core.sealed import (
+    DataKey,
+    SealedFormatError,
+    SealedKeyError,
+    copy_plain,
+    create_secret_file,
+)
 
 CHILD_COMMANDS = ("run", "record", "still")
 CONFIG_ENV = "IRISKEY_CONFIG"
@@ -77,6 +91,10 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("info", help="environment, config and camera lock status (JSON)")
+    sub.add_parser("init-keys", help="create the data key and preview token (never overwrites)")
+    cat = sub.add_parser("cat", help="decrypt one sealed file to stdout")
+    cat.add_argument("file", type=Path)
+    cat.add_argument("--salvage", action="store_true", help="read a file cut off by a crash")
 
     def session(name: str, help_text: str) -> argparse.ArgumentParser:
         p = sub.add_parser(name, help=help_text)
@@ -144,6 +162,39 @@ def _info(config: AppConfig, path: Path | None) -> dict[str, Any]:
         "camera_lock_file": default_lock_path().name,
         "camera_processes": [name for _pid, name in foreign_camera_processes()],
     }
+
+
+def _init_keys(config: AppConfig) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for label, path in (
+        ("data_key", config.data_key_path),
+        ("preview_token", config.preview_token_path),
+    ):
+        try:
+            create_secret_file(path)
+            result[label] = "created"
+        except FileExistsError:
+            result[label] = "exists"
+        except SealedKeyError as exc:
+            raise UsageError(str(exc)) from None
+    result["key_id"] = DataKey.load(config.data_key_path).key_id.hex()
+    result["note"] = "back up data.key: without it the recordings cannot be read"
+    return result
+
+
+def _cat(config: AppConfig, path: Path, salvage: bool) -> int:
+    out = sys.stdout.buffer
+    if sys.stdout.isatty():
+        raise UsageError("cat writes binary data: redirect or pipe it (e.g. | vlc -)")
+    try:
+        copy_plain(path, DataKey.load(config.data_key_path), out, salvage=salvage)
+    except (SealedFormatError, SealedKeyError) as exc:
+        raise UsageError(f"{path.name}: {exc}") from None
+    except FileNotFoundError:
+        raise UsageError(f"{path.name}: not found") from None
+    except BrokenPipeError:  # the viewer closed: not an error
+        return EXIT_OK
+    return EXIT_OK
 
 
 def _request(args: argparse.Namespace, config: AppConfig) -> RunRequest:
@@ -244,6 +295,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "info":
             sys.stdout.write(json.dumps(_info(config, path)) + "\n")
             return EXIT_OK
+        if args.command == "init-keys":
+            sys.stdout.write(json.dumps(_init_keys(config)) + "\n")
+            return EXIT_OK
+        if args.command == "cat":
+            return _cat(config, args.file, args.salvage)
         if args.command == "supervise":
             child = list(args.child)
             if child and child[0] == "--":

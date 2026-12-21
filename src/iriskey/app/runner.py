@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from iriskey.app.config import AppConfig
+from iriskey.app.config import CHECKOUT, AppConfig
 from iriskey.app.exit_codes import (
     EXIT_CAMERA_ERROR,
     EXIT_INTERNAL,
@@ -62,6 +62,7 @@ from iriskey.core.frame import Frame
 from iriskey.core.module import ModuleContext
 from iriskey.core.module_runner import ModuleRunner
 from iriskey.core.recording import error_text
+from iriskey.core.sealed import DataKey, SealedKeyError
 from iriskey.modules import load_module_class
 from iriskey.sinks.burst import DEFAULT_MAX_SECONDS as MAX_BURST_SECONDS
 from iriskey.sinks.burst import Burst, RawBurstRecorder
@@ -155,6 +156,20 @@ class Runner:
             except ValueError as exc:
                 raise UsageError(str(exc)) from None
 
+    def _key(self) -> DataKey:
+        """S7-T1: the data key, from ``keys_dir`` outside the data dir and the repo."""
+        cfg = self._config
+        keys = cfg.keys_path.resolve()
+        data = cfg.data_path.resolve()
+        if keys == data or data in keys.parents or keys in data.parents:
+            raise UsageError("keys_dir must be outside the data directory (and not contain it)")
+        if keys == CHECKOUT or CHECKOUT in keys.parents:
+            raise UsageError("keys_dir must be outside the repository")
+        try:
+            return DataKey.load(cfg.data_key_path)
+        except SealedKeyError as exc:
+            raise UsageError(str(exc)) from None
+
     def _supervisor_gone(self) -> bool:
         return self._supervisor_pid is not None and os.getppid() != self._supervisor_pid
 
@@ -164,9 +179,12 @@ class Runner:
             return EXIT_OK
         data: DataDir | None = None
         if request.needs_data:
+            key = self._key()  # recordings are always sealed (S7-T1)
             try:
                 data = DataDir(
-                    self._config.data_path, reserve_bytes=self._config.reserve_mb * 1024 * 1024
+                    self._config.data_path,
+                    reserve_bytes=self._config.reserve_mb * 1024 * 1024,
+                    key=key,
                 )
             except DataDirError as exc:
                 self._events.emit("storage_error", error=error_text(exc))
@@ -321,10 +339,12 @@ class Runner:
                 limit = min(limit, request.seconds + 60)
             self._video = VideoRecorder(manager, data, cfg.video.encoder, max_seconds=limit)
             path = self._video.start()
-            self._events.emit("recording_started", kind="video", name=path.stem)
+            self._events.emit("recording_started", kind="video", name=path.stem, encrypted=True)
         if recorder is not None and request.burst_seconds is not None:
             self._burst = recorder.start(request.burst_seconds)
-            self._events.emit("recording_started", kind="burst", name=self._burst.name)
+            self._events.emit(
+                "recording_started", kind="burst", name=self._burst.name, encrypted=True
+            )
         if request.stills:
             assert data is not None  # noqa: S101 - needs_data
             writer = StillWriter(manager, data)

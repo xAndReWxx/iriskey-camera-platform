@@ -14,6 +14,11 @@ metadata. Pixels, ``index`` and ``sensor_ts_ns`` come back identical.
 crash or disk full): it ends at the last complete frame instead of raising
 ReplayFormatError for a torn last record or missing pixel data. Everything else is
 checked as strictly as without it.
+
+**Sealed recordings (S7-T1):** files written with a data key are decrypted on the fly
+with ``key`` (``core.sealed``); every byte is authenticated before it is used, so a
+changed, swapped or cut-off record is a ReplayFormatError. Plain recordings still read
+with or without a key.
 """
 
 from __future__ import annotations
@@ -52,6 +57,14 @@ from iriskey.core.recording import (
     VERSION,
     ReplayWriter,
     clean_name,
+)
+from iriskey.core.sealed import (
+    DataKey,
+    SealedFormatError,
+    SealedKeyError,
+    SealedReader,
+    is_sealed,
+    sealed_plain_size,
 )
 
 __all__ = [
@@ -139,7 +152,28 @@ def _open_regular(path: Path) -> IO[bytes]:
     return os.fdopen(fd, "rb")
 
 
-def _read_line(stream: IO[bytes], what: str, *, torn_is_end: bool = False) -> bytes | None:
+Readable = IO[bytes] | SealedReader
+
+
+def _open_data(path: Path, key: DataKey | None, *, salvage: bool) -> tuple[Readable, int]:
+    """Open a recording file (plain or sealed); return the stream and its data size."""
+    raw = _open_regular(path)
+    try:
+        if not is_sealed(raw):
+            return raw, os.fstat(raw.fileno()).st_size
+        if key is None:
+            raise ReplayFormatError(f"{path.name} is encrypted: a data key is needed")
+        size = sealed_plain_size(raw)
+        return SealedReader(raw, key, salvage=salvage), size
+    except (SealedFormatError, SealedKeyError) as exc:
+        raw.close()
+        raise ReplayFormatError(f"{path.name}: {exc}") from None
+    except BaseException:
+        raw.close()
+        raise
+
+
+def _read_line(stream: Readable, what: str, *, torn_is_end: bool = False) -> bytes | None:
     """Next line, or None at the end. ``torn_is_end``: an unterminated last line (a
     record cut by a crash) also counts as the end (salvage)."""
     line = stream.readline(MAX_LINE + 1)
@@ -152,14 +186,20 @@ def _read_line(stream: IO[bytes], what: str, *, torn_is_end: bool = False) -> by
     return line
 
 
-def read_header(directory: Path) -> dict[str, Any]:
+def read_header(directory: Path, key: DataKey | None = None) -> dict[str, Any]:
     """Validated header of a recording (raises ReplayFormatError)."""
-    with _open_regular(Path(directory) / INDEX_FILE) as index:
+    index, _size = _open_data(Path(directory) / INDEX_FILE, key, salvage=True)
+    try:
         return _parse_header(index)
+    finally:
+        index.close()
 
 
-def _parse_header(index: IO[bytes]) -> dict[str, Any]:
-    line = _read_line(index, "header")
+def _parse_header(index: Readable) -> dict[str, Any]:
+    try:
+        line = _read_line(index, "header")
+    except (SealedFormatError, SealedKeyError) as exc:
+        raise ReplayFormatError(f"header: {exc}") from None
     if line is None:
         raise ReplayFormatError("header: empty index file")
     header = _loads(line, "header")
@@ -188,6 +228,7 @@ class FileReplaySource(CameraSource):
         speed: playback speed for ``realtime`` (> 0; 2.0 = twice as fast).
         salvage: read a recording that did not finish (``.partial``): end at the last
             complete frame instead of raising for a torn tail (see module docstring).
+        key: the data key for a sealed recording (S7-T1).
     """
 
     def __init__(
@@ -197,6 +238,7 @@ class FileReplaySource(CameraSource):
         realtime: bool = False,
         speed: float = 1.0,
         salvage: bool = False,
+        key: DataKey | None = None,
     ) -> None:
         if (
             isinstance(speed, bool)
@@ -208,7 +250,8 @@ class FileReplaySource(CameraSource):
         self._realtime = realtime
         self._salvage = salvage
         self._speed = float(speed)
-        header = read_header(self.directory)
+        self._key = key
+        header = read_header(self.directory, key)
         self._width, self._height = header["width"], header["height"]
         self._frame_bytes = self._width * self._height
         self._info = SourceInfo(
@@ -221,8 +264,8 @@ class FileReplaySource(CameraSource):
         self._stop_event = threading.Event()
         self._running = False
         self._used = False
-        self._index: IO[bytes] | None = None
-        self._frames: IO[bytes] | None = None
+        self._index: Readable | None = None
+        self._frames: Readable | None = None
         self._total = 0
         self._delivered = 0
         self._last: tuple[int, int] | None = None
@@ -245,9 +288,11 @@ class FileReplaySource(CameraSource):
             if self._used:
                 raise SourceNotStartedError("FileReplaySource is single-use; create a new one")
             self._used = True
-            index = _open_regular(self.directory / INDEX_FILE)
+            index, _ = _open_data(self.directory / INDEX_FILE, self._key, salvage=self._salvage)
             try:
-                frames = _open_regular(self.directory / FRAMES_FILE)
+                frames, size = _open_data(
+                    self.directory / FRAMES_FILE, self._key, salvage=self._salvage
+                )
             except BaseException:
                 index.close()
                 raise
@@ -255,7 +300,6 @@ class FileReplaySource(CameraSource):
                 header = _parse_header(index)
                 if (header["width"], header["height"]) != (self._width, self._height):
                     raise ReplayFormatError("header changed after the source was created")
-                size = os.fstat(frames.fileno()).st_size
                 if size % self._frame_bytes and not self._salvage:
                     raise ReplayFormatError(f"{FRAMES_FILE}: size is not a whole number of frames")
             except BaseException:
@@ -276,7 +320,7 @@ class FileReplaySource(CameraSource):
             if stream is not None:
                 stream.close()
 
-    def _next_record(self, stream: IO[bytes]) -> tuple[int, int, dict[str, Any]] | None:
+    def _next_record(self, stream: Readable) -> tuple[int, int, dict[str, Any]] | None:
         what = f"frame record {self._delivered + 1}"
         line = _read_line(stream, what, torn_is_end=self._salvage)
         if line is None:
@@ -332,7 +376,7 @@ class FileReplaySource(CameraSource):
                 raise SourceStoppedError("source stopped while waiting for a frame")
 
     def _load_next(
-        self, index_stream: IO[bytes], frames: IO[bytes]
+        self, index_stream: Readable, frames: Readable
     ) -> tuple[int, int, dict[str, Any], bytes]:
         """Read the next record and its pixels. Caller holds the lock."""
         record = self._next_record(index_stream)
@@ -356,7 +400,10 @@ class FileReplaySource(CameraSource):
             if not self._running or self._index is None or self._frames is None:
                 raise SourceNotStartedError("call start() before read()")
             if self._pending is None:
-                self._pending = self._load_next(self._index, self._frames)
+                try:
+                    self._pending = self._load_next(self._index, self._frames)
+                except (SealedFormatError, SealedKeyError) as exc:
+                    raise ReplayFormatError(f"sealed recording: {exc}") from None
             index, ts, metadata, data = self._pending
         if self._realtime:
             self._pace(ts, timeout)  # TimeoutError keeps the frame pending

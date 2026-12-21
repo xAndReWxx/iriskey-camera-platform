@@ -3,6 +3,7 @@ LOCAL.md
 .env
 .env.*
 *.key
+*.token
 *.pem
 id_*
 secrets/

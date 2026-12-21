@@ -17,6 +17,7 @@ from iriskey.camera.ownership import owned_camera
 from iriskey.camera.picamera2_source import Picamera2Source
 from iriskey.camera.profiles import load_profile
 from iriskey.camera.replay_source import FileReplaySource, ReplayWriter
+from iriskey.core.sealed import DataKey
 
 DATA_DIR = Path.home() / "iriskey-data"
 FRAMES = 120
@@ -28,20 +29,26 @@ def test_camera_recording_replays_identically() -> None:
         pytest.skip("~/iriskey-data missing (P0-T4/D15)")
     profile = load_profile("eye-120")
     work = Path(tempfile.mkdtemp(prefix="replay-test-", dir=DATA_DIR))
+    key = DataKey.generate()  # S7-T1: sealed on the card
     try:
         rec = work / "rec"
         originals = []
         with (
             owned_camera(Picamera2Source(profile)) as camera,
             ReplayWriter(
-                rec, width=profile.width, height=profile.height, fps=profile.fps, source="hw"
+                rec,
+                width=profile.width,
+                height=profile.height,
+                fps=profile.fps,
+                source="hw",
+                key=key,
             ) as writer,
         ):
             for _ in range(FRAMES):
                 frame = camera.read(timeout=5)
                 writer.write(frame)
                 originals.append(frame)
-        with FileReplaySource(rec) as replay:
+        with FileReplaySource(rec, key=key) as replay:
             replayed = list(replay)
         assert len(replayed) == FRAMES
         for a, b in zip(originals, replayed, strict=True):

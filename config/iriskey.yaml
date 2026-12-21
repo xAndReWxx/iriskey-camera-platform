@@ -4,6 +4,7 @@
 profile: eye-60           # config/profiles/<name>.yaml (D18: 60 fps, 0 drops)
 still_profile: full-14    # mode for stills (null: no stills)
 data_dir: ~/iriskey-data  # biometric data root: SD card on the Pi (D15), must be 0700
+keys_dir: ~/.config/iriskey  # S7: data.key + preview.token (python -m iriskey init-keys); never in data_dir or the repo
 reserve_mb: 1024          # always left free on the card
 stall_timeout_s: 2.0      # no frame for this long = camera failed (exit 3, restart: A12)
 video:                    # D16 option A: continuous H.264 for viewing
