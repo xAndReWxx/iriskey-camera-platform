@@ -1,8 +1,8 @@
 """IrisCode <-> template payload (Sprint 10, P7-T6), versioned.
 
-``CODE_FORMAT`` names the A24 code (rows x angular x 2 bits + mask). A stored template
-with another format is refused (``TemplateFormatError``), so a later code change (after
-NIR images) can never be compared with old templates by mistake: re-enrol instead.
+The record's ``code_format`` is the code's own ``format`` (``encode.CODE_FORMAT``). A
+stored template with another format is refused (``TemplateFormatError``), so a later
+code change (after NIR images) can never be compared with old templates: re-enrol.
 Payload: packed bits, then packed mask (``numpy.packbits``, big-endian bit order).
 """
 
@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from iriskey.modules.iris.encode import ANGULAR, ROWS, IrisCode
+from iriskey.vision.iris.encode import ANGULAR, CODE_FORMAT, ROWS, IrisCode
 
-CODE_FORMAT = "iris-a24-v1"
 SHAPE = (ROWS, ANGULAR, 2)
 PACKED = ROWS * ANGULAR * 2 // 8
 
@@ -35,8 +34,7 @@ def from_payload(code_format: str, payload: bytes) -> IrisCode:
     raw = np.frombuffer(payload, dtype=np.uint8)
     bits = np.unpackbits(raw[:PACKED]).reshape(SHAPE)
     mask = np.unpackbits(raw[PACKED:]).reshape(SHAPE)
-    if (bits & (1 - mask)).any():
-        raise TemplateFormatError("masked bits must be zero")
-    bits.setflags(write=False)
-    mask.setflags(write=False)
-    return IrisCode(bits, mask)
+    try:
+        return IrisCode(bits, mask, format=code_format)  # checks 0/1 and masked bits
+    except ValueError as exc:
+        raise TemplateFormatError(str(exc)) from None

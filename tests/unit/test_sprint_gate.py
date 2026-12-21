@@ -368,3 +368,16 @@ def test_reviewed_false_positives_are_allowed_by_hash(tmp_path: Path) -> None:
     fake = "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"  # AWS docs example, split
     planted.write_text(f'aws_secret_access_key = "{fake}"\n')
     assert gate.find_secrets([planted], base=tmp_path, allowed=allowed)  # others still found
+
+
+def test_an_extra_whose_tests_are_all_skipped_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sprint 9 review: skipped tests (cv2 missing) gave PASS for a gate extra."""
+
+    class Out:
+        def __init__(self, text: str) -> None:
+            self.stdout, self.stderr, self.returncode = text, "", 0
+
+    monkeypatch.setattr(gate, "_run", lambda *a, **k: Out("3 skipped in 0.1s\n"))
+    assert gate.extra_tests(Path("."), "X", "what", ["t"]).status == "FAIL"
+    monkeypatch.setattr(gate, "_run", lambda *a, **k: Out("2 passed, 1 skipped in 0.1s\n"))
+    assert gate.extra_tests(Path("."), "X", "what", ["t"]).status == "PASS"

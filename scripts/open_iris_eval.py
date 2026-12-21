@@ -1,12 +1,12 @@
 """P7-T2: compare open-iris (Worldcoin, package ``open-iris``, import ``iris``) with the
-IrisKey baseline (``iriskey.modules.iris``) on the same synthetic irises.
+IrisKey baseline (``iriskey.vision.iris``) on the same synthetic irises.
 
 Prints one JSON object (numbers only). If ``open-iris`` is not installed, it prints
 ``{"status": "not run", ...}`` and exits 0: this script **never installs anything**
 (project rule: no pip install on the Pi; on the laptop the user decides). Evidence:
 synthetic (seeded ``synth_eye`` irises), an upper bound.
 
-    python scripts/open_iris_eval.py [--people 6] [--json-out results.json]
+    python scripts/open_iris_eval.py [--people 6]
 
 What it measures, per pipeline: segmentation success rate, genuine and impostor
 Hamming distances (same person = same ``iris_pattern`` seed with new noise, dilation,
@@ -77,7 +77,7 @@ def _samples(people: int) -> list[tuple[int, int, np.ndarray]]:
 
 def baseline(samples: list[tuple[int, int, np.ndarray]]) -> dict[str, object]:
     from iriskey.modules.eye.detector import PupilDetector
-    from iriskey.modules.iris import Circle, IrisSegmenter, encode, hamming, normalize
+    from iriskey.vision.iris import Circle, IrisSegmenter, encode, hamming, normalize
 
     det, seg = PupilDetector(), IrisSegmenter()
     codes, times, failed = {}, [], 0
@@ -130,7 +130,7 @@ def _scores(name, codes, times, failed, n, match):  # type: ignore[no-untyped-de
             r = match(codes[a], codes[b])
             if r is None:
                 continue
-            (genuine if a[0] == b[0] else impostor).append(float(r.hd))
+            (genuine if a[0] == b[0] else impostor).append(float(getattr(r, "hd_norm", r.hd)))
     return {
         "pipeline": name,
         "images": n,

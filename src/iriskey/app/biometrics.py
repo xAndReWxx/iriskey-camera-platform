@@ -18,9 +18,9 @@ import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from iriskey.modules.iris import IrisCode, hamming
-from iriskey.modules.iris.template import CODE_FORMAT, from_payload, to_payload
 from iriskey.sinks.templates import TemplateRecord, TemplateStore
+from iriskey.vision.iris import IrisCode, hamming
+from iriskey.vision.iris.template import from_payload, to_payload
 
 
 class EnrollmentRefused(ValueError):
@@ -30,8 +30,8 @@ class EnrollmentRefused(ValueError):
 @dataclass(frozen=True)
 class VerifyResult:
     decision: str  # match | no_match | no_decision
-    best_hd: float | None
-    bits: int | None
+    best_hd: float | None  # normalised HD (A24), the decision value
+    bits: int | None  # common bits at the best shift
     templates: int
 
     def event_fields(self) -> dict[str, object]:
@@ -72,7 +72,7 @@ def enroll(
         raise EnrollmentRefused("not an iris code")
     if code.usable_bits < min_usable_bits:
         raise EnrollmentRefused(f"too few usable bits ({code.usable_bits} < {min_usable_bits})")
-    record = TemplateRecord(CODE_FORMAT, to_payload(code), dict(quality or {}))
+    record = TemplateRecord(code.format, to_payload(code), dict(quality or {}))
     return store.save(record)
 
 
@@ -86,12 +86,12 @@ def verify(store: TemplateStore, probe: IrisCode, threshold: float) -> VerifyRes
     best = None
     for code in codes:
         r = hamming(code, probe)
-        if r is not None and (best is None or r.hd < best.hd):
+        if r is not None and (best is None or r.hd_norm < best.hd_norm):
             best = r
     if best is None:
         return VerifyResult("no_decision", None, None, len(codes))
-    decision = "match" if best.hd <= t else "no_match"
-    return VerifyResult(decision, best.hd, best.bits, len(codes))
+    decision = "match" if best.hd_norm <= t else "no_match"
+    return VerifyResult(decision, best.hd_norm, best.common_bits, len(codes))
 
 
 def identify(stores: Iterable[TemplateStore], probe: IrisCode, threshold: float) -> IdentifyResult:

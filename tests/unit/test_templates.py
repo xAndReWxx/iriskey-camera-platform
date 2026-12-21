@@ -25,15 +25,15 @@ from iriskey.app.biometrics import (  # noqa: E402
 )
 from iriskey.core.sealed import DataKey  # noqa: E402
 from iriskey.modules.eye.detector import PupilDetector  # noqa: E402
-from iriskey.modules.iris import Circle, IrisCode, IrisSegmenter, encode, normalize  # noqa: E402
-from iriskey.modules.iris.template import (  # noqa: E402
+from iriskey.sinks.datadir import DataDir, delete_subject  # noqa: E402
+from iriskey.sinks.templates import MAGIC, TemplateError, TemplateRecord, TemplateStore  # noqa: E402
+from iriskey.vision.iris import Circle, IrisCode, IrisSegmenter, encode, normalize  # noqa: E402
+from iriskey.vision.iris.template import (  # noqa: E402
     CODE_FORMAT,
     TemplateFormatError,
     from_payload,
     to_payload,
 )
-from iriskey.sinks.datadir import DataDir, delete_subject  # noqa: E402
-from iriskey.sinks.templates import MAGIC, TemplateError, TemplateRecord, TemplateStore  # noqa: E402
 
 THRESHOLD = 0.32  # synthetic-only test value; the real one comes from P7-T7 (A25)
 _CODES: dict[tuple[int, int], IrisCode] = {}
