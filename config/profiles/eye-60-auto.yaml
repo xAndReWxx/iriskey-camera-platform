@@ -1,0 +1,16 @@
+# Eye tracking at 60 fps with AUTO exposure and gain (Sprint 7 follow-up, ISSUE-053).
+# Same mode as eye-60. Matches the user's good live view (rpicam-hello, auto exposure,
+# manual focus at LensPosition 7.74). The camera picks exposure (at most one frame
+# period) and gain; each frame's metadata reports the values it used.
+# exposure_time_us / analogue_gain below are used only when AE is switched off at run time.
+schema_version: 1
+name: eye-60-auto
+sensor_mode: {width: 1536, height: 864}
+output: {width: 1536, height: 864}
+fps: 60.0
+buffer_count: 6
+controls:
+  auto_exposure: true
+  exposure_time_us: 16000
+  analogue_gain: 8.0
+  lens_position: 7.74  # dioptres; the user's best focus on the real eye

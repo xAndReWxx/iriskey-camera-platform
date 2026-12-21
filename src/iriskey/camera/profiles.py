@@ -37,6 +37,7 @@ SCHEMA_VERSION = 1
 _TOP_KEYS = {"schema_version", "name", "sensor_mode", "output", "fps", "buffer_count", "controls"}
 _SIZE_KEYS = {"width", "height"}
 _CONTROL_KEYS = {"exposure_time_us", "analogue_gain", "lens_position"}
+_OPTIONAL_CONTROL_KEYS = {"auto_exposure"}
 
 
 class ProfileError(ValueError):
@@ -72,30 +73,35 @@ class CameraProfile:
     exposure_time_us: int
     analogue_gain: float
     lens_position: float
+    auto_exposure: bool = False  # AE on: exposure/gain are only the values for AE off
 
     @property
     def frame_duration_us(self) -> int:
         return int(1_000_000 / self.fps)
 
     def libcamera_controls(self) -> dict[str, Any]:
-        """Fixed manual controls for Picamera2 (auto exposure and autofocus off)."""
-        return {
-            "AeEnable": False,
-            "ExposureTime": self.exposure_time_us,
-            "AnalogueGain": self.analogue_gain,
-            "AfMode": 0,  # libcamera AfModeEnum.Manual
-            "LensPosition": self.lens_position,
-            "FrameDurationLimits": (self.frame_duration_us, self.frame_duration_us),
-        }
+        """Controls for Picamera2: manual focus and a fixed frame rate always; manual
+        exposure and gain unless ``auto_exposure`` (then the camera picks them, within the
+        frame period, and reports them in each frame's metadata)."""
+        controls: dict[str, Any] = {"AeEnable": self.auto_exposure}
+        if not self.auto_exposure:
+            controls["ExposureTime"] = self.exposure_time_us
+            controls["AnalogueGain"] = self.analogue_gain
+        controls["AfMode"] = 0  # libcamera AfModeEnum.Manual
+        controls["LensPosition"] = self.lens_position
+        controls["FrameDurationLimits"] = (self.frame_duration_us, self.frame_duration_us)
+        return controls
 
 
 # --- validation helpers ------------------------------------------------------------
 
 
-def _mapping(value: object, where: str, keys: set[str]) -> dict[str, Any]:
+def _mapping(
+    value: object, where: str, keys: set[str], optional: frozenset[str] | set[str] = frozenset()
+) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ProfileError(f"{where} must be a mapping")
-    unknown = set(value) - keys
+    unknown = set(value) - keys - set(optional)
     if unknown:
         raise ProfileError(f"{where}: unknown key(s) {sorted(map(str, unknown))}")
     missing = keys - set(value)
@@ -129,7 +135,10 @@ def _parse(data: object, expected_name: str) -> CameraProfile:
         raise ProfileError(f"name {top['name']!r} does not match the file name")
     sensor = _mapping(top["sensor_mode"], "sensor_mode", _SIZE_KEYS)
     output = _mapping(top["output"], "output", _SIZE_KEYS)
-    controls = _mapping(top["controls"], "controls", _CONTROL_KEYS)
+    controls = _mapping(top["controls"], "controls", _CONTROL_KEYS, _OPTIONAL_CONTROL_KEYS)
+    auto = controls.get("auto_exposure", False)
+    if not isinstance(auto, bool):
+        raise ProfileError(f"controls.auto_exposure must be true or false, got {auto!r}")
 
     mode = (
         _int(sensor["width"], "sensor_mode.width"),
@@ -167,6 +176,7 @@ def _parse(data: object, expected_name: str) -> CameraProfile:
         exposure_time_us=exposure,
         analogue_gain=gain,
         lens_position=lens,
+        auto_exposure=auto,
     )
 
 

@@ -35,7 +35,7 @@ def _write(tmp_path: Path, text: str, name: str = "test-120") -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("name", ["eye-60", "eye-120", "wide-56", "full-14"])
+@pytest.mark.parametrize("name", ["eye-60", "eye-60-auto", "eye-120", "wide-56", "full-14"])
 def test_shipped_profiles_load(name: str) -> None:
     profile = load_profile(name)
     assert isinstance(profile, CameraProfile)
@@ -154,3 +154,33 @@ def test_eye_60_is_the_eye_120_mode_at_60_fps() -> None:
     same = ("sensor_width", "sensor_height", "width", "height", "buffer_count")
     same += ("exposure_time_us", "analogue_gain", "lens_position")
     assert all(getattr(eye60, k) == getattr(eye120, k) for k in same)
+
+
+def test_auto_exposure_profile_leaves_exposure_and_gain_to_the_camera(tmp_path: Path) -> None:
+    text = VALID.replace("controls:\n", "controls:\n  auto_exposure: true\n")
+    profile = load_profile("test-120", profiles_dir=_write(tmp_path, text))
+    assert profile.auto_exposure is True
+    controls = profile.libcamera_controls()
+    assert controls["AeEnable"] is True
+    assert "ExposureTime" not in controls and "AnalogueGain" not in controls
+    assert controls["AfMode"] == 0 and controls["LensPosition"] == 8.0
+    assert controls["FrameDurationLimits"] == (8333, 8333)  # AE stays inside the frame
+
+
+def test_auto_exposure_defaults_to_off(tmp_path: Path) -> None:
+    assert load_profile("test-120", profiles_dir=_write(tmp_path, VALID)).auto_exposure is False
+
+
+@pytest.mark.parametrize("value", ['"yes"', "1", "null", "[true]"])
+def test_auto_exposure_must_be_a_bool(tmp_path: Path, value: str) -> None:
+    text = VALID.replace("controls:\n", f"controls:\n  auto_exposure: {value}\n")
+    with pytest.raises(ProfileError, match="auto_exposure"):
+        load_profile("test-120", profiles_dir=_write(tmp_path, text))
+
+
+def test_eye_60_auto_matches_the_users_live_view() -> None:
+    """The user's good view: 1536x864 at 60 fps, auto exposure, lens 7.74 (Sprint 7)."""
+    profile = load_profile("eye-60-auto")
+    assert profile.auto_exposure is True
+    assert (profile.width, profile.height, profile.fps) == (1536, 864, 60.0)
+    assert profile.lens_position == 7.74

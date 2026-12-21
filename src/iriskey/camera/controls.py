@@ -1,8 +1,11 @@
 """Camera controls that may change while capturing (P2-T2, A11 ``ControlCapable``).
 
-Only three controls are allowed at run time; auto exposure and autofocus stay off (the
-profiles fix them), and nothing else is passed to libcamera. ``validate_controls``
-checks names, types and ranges before anything reaches the camera.
+Allowed at run time: ``ExposureTime``, ``AnalogueGain``, ``LensPosition`` (numbers) and
+the switches ``AeEnable`` / ``AwbEnable`` (bools, Sprint 7 follow-up: auto exposure for
+the eye tools). Autofocus stays off and nothing else is passed to libcamera.
+``validate_controls`` checks names, types and ranges before anything reaches the camera;
+a manual ``ExposureTime``/``AnalogueGain`` together with ``AeEnable: True`` is refused
+(libcamera would ignore the manual values, so the request would lie).
 
 ``CONTROL_DELAY_FRAMES``: how many **sensor frames** after the change the first affected
 frame comes (1 = the next frame). libcamera has no sensor-delay data for imx708_noir
@@ -39,6 +42,11 @@ CONTROL_DELAY_OFFSET: dict[str, int] = {
     "AnalogueGain": 6,
     "LensPosition": 8,
 }
+# Not measured (no P2-T2 run for the switches): assumed like ExposureTime. With AE on the
+# frame metadata shows what the camera chose, so code reads the metadata, never this delay.
+CONTROL_DELAY_OFFSET["AeEnable"] = CONTROL_DELAY_OFFSET["ExposureTime"]
+CONTROL_DELAY_OFFSET["AwbEnable"] = CONTROL_DELAY_OFFSET["ExposureTime"]
+BOOL_CONTROLS = frozenset({"AeEnable", "AwbEnable"})
 MEASURED_BUFFERS = 6  # buffer_count of the live-control profiles (eye-60, eye-120, wide-56)
 
 
@@ -60,13 +68,19 @@ CONTROL_DELAY_FRAMES: dict[str, int] = {
 
 
 def validate_controls(controls: Mapping[str, object]) -> dict[str, float]:
-    """Return a clean copy (ExposureTime as int) or raise ValueError."""
+    """Return a clean copy (ExposureTime as int, switches as bool) or raise ValueError."""
     if not isinstance(controls, Mapping) or not controls:
         raise ValueError("give at least one control")
     clean: dict[str, float] = {}
     for name, value in controls.items():
+        if name in BOOL_CONTROLS:
+            if not isinstance(value, bool):
+                raise ValueError(f"{name} must be True or False, got {value!r}")
+            clean[name] = value
+            continue
         if name not in CONTROL_RANGES:
-            raise ValueError(f"control {name!r} is not allowed (allowed: {sorted(CONTROL_RANGES)})")
+            allowed = sorted(set(CONTROL_RANGES) | BOOL_CONTROLS)
+            raise ValueError(f"control {name!r} is not allowed (allowed: {allowed})")
         low, high = CONTROL_RANGES[name]
         ok = isinstance(value, int | float) and not isinstance(value, bool)
         ok = ok and math.isfinite(value) and low <= value <= high  # type: ignore[arg-type]
@@ -75,6 +89,8 @@ def validate_controls(controls: Mapping[str, object]) -> dict[str, float]:
         if not ok:
             raise ValueError(f"{name} must be a number in [{low}, {high}], got {value!r}")
         clean[name] = int(value) if name == "ExposureTime" else float(value)  # type: ignore[arg-type]
+    if clean.get("AeEnable") is True and ({"ExposureTime", "AnalogueGain"} & set(clean)):
+        raise ValueError("ExposureTime/AnalogueGain are ignored with AeEnable=True: send one")
     return clean
 
 

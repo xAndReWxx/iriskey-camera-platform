@@ -26,9 +26,10 @@ fi
 cat <<'EOF'
 
 A window opens (a few seconds). Sit about 12.5 cm from the lens, eye on the green cross.
-  E / e  brighter / darker (exposure)     G / g  more / less gain
+  E / e  brighter / darker (exposure)     G / g  more / less gain (both switch AE off)
   R      record 5 s (try: 1. look straight  2. blink slowly 3 times  3. small eye moves)
   Q      quit; the analysis then runs here
+  A      auto exposure on/off (starts ON; the status line shows what the camera chose)
 Aim for "level" about 80-150 and a sharp eye before you press R.
 EOF
 .venv/bin/python scripts/eye_capture.py --subject "$SUBJECT"

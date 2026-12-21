@@ -41,6 +41,23 @@ def test_valid_controls_pass(controls: dict[str, float]) -> None:
     assert validate_controls(controls) == controls
 
 
+@pytest.mark.parametrize(
+    "controls",
+    [
+        {"AeEnable": True},
+        {"AeEnable": False, "ExposureTime": 8000, "AnalogueGain": 4.0},
+        {"AwbEnable": False},
+        {"AeEnable": True, "LensPosition": 7.74},
+    ],
+)
+def test_auto_exposure_switches_pass(controls: dict[str, object]) -> None:
+    clean = validate_controls(controls)
+    assert clean == controls
+    for name in ("AeEnable", "AwbEnable"):
+        if name in controls:
+            assert clean[name] is controls[name]
+
+
 def test_exposure_becomes_an_int() -> None:
     assert validate_controls({"ExposureTime": 2000.0}) == {"ExposureTime": 2000}
 
@@ -49,7 +66,11 @@ def test_exposure_becomes_an_int() -> None:
     ("controls", "match"),
     [
         ({}, "at least one"),
-        ({"AeEnable": True}, "not allowed"),  # auto exposure stays off (fixed profiles)
+        ({"AeEnable": 1}, "True or False"),  # switches must be real bools
+        ({"AwbEnable": "yes"}, "True or False"),
+        ({"AeEnable": True, "ExposureTime": 2000}, "ignored with AeEnable"),
+        ({"AeEnable": True, "AnalogueGain": 2.0}, "ignored with AeEnable"),
+        ({"AfMode": 2}, "not allowed"),  # autofocus stays off
         ({"ScalerCrop": (0, 0, 10, 10)}, "not allowed"),
         ({"ExposureTime": 0}, "ExposureTime"),
         ({"ExposureTime": 2000.5}, "ExposureTime"),
@@ -69,13 +90,24 @@ def test_invalid_controls_are_refused(controls: dict[str, object], match: str) -
 
 
 def test_every_allowed_control_has_a_measured_delay() -> None:
-    assert set(CONTROL_DELAY_FRAMES) == {"ExposureTime", "AnalogueGain", "LensPosition"}
+    assert set(CONTROL_DELAY_FRAMES) == {
+        "ExposureTime",
+        "AnalogueGain",
+        "LensPosition",
+        "AeEnable",
+        "AwbEnable",
+    }
     assert all(isinstance(v, int) and v >= 1 for v in CONTROL_DELAY_FRAMES.values())
 
 
 def test_delays_are_the_p2t2_measurements() -> None:
     """P2-T2, physical camera, eye-60, 50 steps each (docs/reports/p2-t2.md)."""
-    assert CONTROL_DELAY_FRAMES == {"ExposureTime": 11, "AnalogueGain": 12, "LensPosition": 14}
+    measured = {
+        k: CONTROL_DELAY_FRAMES[k] for k in ("ExposureTime", "AnalogueGain", "LensPosition")
+    }
+    assert measured == {"ExposureTime": 11, "AnalogueGain": 12, "LensPosition": 14}
+    # The switches are not measured: assumed like ExposureTime (metadata is the truth).
+    assert CONTROL_DELAY_FRAMES["AeEnable"] == CONTROL_DELAY_FRAMES["ExposureTime"]
 
 
 @pytest.mark.parametrize(
@@ -169,7 +201,7 @@ def test_set_controls_validates_before_touching_the_camera() -> None:
         manager.start()
         try:
             with pytest.raises(ValueError, match="not allowed"):
-                manager.set_controls({"AeEnable": True})
+                manager.set_controls({"AfMode": 2})
         finally:
             manager.stop()
     assert source.calls == []
