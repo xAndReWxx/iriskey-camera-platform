@@ -8,13 +8,17 @@ threshold t a comparison is accepted when ``score <= t``.
 - ``eer``: the error rate where FMR = FNMR (linear interpolation between the two
   thresholds where the curves cross) and that threshold.
 - ``threshold_at_fmr``: the smallest-FNMR threshold whose FMR is at most a target.
+  ``demonstrable(target, n_impostor)``: an FMR target can be shown only when it is at
+  least 3/n (rule of three: with no false match in n trials the 95 % upper bound of
+  the FMR is about 3/n); below that no threshold may be reported.
 - ``bootstrap_ci``: a **subject-level** bootstrap (resample subjects with replacement,
   keep every comparison between the chosen subjects, with multiplicity), because
   comparisons of one person are not independent. Gives a percentile interval for the
   EER, for the threshold at a target FMR, and for FNMR at that threshold.
 - ``permutation_test``: is the genuine distribution lower than the impostor one?
   Labels shuffled at the comparison level; one-sided p-value for the difference of
-  means (with the +1 correction).
+  means (with the +1 correction). Comparisons of one subject are not independent, so
+  this p-value is optimistic; report it as such, next to the subject-level CI.
 
 Each comparison is ``Comparison(subject_a, subject_b, score)`` (genuine when the two
 subjects are the same). Nothing here sees templates or images. Deterministic with a
@@ -86,6 +90,11 @@ def eer(genuine: np.ndarray, impostor: np.ndarray) -> tuple[float, float]:
     return float(rate), float(thr)
 
 
+def demonstrable(target_fmr: float, n_impostor: int) -> bool:
+    """True if the data can show an FMR as low as ``target_fmr`` (>= 3/n)."""
+    return n_impostor > 0 and target_fmr >= 3.0 / n_impostor
+
+
 def threshold_at_fmr(
     genuine: np.ndarray, impostor: np.ndarray, target_fmr: float
 ) -> tuple[float, float, float]:
@@ -123,6 +132,7 @@ def bootstrap_ci(
     subjects = sorted({c.subject_a for c in comparisons} | {c.subject_b for c in comparisons})
     if len(subjects) < 3:
         raise ValueError("a subject-level bootstrap needs at least 3 subjects")
+    index = {s: k for k, s in enumerate(subjects)}
     by_pair: dict[tuple[str, str], list[float]] = defaultdict(list)
     for c in comparisons:
         by_pair[tuple(sorted((c.subject_a, c.subject_b)))].append(c.score)  # type: ignore[index]
@@ -134,14 +144,14 @@ def bootstrap_ci(
         counts = np.bincount(picked, minlength=len(subjects))
         g, im = [], []
         for (a, b), scores in by_pair.items():
-            ca, cb = counts[subjects.index(a)], counts[subjects.index(b)]
+            ca, cb = counts[index[a]], counts[index[b]]
             if a == b:
                 weight = ca
                 g.extend(scores * int(weight))
             else:
                 weight = ca * cb
                 im.extend(scores * int(weight))
-        if not g or not im:
+        if len(g) < 2 or len(im) < 2:  # a draw without enough pairs: skip it
             continue
         ga, ia = np.asarray(g), np.asarray(im)
         eers.append(eer(ga, ia)[0])

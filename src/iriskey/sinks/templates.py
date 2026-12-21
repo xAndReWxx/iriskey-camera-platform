@@ -32,6 +32,7 @@ from iriskey.sinks.datadir import DataDir, DataDirError
 
 MAGIC = b"IKTPL1\n"
 SUFFIX = ".iktpl"
+TMP_SUFFIX = ".tmp"
 KIND = "tpl"
 MAX_PAYLOAD = 64 * 1024  # an A24 code is 3584 bytes (bits + mask, packed)
 MAX_HEADER = 4096
@@ -83,11 +84,14 @@ class TemplateStore:
         return out
 
     def save(self, record: TemplateRecord) -> str:
-        """Seal and store one template; returns its name. The seal binds the file name,
-        so it is written under its final name (``O_EXCL``, 0600) and removed again on
-        any error: a half-written template never stays."""
+        """Seal and store one template; returns its name. The seal is bound to the
+        final name, but the bytes are written to a hidden temporary file first and
+        linked to the final name only when complete (never overwriting), then the
+        folder is synced: a crash leaves at most a ``.tmp`` file (ignored, removed by
+        the next save), never a torn template that would block the gallery."""
         if not isinstance(record, TemplateRecord):
             raise TemplateError("save() takes a TemplateRecord")
+        self._remove_leftovers()
         if len(self.names()) >= MAX_TEMPLATES:
             raise TemplateError(f"at most {MAX_TEMPLATES} templates per subject")
         header = json.dumps(
@@ -101,20 +105,23 @@ class TemplateStore:
         data = MAGIC + header + b"\n" + record.payload
         self._dir.require_free(len(data) + 4096)
         name = self._dir.new_name(KIND)
-        path = self._dir.path(name, SUFFIX)
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        final = self._dir.path(name, SUFFIX)
+        tmp = final.with_name(f".{final.name}{TMP_SUFFIX}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(tmp, flags, 0o600)
         try:
             raw = os.fdopen(fd, "wb", buffering=0)
-            writer = writer_for(raw, self._dir.key, path)  # sealed: the store has a key
+            writer = writer_for(raw, self._dir.key, final)  # sealed for the final name
             try:
                 writer.write(data)
             except BaseException:
                 writer.abort()  # type: ignore[union-attr]
                 raise
-            writer.close()
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
+            writer.close()  # writes the final record and syncs the file
+            os.link(tmp, final)  # fails if the name exists: never overwrites
+        finally:
+            tmp.unlink(missing_ok=True)
+        _sync_dir(self._dir.root)
         return name
 
     def load(self, name: str) -> TemplateRecord:
@@ -135,6 +142,14 @@ class TemplateStore:
 
     def delete(self, name: str) -> None:
         self._path(name).unlink()
+        _sync_dir(self._dir.root)
+
+    def _remove_leftovers(self) -> None:
+        """Temporary files of a save that crashed (never complete templates)."""
+        for entry in os.scandir(self._dir.root):
+            if entry.name.startswith(".") and entry.name.endswith(SUFFIX + TMP_SUFFIX):
+                if entry.is_file(follow_symlinks=False):
+                    Path(entry.path).unlink(missing_ok=True)
 
     def _path(self, name: str) -> Path:
         try:
@@ -166,3 +181,14 @@ def _parse(data: bytes) -> TemplateRecord:
     if not isinstance(header["quality"], dict):
         raise TemplateError("template quality must be a mapping")
     return TemplateRecord(header["code_format"], payload, header["quality"])
+
+
+def _sync_dir(path: Path) -> None:
+    """fsync a folder so a new or removed name survives a power cut (POSIX only)."""
+    if os.name != "posix":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)

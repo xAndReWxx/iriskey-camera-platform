@@ -9,6 +9,7 @@ import pytest
 from iriskey.bench.biometric_eval import (
     Comparison,
     bootstrap_ci,
+    demonstrable,
     det_curve,
     eer,
     normal_eer,
@@ -107,3 +108,16 @@ def test_split_and_input_checks() -> None:
         eer(np.array([0.1]), np.array([0.4, 0.5]))
     with pytest.raises(ValueError):
         threshold_at_fmr(np.array([0.1, 0.2]), np.array([0.4, 0.5]), 1.0)
+
+
+def test_an_fmr_target_must_be_shown_by_the_data() -> None:
+    assert demonstrable(0.01, 300) and not demonstrable(0.001, 300)
+    assert not demonstrable(0.5, 0)
+
+
+def test_bootstrap_survives_subjects_without_genuine_pairs() -> None:
+    """Code review: a draw with fewer than 2 genuine scores crashed the bootstrap."""
+    comps = _comparisons(6, 2, 2.0, seed=8)
+    lonely = [Comparison(f"x{k}", f"y{k}", 2.5) for k in range(10)]  # no genuine pairs
+    ci = bootstrap_ci(comps + lonely, n_boot=50, seed=2)
+    assert ci["samples"] >= 25

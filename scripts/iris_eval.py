@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 from iriskey.bench.biometric_eval import (  # noqa: E402
     Comparison,
     bootstrap_ci,
+    demonstrable,
     eer,
     permutation_test,
     split,
@@ -79,9 +80,10 @@ def compare_all(codes: dict) -> tuple[list[Comparison], int]:  # type: ignore[ty
 def report(comparisons: list[Comparison], target_fmr: float, n_boot: int) -> dict[str, object]:
     genuine, impostor = split(comparisons)
     rate, thr = eer(genuine, impostor)
-    t, fmr, fnmr = threshold_at_fmr(genuine, impostor, target_fmr)
     ci = bootstrap_ci(comparisons, target_fmr=target_fmr, n_boot=n_boot, seed=0)
-    return {
+    subjects = len({c.subject_a for c in comparisons} | {c.subject_b for c in comparisons})
+    out: dict[str, object] = {
+        "subjects_compared": subjects,
         "genuine": int(genuine.size),
         "impostor": int(impostor.size),
         "genuine_hd_max": round(float(genuine.max()), 4),
@@ -90,15 +92,27 @@ def report(comparisons: list[Comparison], target_fmr: float, n_boot: int) -> dic
         "eer_threshold": round(thr, 4),
         "eer_ci95": [ci["eer"].low, ci["eer"].high],  # type: ignore[union-attr]
         "target_fmr": target_fmr,
-        "threshold_at_target": round(t, 4),
-        "threshold_ci95": [ci["threshold"].low, ci["threshold"].high],  # type: ignore[union-attr]
-        "fmr_at_threshold": fmr,
-        "fnmr_at_threshold": round(fnmr, 6),
-        "fnmr_ci95": [ci["fnmr_at_threshold"].low, ci["fnmr_at_threshold"].high],  # type: ignore[union-attr]
-        "min_fmr_shown": round(1.0 / impostor.size, 6),
-        "permutation_p": permutation_test(genuine, impostor, n_perm=2000, seed=0),
+        "min_fmr_shown": round(3.0 / impostor.size, 6),
+        "permutation_p_comparison_level_optimistic": permutation_test(
+            genuine, impostor, n_perm=2000, seed=0
+        ),
         "bootstrap_samples": ci["samples"],
     }
+    if not demonstrable(target_fmr, int(impostor.size)):
+        out["threshold"] = None
+        out["threshold_refused"] = "target FMR below 3/n impostor comparisons"
+        return out
+    t, fmr, fnmr = threshold_at_fmr(genuine, impostor, target_fmr)
+    out.update(
+        {
+            "threshold": round(t, 4),
+            "threshold_ci95": [ci["threshold"].low, ci["threshold"].high],  # type: ignore[union-attr]
+            "fmr_at_threshold": fmr,
+            "fnmr_at_threshold": round(fnmr, 6),
+            "fnmr_ci95": [ci["fnmr_at_threshold"].low, ci["fnmr_at_threshold"].high],  # type: ignore[union-attr]
+        }
+    )
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -115,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
     out = {
         "task": "P7-T7",
         "evidence": "synthetic",
-        "subjects": args.people,
+        "subjects_requested": args.people,
         "takes": args.takes,
         "failure_to_enrol": failed,
         "no_decision": no_decision,

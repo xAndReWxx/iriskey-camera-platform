@@ -89,6 +89,11 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     | {"frames", "events", "overruns", "errors", "bus_dropped", "processing_p95_ms"},
     "module_failed": _MODULE | {"reason", "error", "frames"},
     "events_dropped": frozenset({"count"}),
+    # Sprint 10 (A26): biometric outcomes. Decision and counts only: never a distance,
+    # a score list, a template or a subject code.
+    "verify_result": frozenset({"decision", "reason", "templates"}),
+    "identify_result": frozenset({"identified", "skipped"}),
+    "gallery_error": frozenset({"damaged", "stale_format"}),
 }
 EVENT_NAMES = frozenset(EVENT_FIELDS)
 
