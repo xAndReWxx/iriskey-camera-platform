@@ -22,6 +22,14 @@ the ``EventBus`` (``EventBus.register``). A new module therefore never edits thi
 field ``module``. Integers must fit in 64 bits (a template packed into one big int is
 refused).
 
+**Signed events (Sprint 12, P9 gate, A29):** with a ``sign_key`` (32 random bytes,
+``events.key`` in the keys dir, created by ``init-keys``) every record gets one more
+envelope key, ``sig``: hex HMAC-SHA256 over the record's canonical JSON (sorted keys,
+no spaces, without ``sig``). A consumer with the same key checks it
+(``verify_signature``) and refuses duplicates and stale events by ``event_id``,
+``ts_wall`` and ``ts_mono_ns`` (``examples/consumer``). The signature proves the event
+came from a holder of the key; it does not hide the payload.
+
 Two ways to emit:
 
 - ``EventWriter.emit()``: synchronous, for the main thread (the runner, the supervisor).
@@ -38,6 +46,8 @@ Two ways to emit:
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import hmac
 import json
 import math
 import re
@@ -94,6 +104,8 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     "verify_result": frozenset({"decision", "reason", "templates"}),
     "identify_result": frozenset({"identified", "skipped"}),
     "gallery_error": frozenset({"damaged", "stale_format"}),
+    # Sprint 12: PLR liveness of one attempt (A28): decision and reason names only.
+    "liveness_result": frozenset({"decision", "reasons"}),
 }
 EVENT_NAMES = frozenset(EVENT_FIELDS)
 
@@ -152,13 +164,52 @@ def _wall() -> str:
     return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+SIGN_KEY_BYTES = 32
+
+
+def canonical(record: Mapping[str, object]) -> bytes:
+    """The bytes a signature covers: the record without ``sig``, sorted keys."""
+    body = {k: v for k, v in record.items() if k != "sig"}
+    return json.dumps(body, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+
+
+def sign(record: Mapping[str, object], key: bytes) -> str:
+    return hmac.new(key, canonical(record), hashlib.sha256).hexdigest()
+
+
+def verify_signature(record: Mapping[str, object], key: bytes) -> bool:
+    sig = record.get("sig")
+    if not isinstance(sig, str) or len(sig) != 64:
+        return False
+    try:
+        expected = sign(record, key)
+    except (TypeError, ValueError):
+        return False
+    return hmac.compare_digest(sig, expected)
+
+
+def _check_key(key: bytes | None) -> bytes | None:
+    if key is not None and (not isinstance(key, bytes) or len(key) < SIGN_KEY_BYTES):
+        raise ValueError(f"sign_key must be at least {SIGN_KEY_BYTES} bytes")
+    return key
+
+
 class _Identity:
-    def __init__(self, source: str, run_id: str | None, attempt: int) -> None:
+    def __init__(
+        self, source: str, run_id: str | None, attempt: int, sign_key: bytes | None = None
+    ) -> None:
         self.source = _clean("source", source)
         self.run_id = run_id or secrets.token_hex(8)  # one per process
         self.attempt = int(attempt)
+        self.sign_key = _check_key(sign_key)
 
     def record(self, event_type: str, payload: dict[str, Scalar]) -> Record:
+        record = self._record(event_type, payload)
+        if self.sign_key is not None:
+            record["sig"] = sign(record, self.sign_key)
+        return record
+
+    def _record(self, event_type: str, payload: dict[str, Scalar]) -> Record:
         return {
             "schema": SCHEMA,
             "event_type": event_type,
@@ -181,10 +232,15 @@ class EventWriter:
     never raised: events must not take the camera process down."""
 
     def __init__(
-        self, stream: TextIO | None = None, *, source: str = "iriskey", attempt: int = 0
+        self,
+        stream: TextIO | None = None,
+        *,
+        source: str = "iriskey",
+        attempt: int = 0,
+        sign_key: bytes | None = None,
     ) -> None:
         self._stream = stream if stream is not None else sys.stdout
-        self._id = _Identity(source, None, attempt)
+        self._id = _Identity(source, None, attempt, sign_key)
         self._lock = threading.Lock()
         self.failed_writes = 0
 
@@ -199,6 +255,10 @@ class EventWriter:
     @property
     def source(self) -> str:
         return str(self._id.source)
+
+    @property
+    def sign_key(self) -> bytes | None:
+        return self._id.sign_key
 
     def emit(self, event_type: str, /, **payload: object) -> Record:
         record = self._id.record(event_type, check_payload(event_type, payload))
@@ -258,11 +318,12 @@ class EventBus:
         run_id: str | None = None,
         attempt: int = 0,
         maxsize: int = 1024,
+        sign_key: bytes | None = None,
     ) -> None:
         if maxsize < 1:
             raise ValueError("maxsize must be >= 1")
         self._sinks = list(sinks)
-        self._id = _Identity(source, run_id, attempt)
+        self._id = _Identity(source, run_id, attempt, sign_key)
         self._maxsize = maxsize
         self._core: deque[Record] = deque()  # lifecycle and errors: delivered first
         self._data: deque[Record] = deque()  # module data events
@@ -288,6 +349,7 @@ class EventBus:
             run_id=writer.run_id,
             attempt=writer.attempt,
             maxsize=maxsize,
+            sign_key=writer.sign_key,
         )
 
     def register(self, event_type: str, fields: frozenset[str]) -> None:

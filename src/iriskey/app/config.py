@@ -46,6 +46,7 @@ CHECKOUT = DEFAULT_CONFIG.parents[1]  # the repository (keys must never be insid
 DEFAULT_KEYS_DIR = "~/.config/iriskey"
 DATA_KEY_FILE = "data.key"
 PREVIEW_TOKEN_FILE = "preview.token"  # noqa: S105 - a file name, not a secret
+EVENTS_KEY_FILE = "events.key"  # Sprint 12: HMAC key for signed events (A29)
 MAX_CONFIG_BYTES = 64 * 1024
 
 
@@ -99,6 +100,10 @@ class AppConfig:
     @property
     def preview_token_path(self) -> Path:
         return self.keys_path / PREVIEW_TOKEN_FILE
+
+    @property
+    def events_key_path(self) -> Path:
+        return self.keys_path / EVENTS_KEY_FILE
 
     def check_keys_dir(self) -> None:
         """S7: the keys must live outside the data dir (not containing it either) and

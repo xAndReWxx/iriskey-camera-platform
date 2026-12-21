@@ -59,7 +59,7 @@ from iriskey.camera.source import CameraSource
 from iriskey.core.events import EventWriter
 from iriskey.core.recording import error_text
 from iriskey.core.sealed import DataKey, SealedFormatError, copy_plain
-from iriskey.core.secret_file import KeyFileError, create_secret_file
+from iriskey.core.secret_file import KeyFileError, create_secret_file, load_secret_file
 from iriskey.sinks.datadir import DataDir, DataDirError, delete_subject, subject_code
 
 CHILD_COMMANDS = ("run", "record", "still")
@@ -173,6 +173,7 @@ def _init_keys(config: AppConfig) -> dict[str, Any]:
     for label, path in (
         ("data_key", config.data_key_path),
         ("preview_token", config.preview_token_path),
+        ("events_key", config.events_key_path),
     ):
         try:
             create_secret_file(path)
@@ -316,6 +317,19 @@ def _code(exc: SystemExit) -> int:
     return exc.code if isinstance(exc.code, int) else 1
 
 
+def _signed_writer(events: EventWriter, config: AppConfig) -> EventWriter:
+    """Sign every event when ``events.key`` exists in the keys dir (A29)."""
+    path = config.events_key_path
+    if not path.exists():
+        return events
+    config.check_keys_dir()
+    try:
+        key = load_secret_file(path)
+    except KeyFileError as exc:
+        raise UsageError(f"events key: {exc}") from None
+    return EventWriter(sys.stdout, source=events.source, attempt=events.attempt, sign_key=key)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     attempt = os.environ.get(ATTEMPT_ENV, "0")
@@ -327,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     path = _config_path(args.config)
     try:
         config = load_config(path)
+        events = _signed_writer(events, config)
         if args.command == "info":
             sys.stdout.write(json.dumps(_info(config, path)) + "\n")
             return EXIT_OK
