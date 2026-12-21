@@ -365,5 +365,6 @@ def test_reviewed_false_positives_are_allowed_by_hash(tmp_path: Path) -> None:
     allowed = frozenset({"355ee70a06bcbeb917e4b3f466fa1bf67cefbde5"})
     assert gate.find_secrets([f], base=tmp_path, allowed=allowed) == []
     planted = tmp_path / "p.py"
-    planted.write_text('aws_secret_access_key = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"\n')
+    fake = "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY"  # AWS docs example, split
+    planted.write_text(f'aws_secret_access_key = "{fake}"\n')
     assert gate.find_secrets([planted], base=tmp_path, allowed=allowed)  # others still found

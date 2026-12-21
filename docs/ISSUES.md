@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-058 — Secret scan (S3): a false positive in a committed report; a fake key literal pushed in a test
+- Date: 2026-12-21 · Sprint/Task: S8 gate · Severity: low (no real secret) · Status: fixed
+- Symptom (laptop gate): S3 FAIL on `docs/reports/sprint-7.md:15 Secret Keyword` (tree and history). While adding a regression test, the AWS documentation example key (ends in `EXAMPLEKEY`, public, not a real key) was committed and pushed as a literal in `tests/unit/test_sprint_gate.py`, and the first allow-list lines were flagged too: S3 FAIL on history.
+- Root cause: detect-secrets' keyword plugin matched the file name `core/layout.py` after `secret_file.py` (the Sprint 7 report was written after the Sprint 7 gate ran). History cannot be rewritten (project rule), so a flagged line stays flagged for ever. The test literal was my mistake: earlier planted-secret tests build their values at run time.
+- Fix / workaround: `[tool.iriskey.gate] allowed_secret_hashes` in `pyproject.toml`: reviewed `hashed_secret` values (SHA-1 of the match, stable in tree and history), each with a comment; every line of that list carries `# pragma: allowlist secret`. The test now builds the fake key at run time. No real secret was involved; nothing to rotate.
+- Regression test: `tests/unit/test_sprint_gate.py::test_reviewed_false_positives_are_allowed_by_hash` (an allowed hash is skipped; other secrets are still found).
+- Evidence: synthetic (laptop gate).
+
 ### ISSUE-057 — Sprint 7 follow-up reviews: AE across requests, diagnose vs detect, ROI checks, scratch cleanup
 - Date: 2026-12-21 · Sprint/Task: S7 follow-up (code + architecture review) · Severity: medium · Status: fixed (low items below)
 - Symptom (review, code reading): (1) a lone `ExposureTime` after AE was switched on (or with `eye-60-auto`) passed, was ignored by libcamera and still reported an effective frame. (2) `diagnose()` ran stages 2-4 on the full frame, `detect()` on the cropped region: `eye_diagnose.py` could disagree with the module near the ROI edge. (3) a half-set or too-small ROI was found only at `open()` (reported as a bare `ValueError`), an ROI outside the frame silently found nothing. (4) `eye_analysis`/`eye_diagnose` could use settings the module refuses. (5) the `--measure-burst` scratch folder (a sealed burst outside every subject) stayed in the data root when anything failed. (6) A20 did not say where AE may be used (AE reacts to the PLR stimulus). Low: `window_candidates`/`max_candidates` unchecked; the tracker window and hint ignored the ROI; a resize mapped back with a slightly wrong factor; refine lowered the core level (contrast overstated); `AwbEnable` allowed with no use; AE delay looked measured; module version not bumped; stale comments.

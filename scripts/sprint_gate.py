@@ -719,7 +719,10 @@ def extra_stray_keys(home: Path) -> Result:
 
 
 def _gate_config(root: Path) -> dict:
-    data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    path = root / "pyproject.toml"
+    if not path.is_file():  # a throwaway repo in the planted tests
+        return {}
+    data = tomllib.loads(path.read_text(encoding="utf-8"))
     return data.get("tool", {}).get("iriskey", {}).get("gate", {})
 
 
