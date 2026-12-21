@@ -193,6 +193,10 @@ class Runner:
         return self._supervisor_pid is not None and os.getppid() != self._supervisor_pid
 
     def run(self, request: RunRequest) -> int:
+        if self._config.ir.enabled:
+            # Sprint 8 review: never accept IR in the config while nothing wires the
+            # interlock (Sprint 12 does, with an operator arm at run time).
+            raise UsageError("ir.enabled: the runner does not drive IR yet; keep it false")
         if self._supervisor_gone():  # the supervisor died while this process started
             self._events.emit("process_stopped", reason="supervisor_gone", exit_code=EXIT_OK)
             return EXIT_OK

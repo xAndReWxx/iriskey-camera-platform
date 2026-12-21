@@ -2,8 +2,9 @@
 
 Not exercised on the real Pi by the automated tests (project rule: no GPIO output on
 the real Pi without the user; Sprint 8). Unit tests run it against a fake ``lgpio``
-module. lgpio frees every claimed line when the process ends (also on SIGKILL), and
-the line then falls back to its reset pull (pull-down on the allowed pins, A22).
+module. lgpio frees every claimed line when the process ends (also on SIGKILL), **but
+the line keeps driving its last level** on this Pi (``persist_gpio_outputs = Y``,
+ISSUE-059): safety after a kill comes from the hardware time limit, not from here.
 """
 
 from __future__ import annotations

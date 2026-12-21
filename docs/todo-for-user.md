@@ -12,3 +12,23 @@ off or delete them when done.
   `~/iriskey-camera-platform/scripts/eye_session.sh s001`
 - [ ] Back up `~/.config/iriskey/data.key` off the Pi (without it the recordings cannot be read).
 - [ ] Decide: keep or delete the eye data (`.venv/bin/python -m iriskey delete-subject s001`, then `--yes`).
+
+## Sprint 8 (branch `sprint8/p6-ir`): IR gate — nothing here switches IR on
+
+- [ ] Review and approve Sprint 8 (A22 pins/roles, A23 provisional IR limits).
+- [ ] P6-T1: choose the 850 nm LED (datasheet with radiant intensity or flux) and fill in
+  `docs/safety/ir-exposure.md` with your supervisor; check every formula against ICNIRP
+  2013 and IEC 62471 (the template was written from memory and says so).
+- [ ] P6-T2: choose an IR driver **with a hardware time limit** (AC-coupled enable or a
+  retriggerable one-shot): on this Pi a GPIO pin stays high after `kill -9`
+  (ISSUE-059). Do not use the sensor-controlled 3 W boards (ISSUE-036).
+- [ ] Decide (needs `sudo` and a boot config change, so only you): add
+  `pinctrl_bcm2835.persist_gpio_outputs=n` to `/boot/firmware/cmdline.txt` (one line,
+  space-separated) and reboot; check with
+  `cat /sys/module/pinctrl_bcm2835/parameters/persist_gpio_outputs` (expect `N`).
+  Optional; the hardware time limit is still required.
+- [ ] Safety check with a **visible LED + resistor on BCM 17** (never an IR LED, no eye in
+  front), once the driver exists: off at boot; on/off under the program; off after the
+  program ends; **off within the hardware time limit after `kill -9` during a pulse**.
+  The test script is written with the driver (it needs the approved document flow).
+- [ ] P6-T4: adapt `docs/ethics/consent-template.md` to the university form and submit it.

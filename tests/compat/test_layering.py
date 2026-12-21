@@ -135,3 +135,28 @@ def test_no_runtime_file_imports_bench() -> None:
         package = path.parent.relative_to(PKG.parent).parts
         found = _imports_from_source(path.read_text(encoding="utf-8"), package)
         assert "bench" not in found, f"{path.relative_to(PKG)} imports iriskey.bench"
+
+
+def test_gpio_outputs_are_built_only_by_their_role_owners() -> None:
+    """Sprint 8 reviews: a raw ``GpioOutput(..., 17).on()`` would skip the IR interlock.
+    In src/, only ``safety/`` (IR) and, from Sprint 11, ``stimulus/`` (LED) build GPIO
+    outputs; only ``app/`` builds the real backend; nobody else names ``ARM_PHRASE``
+    (the operator types it at run time)."""
+    rules = {
+        "GpioOutput": {"safety", "stimulus", "gpio"},
+        "LgpioBackend": {"app", "gpio"},
+        "ARM_PHRASE": {"safety", "app"},
+    }
+    for path in sorted(PKG.rglob("*.py")):
+        rel = path.relative_to(PKG)
+        top = rel.parts[0] if len(rel.parts) > 1 else rel.stem
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            name = None
+            if isinstance(node, ast.Name):
+                name = node.id
+            elif isinstance(node, ast.Attribute):
+                name = node.attr
+            elif isinstance(node, ast.alias):
+                name = node.name
+            if name in rules:
+                assert top in rules[name], f"{rel} uses {name}"
