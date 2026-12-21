@@ -36,7 +36,7 @@ camera in a local window (no network). Recordings for people go into `subjects/<
 | S9 no images/names in logs | PASS | PASS |
 | Tests | 1062 passed, 45 skipped (synthetic) | 1108 passed incl. camera (physical camera) |
 
-The final Pi run on the last commit is recorded below the table when it finishes.
+Final Pi run on the final code (`d880c47`, code identical to the report commit): **GATE PASS**, S1–S9 PASS, 1109 tests passed incl. camera (physical camera).
 
 **Gate extras (Sprint 7):**
 - Network (physical camera, `scripts/network_check.py`): platform with preview listens only on
