@@ -1,0 +1,85 @@
+# IrisKey camera platform: systemd service (Sprint 13, P10-T1). WRITTEN, NOT INSTALLED.
+# Installing needs sudo: the user does it (docs/install-offline.md). Values in <...>
+# are placeholders for the user's own (LOCAL.md); never commit real ones.
+#
+# Restart policy = A14 (app/exit_codes.py): restart after a camera error (3) and native
+# crashes; never after a bug (1), usage/config (2) or storage (4), never after an
+# operator signal, and never after SIGKILL (A30: SIGKILL of a streaming camera can wedge
+# the ISP driver, ISSUE-048; it is also the out-of-memory killer). Stop = SIGTERM with
+# a long timeout, so the camera always closes cleanly (never SIGKILL, ISSUE-048).
+# Check the sandbox after installing: systemd-analyze security iriskey.service
+
+[Unit]
+Description=IrisKey camera platform (eye camera; reports events, never opens a door)
+After=local-fs.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=<service-user>
+Group=<service-user>
+SupplementaryGroups=video gpio
+WorkingDirectory=<pi-project-path>
+ExecStart=<pi-project-path>/.venv/bin/python -m iriskey run --config <pi-project-path>/config/iriskey.yaml
+Environment=PYTHONUNBUFFERED=1
+
+# --- restart policy (A14, A30) ---
+Restart=on-failure
+RestartSec=1
+RestartSteps=5
+RestartMaxDelaySec=30
+RestartPreventExitStatus=1 2 4 SIGKILL
+SuccessExitStatus=129 130 143
+
+# --- stop: always a clean camera close (ISSUE-048) ---
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+SendSIGKILL=no
+
+# --- no core dumps of frames in memory (ISSUE-050) ---
+LimitCORE=0
+
+# --- sandbox ---
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=<home>/iriskey-data <home>/.local/state/iriskey
+ReadOnlyPaths=<home>/.config/iriskey
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+# (numpy/OpenCV JIT-free, but libcamera/IPA modules may need W+X maps: re-check with
+#  systemd-analyze security and set to yes if the camera still opens)
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Camera (/dev/video*, /dev/media*, /dev/dma_heap) and GPIO (/dev/gpiochip*) only.
+PrivateDevices=no
+DevicePolicy=closed
+DeviceAllow=char-video4linux rw
+DeviceAllow=char-media rw
+DeviceAllow=/dev/dma_heap/linux,cma rw
+DeviceAllow=/dev/dma_heap/system rw
+DeviceAllow=/dev/vcsm-cma rw
+DeviceAllow=/dev/gpiochip0 rw
+# Network: only loopback for the preview (A13); a LAN preview needs this changed.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

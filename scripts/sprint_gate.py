@@ -915,6 +915,36 @@ SPRINT12_EXTRAS = {
 }
 
 
+SPRINT13_EXTRAS = {
+    "X13-service": (
+        "systemd unit: A14 restarts, never SIGKILL, sandboxed, no real values",
+        ["tests/unit/test_deploy_files.py"],
+    ),
+}
+
+
+def extra_hardening_docs(root: Path) -> Result:
+    needed = [
+        "deploy/systemd/iriskey.service",
+        "deploy/logrotate/iriskey",
+        "docs/install-offline.md",
+        "docs/security/threat-model.md",
+    ]
+    try:
+        tracked = set(_git_files(root))
+    except RuntimeError as exc:
+        return Result("X13-docs", "FAIL", f"git error: {exc}")
+    missing = [n for n in needed if n not in tracked]
+    if missing:
+        return Result("X13-docs", "FAIL", "not tracked: " + ", ".join(missing))
+    return Result(
+        "X13-docs",
+        "PASS",
+        "service, log rotation, offline install and threat model tracked "
+        "(systemd-analyze security and the 24 h soak need the user's install)",
+    )
+
+
 def extra_abuse_hardware() -> Result:
     return Result(
         "X12-abuse-hw",
@@ -994,6 +1024,21 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT8_EXTRAS.items()]
         results.append(extra_safety_docs(root))
         results.append(extra_no_process_kills(root))  # the interlock signals no process
+    if sprint == 13:
+        # Final gate: every earlier sprint's extras run again.
+        for extras in (
+            SPRINT2_EXTRAS,
+            SPRINT8_EXTRAS,
+            SPRINT9_EXTRAS,
+            SPRINT10_EXTRAS,
+            SPRINT11_EXTRAS,
+            SPRINT12_EXTRAS,
+            SPRINT13_EXTRAS,
+        ):
+            results += [extra_tests(root, c, w, n) for c, (w, n) in extras.items()]
+        results.append(extra_safety_docs(root))
+        results.append(extra_hardening_docs(root))
+        results.append(extra_no_process_kills(root))
     if sprint == 12:
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT12_EXTRAS.items()]
         results.append(extra_abuse_hardware())

@@ -1,0 +1,59 @@
+# IrisKey threat model (Sprint 13, P10 final gate)
+
+Status: first version (2026-12-21), written from the code and the sprint reviews; to be
+reviewed by the user. Scope: one Raspberry Pi 4 with the eye camera, the optional
+preview to a laptop, event consumers. The platform **reports**; it never opens a door
+(D5).
+
+## 1. Assets
+
+| Asset | Where | Protection |
+|---|---|---|
+| Eye recordings (biometric) | `~/iriskey-data/subjects/<code>/` (SD card) | sealed ChaCha20-Poly1305 per file, bound to subject/recording/name (A17); 0700/0600 (S5); deletion `delete-subject` (A19) |
+| Iris templates (biometric) | same folders, `.iktpl` | sealed, bound to subject + name, versioned format, strict parse (A26) |
+| Data key | `~/.config/iriskey/data.key` | 0600 in 0700, outside data dir and repo (checked at start); user keeps a backup off the Pi |
+| Preview token, events key | `~/.config/iriskey/` | same as the data key |
+| Code-to-person list | off the Pi, never in the repo | procedure (A19) |
+| Decisions (match / liveness) | events | HMAC-signed (A29); decisions and counts only (A26, A28) |
+| Eyes of participants | the rig | IR interlock + hardware time limit (Sprint 8, ISSUE-059), LED < 3 Hz (A28), consent (P6-T4) |
+
+## 2. Trust boundaries and entry points
+
+1. **LAN / SSH**: only SSH listens (S6). The preview listens on loopback by default
+   (A13); viewers must answer an HMAC challenge (A18).
+2. **Config files** (`config/*.yaml`): safe YAML, strict schemas, no path traversal (S7);
+   modules by name from an allow-list (P4).
+3. **SD card**: anyone with the card can read files but not open sealed ones without the
+   key; they can delete or swap files: swaps fail authentication (A17, A26).
+4. **Event consumers**: receive signed events; must check signature, duplicates and age
+   (`examples/consumer`).
+5. **The camera scene** (presentation attacks): prints, screens, glass eyes.
+6. **The repo** (public): no secrets, hosts, paths or biometric data (S3, S4, LOCAL.md).
+
+## 3. Threats (STRIDE) and mitigations
+
+| # | Threat | Mitigation | Residual risk / open |
+|---|---|---|---|
+| T1 | Spoofing the subject with a printed iris or a screen | PLR liveness with a random flash delay, bound to the capture (A28, A29); quality gate | liveness **not calibrated** yet (never passes); hardware abuse tests not run (X12-abuse-hw) |
+| T2 | Spoofing events (fake "match") | HMAC-SHA256 signatures, duplicate and age checks in consumers | key on the Pi; a stolen key forges events; consumers must be written correctly |
+| T3 | Tampering with templates/recordings on the card | authenticated encryption bound to place; damaged gallery → `gallery_error`, never "no match" | an attacker can delete files (denial of service) |
+| T4 | Hill-climbing a fake against scores | no distances or feature values in events (A26, A28) | a caller of the Python API sees `best_hd` |
+| T5 | Information disclosure: plaintext frames | sealed files, no temp plaintext; zram only, core dumps off (ISSUE-050, `LimitCORE=0`) | frames in RAM while running; the preview sends video (authenticated; plain on LAN with `allow_lan`) |
+| T6 | Disclosure through logs/events | scalar-only events, S9 gate, safe `repr` of templates (ISSUE-061) | — |
+| T7 | Denial of service: disk full, camera loss | reserve space, exit 4 (no restart loop), supervised restart for camera loss (A14) | SD card wear |
+| T8 | Elevation of privilege | non-root service user, systemd sandbox (`deploy/systemd`) | not installed yet; `systemd-analyze security` score to record |
+| T9 | Eye injury from IR | software interlock (A23) + required hardware time limit (ISSUE-059) + approved exposure document pinned in code | no IR hardware yet; the calculation is a template |
+| T10 | Seizure risk from the LED | < 3 Hz hard limit per pin, on-fraction and session caps (A28) | LED stays on after `kill -9` without a hardware limit |
+| T11 | Supply chain | pinned pip lock with pip-audit (S2); offline wheelhouse | apt packages not audited (ISSUE-013) |
+| T12 | Wrong person deleted / data kept | `delete-subject` dry run first, refused while the camera is owned | supervisor back-off window (ISSUE-051) |
+
+## 4. Not covered
+
+Physical theft of the Pi with the key (the key is on the same card: full disk
+encryption or a hardware key would be needed); side channels; an attacker with root on
+the Pi; certified PAD evaluation (not ISO/IEC 30107-3).
+
+## 5. Review
+
+Re-run this table at each release, together with the full sprint gate (S1–S9) and both
+review agents.
