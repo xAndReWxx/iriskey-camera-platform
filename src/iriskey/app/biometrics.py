@@ -13,6 +13,9 @@ with capture, quality and liveness is Sprint 12, P9-T1). Decisions: A26, A27.
 - ``ThresholdSpec``: the threshold with what it is valid for (code format, matcher
   version) and where it came from (target FMR, n, report). ``verify`` refuses a spec of
   another format or matcher, or one whose FMR target the evaluation could not show.
+- ``verify_attempt`` (Sprint 11, P8 gate): a match is **refused** (``no_decision``,
+  reason ``liveness`` or ``quality``) unless the attempt passed iris quality **and** PLR
+  liveness; a skipped liveness check is a failed one.
 - ``verify`` (1:1) and ``identify`` (1:N, A2: small gallery): the decision plus the
   best normalised HD for the caller; **events carry the decision and counts only,
   never a distance** (a score in events helps a hill-climbing attack) and never a list.
@@ -29,6 +32,7 @@ from dataclasses import dataclass
 from iriskey.sinks.templates import TemplateError, TemplateRecord, TemplateStore
 from iriskey.vision.iris import MATCHER_VERSION, IrisCode, PackedCode, Probe
 from iriskey.vision.iris.template import TemplateFormatError, from_payload, to_payload
+from iriskey.vision.liveness import LivenessResult
 
 DECISIONS = ("match", "no_match", "no_decision")
 _ENROL_LOCK = threading.Lock()
@@ -200,6 +204,26 @@ def _best(probe: Probe, codes: tuple[PackedCode, ...], spec: ThresholdSpec) -> V
         return VerifyResult("no_decision", None, None, len(codes), "too_few_bits")
     decision = "match" if best.hd_norm <= spec.threshold else "no_match"
     return VerifyResult(decision, best.hd_norm, best.common_bits, len(codes))
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One verification attempt: the probe and what was checked before matching."""
+
+    probe: IrisCode
+    quality_passed: bool
+    liveness: LivenessResult | None  # None = liveness was skipped
+
+
+def verify_attempt(
+    gallery: Gallery, subject: str, attempt: Attempt, spec: ThresholdSpec
+) -> VerifyResult:
+    """1:1 with the P8 gate: no match without passed quality and passed liveness."""
+    if attempt.quality_passed is not True:
+        return VerifyResult("no_decision", None, None, 0, "quality")
+    if not isinstance(attempt.liveness, LivenessResult) or not attempt.liveness.passed:
+        return VerifyResult("no_decision", None, None, 0, "liveness")
+    return gallery.verify(subject, attempt.probe, spec)
 
 
 def verify(store: TemplateStore, probe: IrisCode, spec: ThresholdSpec) -> VerifyResult:

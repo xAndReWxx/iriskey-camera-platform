@@ -49,3 +49,12 @@ off or delete them when done.
   images of enough people (A2: up to 30) with several takes each, then run the
   evaluation on them (the script's real-data input is added with that data). Until
   then no threshold exists and `verify` cannot be used for a decision.
+
+## Sprint 11 (branch `sprint11/p8`): PLR liveness (synthetic only)
+
+- [ ] Review and approve Sprint 11 (A28).
+- [ ] Wire the visible stimulus LED (+ resistor) to BCM 27, diffuse, beside the camera,
+  never shining straight into the eye; then P2-T5 LED-to-frame delay with a non-human
+  target (script written with the wiring).
+- [ ] PLR recordings for calibration: protocol in `docs/reports/p8-t3-plan.md` (your own
+  eye first, manual exposure, consent; others only after ethics approval).

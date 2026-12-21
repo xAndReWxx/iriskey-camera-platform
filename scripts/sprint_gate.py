@@ -849,6 +849,41 @@ SPRINT10_EXTRAS = {
 }
 
 
+PLR_TESTS = "tests/unit/test_plr.py"
+SPRINT11_EXTRAS = {
+    "X11-limits": (
+        "stimulus limits in code, not configurable; < 3 Hz; LED on its own pin",
+        [
+            f"{PLR_TESTS}::test_the_limits_are_not_configurable",
+            f"{PLR_TESTS}::test_flashing_at_3_hz_or_faster_is_refused",
+            f"{PLR_TESTS}::test_flash_length_is_limited",
+            f"{PLR_TESTS}::test_session_and_on_fraction_limits",
+            f"{PLR_TESTS}::test_the_stimulus_uses_only_its_own_pin",
+        ],
+    ),
+    "X11-led-off": (
+        "LED off at the end of a flash, on close, on crash and SIGTERM, on GPIO error",
+        [
+            f"{PLR_TESTS}::test_a_flash_switches_off_by_itself_and_returns_its_onset",
+            f"{PLR_TESTS}::test_close_switches_the_led_off_and_releases_it",
+            f"{PLR_TESTS}::test_the_led_is_off_when_the_process_ends",
+            f"{PLR_TESTS}::test_a_gpio_error_stops_the_stimulus_for_good",
+        ],
+    ),
+    "X11-liveness-gate": (
+        "match refused if liveness skipped/failed; liveness never passes uncalibrated",
+        [
+            "tests/unit/test_templates.py::test_a_match_is_refused_without_quality_and_liveness",
+            f"{PLR_TESTS}::test_without_a_calibration_liveness_never_passes",
+        ],
+    ),
+    "X11-timestamps": (
+        "non-monotonic timestamps invalidate the attempt",
+        [f"{PLR_TESTS}::test_non_monotonic_timestamps_invalidate_the_attempt"],
+    ),
+}
+
+
 def extra_print_and_screen_tests() -> Result:
     """Plan gate extra: printed-iris and screen tests need real images (after IR)."""
     return Result(
@@ -919,6 +954,9 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT8_EXTRAS.items()]
         results.append(extra_safety_docs(root))
         results.append(extra_no_process_kills(root))  # the interlock signals no process
+    if sprint == 11:
+        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT11_EXTRAS.items()]
+        results.append(extra_no_process_kills(root))
     if sprint == 10:
         results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT10_EXTRAS.items()]
     if sprint == 9:

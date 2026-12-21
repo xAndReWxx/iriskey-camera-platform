@@ -409,3 +409,34 @@ def test_the_biometric_events_are_in_the_schema() -> None:
     check_payload("verify_result", {"decision": "match", "reason": "", "templates": 2})
     with pytest.raises(EventError):
         check_payload("verify_result", {"best_hd": 0.2})  # never a distance
+
+
+# --- Sprint 11: liveness gate ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("quality", "liveness", "reason"),
+    [
+        (False, "live", "quality"),
+        (True, None, "liveness"),  # skipped
+        (True, "not_live", "liveness"),
+        (True, "not_calibrated", "liveness"),
+        (True, "invalid", "liveness"),  # e.g. non-monotonic timestamps
+    ],
+)
+def test_a_match_is_refused_without_quality_and_liveness(
+    data: DataDir, quality: bool, liveness: str | None, reason: str
+) -> None:
+    from iriskey.app.biometrics import Attempt, verify_attempt
+    from iriskey.vision.liveness import LivenessResult
+
+    store = _store(data)
+    enroll(store, _code(34), quality_passed=True)
+    gallery = Gallery([store])
+    live = None if liveness is None else LivenessResult(liveness, ())
+    result = verify_attempt(gallery, "s001", Attempt(_code(34, 1), quality, live), THRESHOLD)
+    assert result.decision == "no_decision" and result.reason == reason
+    ok = verify_attempt(
+        gallery, "s001", Attempt(_code(34, 1), True, LivenessResult("live", ())), THRESHOLD
+    )
+    assert ok.decision == "match"
