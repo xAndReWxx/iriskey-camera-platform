@@ -66,8 +66,12 @@ class PupilTracker:
     ) -> None:
         if fps <= 0 or max_blink_ms <= 0:
             raise ValueError("fps and max_blink_ms must be > 0")
-        if full_search_every < 1:
-            raise ValueError("full_search_every must be >= 1")
+        for name, value in (
+            ("full_search_every", full_search_every),
+            ("window_candidates", window_candidates),
+        ):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be an int >= 1")
         self.full_search_every = full_search_every
         self.window_candidates = window_candidates
         self._misses = 0  # frames in the current miss run

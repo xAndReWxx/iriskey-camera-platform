@@ -102,12 +102,14 @@ class StillCapable(Protocol):
 
 @runtime_checkable
 class ControlCapable(Protocol):
-    """Change ``ExposureTime``, ``AnalogueGain`` or ``LensPosition`` while capturing
-    (P2-T2). Names and ranges: ``camera.controls.validate_controls``. The change shows in
+    """Change ``ExposureTime``, ``AnalogueGain``, ``LensPosition`` or ``AeEnable`` (a
+    bool, A20) while capturing (P2-T2). Names and ranges:
+    ``camera.controls.validate_controls``; with AE on, manual exposure/gain must come
+    with ``AeEnable=False``. The change shows in
     a later frame (``camera.controls.CONTROL_DELAY_FRAMES``); read the applied value from
     the frame's metadata (ISSUE-006)."""
 
-    def set_controls(self, controls: Mapping[str, float]) -> None:
+    def set_controls(self, controls: Mapping[str, float | bool]) -> None:
         """Raises ValueError for a control that is not allowed or out of range,
         CapabilityError if the camera refused it (the camera itself is fine)."""
         ...

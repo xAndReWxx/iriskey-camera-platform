@@ -181,6 +181,15 @@ def test_a_blink_searches_the_whole_frame_only_every_nth_missed_frame() -> None:
     assert r.found and len(tracker.take_blinks()) == 1
 
 
-def test_full_search_every_is_validated() -> None:
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"full_search_every": 0},
+        {"window_candidates": 0},
+        {"window_candidates": -2},
+        {"window_candidates": True},
+    ],
+)
+def test_tracker_search_parameters_are_validated(kwargs: dict) -> None:
     with pytest.raises(ValueError):
-        PupilTracker(PupilDetector(), SCALE, fps=FPS, full_search_every=0)
+        PupilTracker(PupilDetector(), SCALE, fps=FPS, **kwargs)

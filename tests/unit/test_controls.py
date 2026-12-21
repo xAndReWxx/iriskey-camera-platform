@@ -46,16 +46,14 @@ def test_valid_controls_pass(controls: dict[str, float]) -> None:
     [
         {"AeEnable": True},
         {"AeEnable": False, "ExposureTime": 8000, "AnalogueGain": 4.0},
-        {"AwbEnable": False},
         {"AeEnable": True, "LensPosition": 7.74},
     ],
 )
 def test_auto_exposure_switches_pass(controls: dict[str, object]) -> None:
     clean = validate_controls(controls)
     assert clean == controls
-    for name in ("AeEnable", "AwbEnable"):
-        if name in controls:
-            assert clean[name] is controls[name]
+    if "AeEnable" in controls:
+        assert clean["AeEnable"] is controls["AeEnable"]
 
 
 def test_exposure_becomes_an_int() -> None:
@@ -67,7 +65,7 @@ def test_exposure_becomes_an_int() -> None:
     [
         ({}, "at least one"),
         ({"AeEnable": 1}, "True or False"),  # switches must be real bools
-        ({"AwbEnable": "yes"}, "True or False"),
+        ({"AwbEnable": False}, "not allowed"),  # Y-only pipeline: no white balance
         ({"AeEnable": True, "ExposureTime": 2000}, "ignored with AeEnable"),
         ({"AeEnable": True, "AnalogueGain": 2.0}, "ignored with AeEnable"),
         ({"AfMode": 2}, "not allowed"),  # autofocus stays off
@@ -95,7 +93,6 @@ def test_every_allowed_control_has_a_measured_delay() -> None:
         "AnalogueGain",
         "LensPosition",
         "AeEnable",
-        "AwbEnable",
     }
     assert all(isinstance(v, int) and v >= 1 for v in CONTROL_DELAY_FRAMES.values())
 
@@ -224,3 +221,8 @@ def test_set_controls_before_the_first_frame_has_no_after_frame() -> None:
     request = ControlRequest.after(None, None, {"AnalogueGain": 2.0})
     assert request.after_index is None
     assert request.effective_index == CONTROL_DELAY_FRAMES["AnalogueGain"] - 1
+
+
+def test_a_request_with_an_unmeasured_switch_is_marked_estimated() -> None:
+    assert ControlRequest.after(1, 2, {"ExposureTime": 100}).estimated is False
+    assert ControlRequest.after(1, 2, {"AeEnable": True}).estimated is True

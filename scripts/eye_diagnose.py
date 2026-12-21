@@ -11,8 +11,8 @@ it, coverage when found, and the real frame rate from ``SensorTimestamp``.
 
     .venv/bin/python scripts/eye_diagnose.py ~/iriskey-data/subjects/s001/burst-...
 
-``--min-contrast``, ``--min-relative-contrast`` and ``--roi x0,y0,x1,y1`` are detector
-constructor parameters (experiments; the module keeps its settings).
+``--min-contrast``, ``--min-relative-contrast`` and ``--roi x0,y0,x1,y1`` are ``eye``
+module settings, checked like the module's (``make_detector``); experiments only.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from iriskey.app.config import load_config
 from iriskey.camera.replay_source import FileReplaySource
 from iriskey.core.frame import Frame
 from iriskey.core.sealed import DataKey
+from iriskey.modules.eye import ROI_KEYS, make_detector
 from iriskey.modules.eye.detector import MIN_CONTRAST, MIN_RELATIVE_CONTRAST, PupilDetector
 
 
@@ -116,12 +117,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--roi", type=_roi, help="eye region x0,y0,x1,y1 (frame px)")
     parser.add_argument("--config", type=Path)
     args = parser.parse_args(argv)
+    settings: dict[str, object] = {
+        "min_contrast": args.min_contrast,
+        "min_relative_contrast": args.min_relative_contrast,
+    }
+    if args.roi is not None:
+        settings.update(zip(ROI_KEYS, args.roi, strict=True))
     try:
-        detector = PupilDetector(
-            min_contrast=args.min_contrast,
-            min_relative_contrast=args.min_relative_contrast,
-            roi=args.roi,
-        )
+        detector = make_detector(settings)
     except ValueError as exc:
         parser.error(str(exc))
     config = load_config(args.config)

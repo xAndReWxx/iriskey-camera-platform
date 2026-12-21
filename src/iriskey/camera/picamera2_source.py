@@ -59,7 +59,7 @@ from typing import Any, BinaryIO
 import numpy as np
 
 from iriskey.camera.capabilities import CapabilityError, EncoderSettings
-from iriskey.camera.controls import validate_controls
+from iriskey.camera.controls import MANUAL_EXPOSURE, validate_controls
 from iriskey.camera.profiles import CameraProfile
 from iriskey.camera.source import (
     CameraBusyError,
@@ -238,6 +238,7 @@ class Picamera2Source(CameraSource):
         if not 0 < poll_interval <= STOP_WAIT_S / 4:
             raise ValueError(f"poll_interval must be in (0, {STOP_WAIT_S / 4}] s")
         self._profile = profile
+        self._ae_on = profile.auto_exposure  # A20: tracked across set_controls() calls
         self._still_profile = still_profile
         self._still_config: Any = None
         self._stills = 0
@@ -579,6 +580,10 @@ class Picamera2Source(CameraSource):
         if not self._running:
             raise SourceNotStartedError("call start() before set_controls()")
         clean = validate_controls(controls)
+        # Across requests (A20): with AE on, libcamera ignores a manual exposure/gain,
+        # so it must come with AeEnable=False in the same request.
+        if self._ae_on and MANUAL_EXPOSURE & set(clean) and clean.get("AeEnable") is not False:
+            raise ValueError("auto exposure is on: send AeEnable=False with manual values")
         period_us = self._profile.frame_duration_us
         if clean.get("ExposureTime", 0) > period_us:
             raise ValueError(f"ExposureTime must not exceed the frame period ({period_us} us)")
@@ -588,6 +593,8 @@ class Picamera2Source(CameraSource):
                 camera.set_controls(clean)
             except Exception as exc:
                 raise CapabilityError(f"setting controls failed: {exc}") from exc
+            if "AeEnable" in clean:
+                self._ae_on = bool(clean["AeEnable"])
         finally:
             self._leave_busy()
 

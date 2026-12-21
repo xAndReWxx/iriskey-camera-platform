@@ -1,8 +1,9 @@
 """Camera controls that may change while capturing (P2-T2, A11 ``ControlCapable``).
 
 Allowed at run time: ``ExposureTime``, ``AnalogueGain``, ``LensPosition`` (numbers) and
-the switches ``AeEnable`` / ``AwbEnable`` (bools, Sprint 7 follow-up: auto exposure for
-the eye tools). Autofocus stays off and nothing else is passed to libcamera.
+the switch ``AeEnable`` (bool, Sprint 7 follow-up: auto exposure for the eye tools, A20;
+``AwbEnable`` is not allowed: the pipeline is Y-only). Autofocus stays off and nothing
+else is passed to libcamera.
 ``validate_controls`` checks names, types and ranges before anything reaches the camera;
 a manual ``ExposureTime``/``AnalogueGain`` together with ``AeEnable: True`` is refused
 (libcamera would ignore the manual values, so the request would lie).
@@ -45,8 +46,9 @@ CONTROL_DELAY_OFFSET: dict[str, int] = {
 # Not measured (no P2-T2 run for the switches): assumed like ExposureTime. With AE on the
 # frame metadata shows what the camera chose, so code reads the metadata, never this delay.
 CONTROL_DELAY_OFFSET["AeEnable"] = CONTROL_DELAY_OFFSET["ExposureTime"]
-CONTROL_DELAY_OFFSET["AwbEnable"] = CONTROL_DELAY_OFFSET["ExposureTime"]
-BOOL_CONTROLS = frozenset({"AeEnable", "AwbEnable"})
+BOOL_CONTROLS = frozenset({"AeEnable"})
+MEASURED_CONTROLS = frozenset(CONTROL_RANGES)  # P2-T2; the others are estimated
+MANUAL_EXPOSURE = frozenset({"ExposureTime", "AnalogueGain"})
 MEASURED_BUFFERS = 6  # buffer_count of the live-control profiles (eye-60, eye-120, wide-56)
 
 
@@ -107,6 +109,7 @@ class ControlRequest:
     after_ts_ns: int | None
     controls: Mapping[str, float]
     effective_index: int
+    estimated: bool = False  # True if a control's delay was not measured (AeEnable)
 
     @classmethod
     def after(
@@ -114,4 +117,5 @@ class ControlRequest:
     ) -> ControlRequest:
         delay = max(CONTROL_DELAY_FRAMES[name] for name in controls)
         base = -1 if index is None else index
-        return cls(index, ts_ns, dict(controls), base + delay)
+        estimated = any(name not in MEASURED_CONTROLS for name in controls)
+        return cls(index, ts_ns, dict(controls), base + delay, estimated)

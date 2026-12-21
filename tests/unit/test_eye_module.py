@@ -137,3 +137,44 @@ def test_the_eye_module_runs_beside_the_camera_within_budget() -> None:
     assert all(
         r["payload"].get("module") == "eye" for r in seen if r["event_type"] != "events_dropped"
     )
+
+
+# --- Sprint 7 follow-up reviews: ROI and detector settings ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "roi",
+    [
+        {"roi_x0": 200, "roi_x1": 900},  # half set: y left at 0
+        {"roi_x0": 100, "roi_y0": 100, "roi_x1": 110, "roi_y1": 600},  # too narrow
+        {"roi_x0": 900, "roi_y0": 100, "roi_x1": 200, "roi_y1": 600},  # x1 < x0
+    ],
+)
+def test_a_bad_roi_is_refused_when_the_settings_load(roi: dict) -> None:
+    from iriskey.core.module import ModuleError
+    from iriskey.modules.eye import EyePipeline
+
+    with pytest.raises(ModuleError, match="ROI"):
+        EyePipeline(roi)
+
+
+def test_a_roi_outside_the_frame_is_refused_at_open() -> None:
+    from iriskey.core.module import ModuleError
+    from iriskey.modules.eye import EyePipeline
+
+    module = EyePipeline({"roi_x0": 1000, "roi_y0": 0, "roi_x1": 2000, "roi_y1": 800})
+    with pytest.raises(ModuleError, match="does not fit"):
+        module.open(ModuleContext(width=1536, height=864, fps=60.0, profile="eye-60"))
+
+
+def test_make_detector_checks_settings_like_the_module() -> None:
+    from iriskey.core.module import ModuleError
+    from iriskey.modules.eye import make_detector
+
+    det = make_detector({"roi_x0": 100, "roi_y0": 50, "roi_x1": 700, "roi_y1": 500})
+    assert det.roi == (100, 50, 700, 500) and det.min_contrast == 10.0
+    assert make_detector({}).roi is None
+    with pytest.raises(ModuleError):
+        make_detector({"min_relative_contrast": 0.97})  # the module caps it at 0.95
+    with pytest.raises(ModuleError):
+        make_detector({"bogus": 1})

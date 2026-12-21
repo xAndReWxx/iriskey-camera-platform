@@ -181,6 +181,17 @@ def overlay(y: np.ndarray, text: str, recording: bool, scale: int = 2) -> np.nda
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Runs the session; a ``--measure-burst`` scratch folder is removed on every way
+    out (error, Ctrl+C, timeout), never only on success (code review)."""
+    scratch_dirs: list[Path] = []
+    try:
+        return _main(argv, scratch_dirs)
+    finally:
+        for folder in scratch_dirs:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _main(argv: list[str] | None, scratch_dirs: list[Path]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--subject", default="s001")
     parser.add_argument("--profile", default="eye-60-auto")
@@ -215,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         base = DataDir(config.data_path, reserve_bytes=reserve, key=key)
         if measuring:  # never a subject folder; removed at the end
             scratch = Path(tempfile.mkdtemp(prefix=".measure-", dir=config.data_path))
+            scratch_dirs.append(scratch)  # removed by main() whatever happens
             data = DataDir(scratch, reserve_bytes=reserve, key=key)
         else:
             data = base.for_subject(args.subject)
@@ -327,8 +339,6 @@ def main(argv: list[str] | None = None) -> int:
             line["burst_frames"] = result.frames_written
             line["burst_recorder_drops"] = result.recorder_drops
             line["burst_complete"] = result.complete
-        if scratch is not None:
-            shutil.rmtree(scratch)  # the empty-scene burst of this measurement only
         print(json.dumps(line), flush=True)
         return 0
     if not bursts:

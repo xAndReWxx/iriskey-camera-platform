@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from typing import Literal
 
 import cv2
 import numpy as np
@@ -45,7 +46,7 @@ COARSE = 4  # reduction for the coarse search
 # visible light gave 11-22 levels against the iris (P5-T5), so the rule is now local.
 MIN_CONTRAST = 10.0
 MIN_RELATIVE_CONTRAST = 0.15
-SCALE_STEP = 1.8  # pupil scales of the coarse search: min_d, x1.6, ... up to max_d
+SCALE_STEP = 1.8  # pupil scales of the coarse search: min_d, x1.8, ... up to max_d
 MAX_CANDIDATES = 3  # places tried per search (stage 2/3 reject false ones)
 RING_OFFSET = 0.85  # ring boxes at this x scale from the core (core box = 0.7 x scale)
 RAYS = 72
@@ -88,11 +89,14 @@ class FirstEllipse:
     dark_level: float
 
 
+Stage = Literal["no_candidate", "low_contrast", "first_ellipse_failed", "ray_fit_failed", "found"]
+
+
 @dataclass(frozen=True)
 class Diagnosis:
     """Where ``detect`` stops for one frame (``stage``) and what each stage gave."""
 
-    stage: str  # no_candidate | low_contrast | first_ellipse_failed | ray_fit_failed | found
+    stage: Stage
     candidate: Candidate | None
     first: FirstEllipse | None
     result: PupilResult | None
@@ -172,6 +176,8 @@ class PupilDetector:
         scale, places closer than their scale to a better one left out. A small dark
         thing (a hair tip) can win at the smallest scale while the eye wins at a larger
         one, so ``detect`` tries them in order and a false one fails at stage 2/3."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be an int >= 1")
         # Every COARSE-th pixel (a view, no copy): the box filters below average the
         # noise, so an area-average reduction (3 ms on the Pi) is not needed.
         # uint8 throughout (blur, min/max, saturating subtract): 4x less memory traffic
@@ -188,7 +194,9 @@ class PupilDetector:
             if sw // f < 3 or sh // f < 3:
                 continue
             if f not in reduced:
-                reduced[f] = cv2.resize(small, (sw // f, sh // f), interpolation=cv2.INTER_AREA)
+                # Crop to a multiple of f first, so the factor back is exactly f.
+                crop = small[: sh // f * f, : sw // f * f]
+                reduced[f] = cv2.resize(crop, (sw // f, sh // f), interpolation=cv2.INTER_AREA)
             work, sf = reduced[f], s / f
             wh, ww = work.shape
             k = max(3, int(0.7 * sf) | 1)  # core box (odd), inside the pupil
@@ -235,8 +243,10 @@ class PupilDetector:
         oy, ox = min(k, y0), min(k, x0)
         inner = patch[oy : oy + (min(sh, cy + r + 1) - y0), ox : ox + (min(sw, cx + r + 1) - x0)]
         if inner.size:
-            lo, _, loc, _ = cv2.minMaxLoc(inner)
-            cx, cy, core_level = x0 + loc[0], y0 + loc[1], min(core_level, float(lo))
+            _, _, loc, _ = cv2.minMaxLoc(inner)
+            # Contrast stays measured at the scored place (core vs its own ring);
+            # only the position moves to the darkest spot (the pupil in the iris).
+            cx, cy = x0 + loc[0], y0 + loc[1]
         return Candidate(
             x=float(cx * COARSE + COARSE // 2),
             y=float(cy * COARSE + COARSE // 2),
@@ -257,17 +267,55 @@ class PupilDetector:
         return self._rays(y, first.cx, first.cy, first.r, first.pupil_level, first.dark_level)
 
     def diagnose(self, y: np.ndarray) -> Diagnosis:
-        """Run the whole-frame search (no hint, ``roi`` applied) stage by stage: the
-        first candidate that gives a pupil, else where the best candidate stopped."""
+        """The whole-frame search (no hint, ``roi`` applied) stage by stage, exactly as
+        ``detect`` runs it: the first candidate that gives a pupil, else where the best
+        candidate stopped. Coordinates are frame pixels."""
         if y.ndim != 2 or y.dtype != np.uint8:
             raise ValueError("diagnose() takes a 2-D uint8 Y plane")
-        x0, y0, view = self._roi_view(y)
-        tried: list[Diagnosis] = []
-        for cand in self.candidates(view):
-            tried.append(self._try(y, replace(cand, x=cand.x + x0, y=cand.y + y0)))
-            if tried[-1].stage == "found":
-                return tried[-1]
-        return tried[0] if tried else Diagnosis("no_candidate", None, None, None)
+        return self._search(y, None, MAX_CANDIDATES)
+
+    def _search(
+        self, y: np.ndarray, region: tuple[int, int, int, int] | None, limit: int
+    ) -> Diagnosis:
+        """One code path for ``detect`` and ``diagnose``: stages 1-4 on the region (the
+        tracker's window, clipped to ``roi``; or ``roi``; or the whole frame)."""
+        box = self._clip(y.shape, region)
+        if box is None:
+            return Diagnosis("no_candidate", None, None, None)
+        x0, y0, x1, y1 = box
+        view = y[y0:y1, x0:x1]
+        first_try: Diagnosis | None = None
+        for cand in self.candidates(view, limit):
+            d = self._try(view, cand)
+            if d.stage == "found":
+                return _shifted(d, x0, y0)
+            first_try = first_try or d
+        return (
+            _shifted(first_try, x0, y0)
+            if first_try
+            else Diagnosis("no_candidate", None, None, None)
+        )
+
+    def _clip(
+        self, shape: tuple[int, ...], region: tuple[int, int, int, int] | None
+    ) -> tuple[int, int, int, int] | None:
+        """The search box in frame pixels: ``region`` and ``roi`` intersected, clipped
+        to the frame; None if it is smaller than 2 x min_d."""
+        h, w = shape[0], shape[1]
+        x0, y0, x1, y1 = 0, 0, w, h
+        for box in (region, self.roi):
+            if box is not None:
+                x0, y0 = max(x0, int(box[0])), max(y0, int(box[1]))
+                x1, y1 = min(x1, int(box[2])), min(y1, int(box[3]))
+        if x1 - x0 < self.min_d * 2 or y1 - y0 < self.min_d * 2:
+            return None
+        return x0, y0, x1, y1
+
+    def _in_roi(self, result: PupilResult) -> bool:
+        if self.roi is None:
+            return True
+        x0, y0, x1, y1 = self.roi
+        return x0 <= result.cx < x1 and y0 <= result.cy < y1
 
     def _try(self, y: np.ndarray, cand: Candidate) -> Diagnosis:
         if cand.contrast < self.needed_contrast(cand.surround):
@@ -277,13 +325,6 @@ class PupilDetector:
             return Diagnosis("first_ellipse_failed", cand, None, None)
         result = self.fit_rays(y, first)
         return Diagnosis("found" if result else "ray_fit_failed", cand, first, result)
-
-    def _roi_view(self, y: np.ndarray) -> tuple[int, int, np.ndarray]:
-        if self.roi is None:
-            return 0, 0, y
-        h, w = y.shape
-        x0, y0 = min(self.roi[0], w), min(self.roi[1], h)
-        return x0, y0, y[y0 : min(self.roi[3], h), x0 : min(self.roi[2], w)]
 
     def _first(self, y: np.ndarray, cand: tuple[float, float]) -> tuple | None:
         h, w = y.shape
@@ -334,27 +375,20 @@ class PupilDetector:
         (the tracker's window around the last pupil); the result is in frame
         coordinates either way. ``hint`` = (cx, cy, radius) of the last pupil: the
         rays start from it directly (steps 1-2 skipped); if that fails, the normal
-        search runs. ``max_candidates``: how many search candidates to try (the
-        tracker uses 1 in its window to bound the time of a missed frame)."""
+        search runs. ``max_candidates``: how many search candidates to try. A configured
+        ``roi`` limits the region and the hint too (a hinted pupil outside it is not
+        accepted)."""
         if y.ndim != 2 or y.dtype != np.uint8:
             raise ValueError("detect() takes a 2-D uint8 Y plane")
+        if isinstance(max_candidates, bool) or not isinstance(max_candidates, int):
+            raise ValueError("max_candidates must be an int >= 1")
+        if max_candidates < 1:
+            raise ValueError("max_candidates must be an int >= 1")
         if hint is not None:
             found = self._from_hint(y, hint)
-            if found is not None:
+            if found is not None and self._in_roi(found):
                 return found
-        if region is None:
-            region = self.roi
-        if region is not None:
-            h, w = y.shape
-            rx0, ry0 = max(0, int(region[0])), max(0, int(region[1]))
-            rx1, ry1 = min(w, int(region[2])), min(h, int(region[3]))
-            if rx1 - rx0 < self.min_d * 2 or ry1 - ry0 < self.min_d * 2:
-                return None
-            found = self._detect(y[ry0:ry1, rx0:rx1], max_candidates)
-            if found is None:
-                return None
-            return replace(found, cx=found.cx + rx0, cy=found.cy + ry0)
-        return self._detect(y, max_candidates)
+        return self._search(y, region, max_candidates).result
 
     def _from_hint(self, y: np.ndarray, hint: tuple[float, float, float]) -> PupilResult | None:
         cx, cy, r = (float(v) for v in hint)
@@ -379,16 +413,6 @@ class PupilDetector:
             # more from the new centre (small moves are accurate in one pass).
             found = self._rays(y, found.cx, found.cy, found.diameter / 2, pupil, level)
         return found
-
-    def _detect(self, y: np.ndarray, limit: int = MAX_CANDIDATES) -> PupilResult | None:
-        for cand in self.candidates(y, limit):
-            if cand.contrast < self.needed_contrast(cand.surround):
-                continue
-            first = self.first_ellipse(y, cand)
-            result = None if first is None else self.fit_rays(y, first)
-            if result is not None:
-                return result
-        return None
 
     def _rays(
         self, y: np.ndarray, cx: float, cy: float, r: float, pupil_level: float, dark_level: float
@@ -498,3 +522,17 @@ def _residuals(ellipse: tuple, px: np.ndarray, py: np.ndarray) -> np.ndarray:
     ra, rb = a / 2, b / 2
     radius = ra * rb / np.sqrt((rb * np.cos(phi)) ** 2 + (ra * np.sin(phi)) ** 2 + 1e-12)
     return d - radius
+
+
+def _shifted(d: Diagnosis, x0: int, y0: int) -> Diagnosis:
+    """A diagnosis from a cropped view, in frame pixels."""
+    if x0 == 0 and y0 == 0:
+        return d
+    cand = (
+        None
+        if d.candidate is None
+        else replace(d.candidate, x=d.candidate.x + x0, y=d.candidate.y + y0)
+    )
+    first = None if d.first is None else replace(d.first, cx=d.first.cx + x0, cy=d.first.cy + y0)
+    res = None if d.result is None else replace(d.result, cx=d.result.cx + x0, cy=d.result.cy + y0)
+    return Diagnosis(d.stage, cand, first, res)

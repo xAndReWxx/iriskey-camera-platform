@@ -284,3 +284,29 @@ def test_a_first_ellipse_outside_the_image_gives_none() -> None:
 
     for cx, cy in [(-40.0, 100.0), (2000.0, 100.0), (100.0, -5.0), (math.nan, 10.0)]:
         assert DET.fit_rays(img, FirstEllipse(cx, cy, 30.0, 20.0, 30.0)) is None
+
+
+@pytest.mark.parametrize("roi", [None, (500, 150, 1100, 750), (560, 200, 800, 650)])
+def test_diagnose_and_detect_agree(roi: tuple[int, int, int, int] | None) -> None:
+    """Reviews: diagnose() ran stages 2-4 on the full frame, detect() on the crop."""
+    det = PupilDetector(roi=roi)
+    for seed, centre in enumerate([(768.0, 432.0), (790.0, 440.0), (600.0, 300.0)]):
+        img, _ = _real_like(pupil_center=centre, seed=seed)
+        assert det.diagnose(img).result == det.detect(img), (roi, centre)
+
+
+def test_the_roi_limits_the_tracker_window_and_the_hint() -> None:
+    img, _ = make_eye(EyeParams(pupil_center=(1100.0, 430.0)))
+    det = PupilDetector(roi=(0, 0, 900, 864))  # the eye is outside the ROI
+    assert det.detect(img, hint=(1100.0, 430.0, 28.0)) is None
+    assert det.detect(img, region=(900, 200, 1400, 700)) is None
+    assert PupilDetector().detect(img, hint=(1100.0, 430.0, 28.0)) is not None
+
+
+@pytest.mark.parametrize("bad", [0, -1, True, 1.5])
+def test_max_candidates_is_validated(bad: object) -> None:
+    img, _ = make_eye(EyeParams())
+    with pytest.raises(ValueError):
+        DET.detect(img, max_candidates=bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        DET.candidates(img, bad)  # type: ignore[arg-type]

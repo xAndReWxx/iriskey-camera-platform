@@ -112,3 +112,29 @@ def test_capture_gaps_with_no_frames() -> None:
 def test_overlay_scale() -> None:
     view = ec.overlay(np.zeros((864, 1536), np.uint8), "x", recording=False, scale=4)
     assert view.shape == (216, 384, 3)
+
+
+def test_the_measure_scratch_folder_is_removed_when_the_session_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Code review: an error after mkdtemp (here: no camera) left a hidden folder with a
+    sealed burst in the data root, outside every subject."""
+    from iriskey.core.secret_file import create_secret_file
+
+    data = tmp_path / "data"
+    data.mkdir(mode=0o700)
+    keys = tmp_path / "keys"
+    create_secret_file(keys / "data.key")
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text(f"data_dir: {data.as_posix()}\nkeys_dir: {keys.as_posix()}\n", "utf-8")
+
+    def no_camera(*a: object, **k: object) -> None:
+        assert any(p.name.startswith(".measure-") for p in data.iterdir())  # created
+        raise RuntimeError("no camera")
+
+    import iriskey.camera.picamera2_source as p2s
+
+    monkeypatch.setattr(p2s, "Picamera2Source", no_camera)
+    with pytest.raises(RuntimeError, match="no camera"):
+        ec.main(["--measure", "10", "--measure-burst", "--config", str(cfg)])
+    assert list(data.iterdir()) == []

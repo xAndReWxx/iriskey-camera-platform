@@ -29,12 +29,14 @@ import numpy as np
 from iriskey.core.frame import Frame
 from iriskey.core.module import (
     ModuleContext,
+    ModuleError,
     ModuleEvent,
     ModuleManifest,
     Setting,
     VisionModule,
+    check_settings,
 )
-from iriskey.modules.eye.calibration import scale_for
+from iriskey.modules.eye.calibration import Scale, scale_for
 from iriskey.modules.eye.detector import MIN_CONTRAST, MIN_RELATIVE_CONTRAST, PupilDetector
 from iriskey.modules.eye.quality import IrisQuality
 from iriskey.modules.eye.tracker import PupilTracker
@@ -43,23 +45,46 @@ QUALITY_FIELDS = frozenset({"frame_index", "iris_px", "edge_blur_px", "occlusion
 ROI_KEYS = ("roi_x0", "roi_y0", "roi_x1", "roi_y1")
 
 
-def make_detector(settings: Mapping[str, object]) -> PupilDetector:
-    """The detector for these ``eye`` settings (also used by ``scripts/eye_analysis.py``
-    so replays use the same detector as the module). The ROI is on when x1 > x0 and
-    y1 > y0 (all 0 = whole frame)."""
+MIN_ROI_PX = 24  # 2 x the detector's smallest pupil (12 px)
+
+
+def roi_from(settings: Mapping[str, object]) -> tuple[int, int, int, int] | None:
+    """The eye region: all four 0 = whole frame (None); otherwise a full box at least
+    ``MIN_ROI_PX`` wide and high. A half-set box is refused (ModuleError)."""
     x0, y0, x1, y1 = (int(settings[k]) for k in ROI_KEYS)  # type: ignore[call-overload]
-    roi = (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
+    if (x0, y0, x1, y1) == (0, 0, 0, 0):
+        return None
+    if x1 - x0 < MIN_ROI_PX or y1 - y0 < MIN_ROI_PX:
+        raise ModuleError(
+            f"eye ROI must be all 0 (whole frame) or a box at least {MIN_ROI_PX} px "
+            f"wide and high (x1 > x0, y1 > y0); got {(x0, y0, x1, y1)}"
+        )
+    return x0, y0, x1, y1
+
+
+def make_detector(settings: Mapping[str, object]) -> PupilDetector:
+    """The detector for these ``eye`` settings, checked like the module's own (also
+    used by ``scripts/eye_analysis.py`` and ``eye_diagnose.py``, so replays use the
+    same detector as the module). Missing keys get the defaults."""
+    full = check_settings(EyePipeline.SETTINGS, dict(settings))
     return PupilDetector(
-        min_contrast=float(settings["min_contrast"]),  # type: ignore[arg-type]
-        min_relative_contrast=float(settings["min_relative_contrast"]),  # type: ignore[arg-type]
-        roi=roi,
+        min_contrast=float(full["min_contrast"]),
+        min_relative_contrast=float(full["min_relative_contrast"]),
+        roi=roi_from(full),
     )
+
+
+def make_tracker(
+    detector: PupilDetector, scale: Scale, fps: float, max_blink_ms: float
+) -> PupilTracker:
+    """The tracker as the module builds it (one place for its parameters, A21)."""
+    return PupilTracker(detector, scale, fps=fps, max_blink_ms=max_blink_ms)
 
 
 class EyePipeline(VisionModule):
     manifest = ModuleManifest(
         name="eye",
-        version="0.1",
+        version="0.2",  # Sprint 7 follow-up: eye-region search, relative contrast (A21)
         emits={
             "pupil_found": frozenset({"frame_index", "diameter_mm"}),
             "pupil_lost": frozenset({"frame_index"}),
@@ -101,6 +126,7 @@ class EyePipeline(VisionModule):
 
     def __init__(self, settings: object = None) -> None:
         super().__init__(settings)  # type: ignore[arg-type]
+        self._roi = roi_from(self.settings)  # refused at config load, not at open()
         self._tracker: PupilTracker | None = None
         self._quality = IrisQuality()
         self._state = "searching"  # searching | tracking | lost
@@ -108,16 +134,17 @@ class EyePipeline(VisionModule):
         self._reset_window()
 
     def open(self, ctx: ModuleContext) -> None:
+        if self._roi is not None and (self._roi[2] > ctx.width or self._roi[3] > ctx.height):
+            raise ModuleError(
+                f"eye ROI {self._roi} does not fit the {ctx.width}x{ctx.height} frame"
+            )
         self._setup(ctx.width, ctx.fps, ctx.calibration.get("px_per_mm", 0.0))
 
     def _setup(self, width: int, fps: float, calibrated: float) -> None:
         configured = float(self.settings["px_per_mm"]) or float(calibrated)
         scale = scale_for(width, float(self.settings["distance_mm"]), configured)
-        self._tracker = PupilTracker(
-            make_detector(self.settings),
-            scale,
-            fps=fps,
-            max_blink_ms=float(self.settings["max_blink_ms"]),
+        self._tracker = make_tracker(
+            make_detector(self.settings), scale, fps, float(self.settings["max_blink_ms"])
         )
 
     def _reset_window(self) -> None:

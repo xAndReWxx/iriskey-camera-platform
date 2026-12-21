@@ -32,11 +32,10 @@ from iriskey.app.config import ConfigError, load_config
 from iriskey.camera.replay_source import FileReplaySource, ReplayFormatError
 from iriskey.core.sealed import DataKey
 from iriskey.core.secret_file import KeyFileError
-from iriskey.modules.eye import ROI_KEYS, EyePipeline, make_detector
+from iriskey.modules.eye import ROI_KEYS, EyePipeline, make_detector, make_tracker
 from iriskey.modules.eye.calibration import scale_for
 from iriskey.modules.eye.detector import PupilDetector
 from iriskey.modules.eye.quality import IrisQuality
-from iriskey.modules.eye.tracker import PupilTracker
 
 EYE = EyePipeline.SETTINGS
 
@@ -67,8 +66,8 @@ def analyse(
     info = source.info
     scale = scale_for(info.width, distance_mm, px_per_mm)
     if detector is None:
-        detector = make_detector({k: v.default for k, v in EYE.items()})
-    tracker = PupilTracker(detector, scale, fps=info.fps, max_blink_ms=max_blink_ms)
+        detector = make_detector({})
+    tracker = make_tracker(detector, scale, info.fps, max_blink_ms)
     quality = IrisQuality()
     flags: Counter[str] = Counter()
     reasons: Counter[str] = Counter()
@@ -181,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--roi", type=_roi, help="eye region x0,y0,x1,y1 (frame px)")
     args = parser.parse_args(argv)
-    settings: dict[str, object] = {k: v.default for k, v in EYE.items()}
+    settings: dict[str, object] = {}
     settings["min_contrast"] = args.min_contrast
     settings["min_relative_contrast"] = args.min_relative_contrast
     if args.roi is not None:

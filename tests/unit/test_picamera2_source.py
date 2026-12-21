@@ -1119,3 +1119,27 @@ def test_set_controls_needs_a_running_source() -> None:
     source = _source(ControlFake())
     with pytest.raises(SourceNotStartedError):
         source.set_controls({"AnalogueGain": 4.0})
+
+
+def test_manual_exposure_while_auto_exposure_is_on_is_refused_across_requests() -> None:
+    """Architecture review (A20): with AE on, libcamera ignores a lone ExposureTime, so
+    a request without AeEnable=False would report a change that never happens."""
+    fake = ControlFake()
+    source = Picamera2Source(load_profile("eye-60-auto"), camera_factory=lambda: fake)
+    with source:
+        with pytest.raises(ValueError, match="auto exposure is on"):
+            source.set_controls({"ExposureTime": 2000})
+        with pytest.raises(ValueError, match="AeEnable"):
+            source.set_controls({"AnalogueGain": 2.0, "AeEnable": True})
+        source.set_controls({"AeEnable": False, "ExposureTime": 2000})
+        source.set_controls({"AnalogueGain": 2.0})  # AE is off now
+        source.set_controls({"AeEnable": True})
+        with pytest.raises(ValueError, match="auto exposure is on"):
+            source.set_controls({"AnalogueGain": 4.0})
+        source.set_controls({"LensPosition": 8.0})  # focus is fine with AE on
+    assert fake.controls == [
+        {"AeEnable": False, "ExposureTime": 2000},
+        {"AnalogueGain": 2.0},
+        {"AeEnable": True},
+        {"LensPosition": 8.0},
+    ]
