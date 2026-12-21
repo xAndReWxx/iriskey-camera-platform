@@ -163,3 +163,24 @@ def test_after_a_loss_the_old_window_is_forgotten() -> None:
     tracker.update(20, 20 * 16_666_667, empty)
     assert tracker.full_searches == searches + 1  # one search, no window/hint first
     assert tracker._last is None
+
+
+def test_a_blink_searches_the_whole_frame_only_every_nth_missed_frame() -> None:
+    """Sprint 7 follow-up: on the real eye every missed frame searched everything and
+    took ~35-60 ms on the Pi. During a short miss run the full search is rationed."""
+    tracker = PupilTracker(PupilDetector(), SCALE, fps=FPS, max_blink_ms=500.0)
+    open_eye, _ = make_eye(EyeParams())
+    closed, _ = make_eye(EyeParams(upper_lid=60.0))
+    tracker.update(0, 0, open_eye)
+    before = tracker.full_searches
+    for i in range(1, 9):  # 8 missed frames (133 ms: a blink)
+        r = tracker.update(i, i * 16_666_667, closed)
+        assert "blink" in r.flags
+    assert tracker.full_searches - before == 2  # misses 1 and 5 (every 4th)
+    r = tracker.update(9, 9 * 16_666_667, open_eye)
+    assert r.found and len(tracker.take_blinks()) == 1
+
+
+def test_full_search_every_is_validated() -> None:
+    with pytest.raises(ValueError):
+        PupilTracker(PupilDetector(), SCALE, fps=FPS, full_search_every=0)

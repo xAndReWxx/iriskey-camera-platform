@@ -1,7 +1,12 @@
 """P5-T3: ``PupilTracker``: the pupil frame by frame, in px and mm, with flags.
 
 - Search window: after a found pupil the next search is a window around it (faster,
-  and not distracted by other dark spots); a miss falls back to the whole frame.
+  and not distracted by other dark spots), with one candidate. A miss falls back to
+  the whole frame; during a short miss run (a blink) only every
+  ``full_search_every``-th missed frame searches the whole frame, so a blink costs
+  little time (Sprint 7 follow-up: on the real eye a missed frame took ~35-60 ms on
+  the Pi when every miss searched everything). Once ``lost``, every frame is a full
+  search.
 - Flags per frame: ``occluded`` (found, but fewer than ``occluded_below`` of the edge
   rays were usable: a lid, lashes or glints over the edge), ``blink`` (not found for
   at most ``max_blink_ms`` after a found pupil), ``lost`` (not found for longer, or not
@@ -56,9 +61,14 @@ class PupilTracker:
         fps: float,
         max_blink_ms: float = 500.0,
         occluded_below: float = 0.85,
+        full_search_every: int = 4,
     ) -> None:
         if fps <= 0 or max_blink_ms <= 0:
             raise ValueError("fps and max_blink_ms must be > 0")
+        if full_search_every < 1:
+            raise ValueError("full_search_every must be >= 1")
+        self.full_search_every = full_search_every
+        self._misses = 0  # frames in the current miss run
         self.detector = detector
         self.scale = scale
         self.fps = fps
@@ -83,15 +93,17 @@ class PupilTracker:
         window = self._window()
         if window is not None and self._last is not None:
             cx, cy, d = self._last
-            pupil = self.detector.detect(y, region=window, hint=(cx, cy, d / 2))
+            pupil = self.detector.detect(y, region=window, hint=(cx, cy, d / 2), max_candidates=1)
             if pupil is not None:
                 self.window_hits += 1
-        if pupil is None:
+        if pupil is None and (window is None or self._misses % self.full_search_every == 0):
             self.full_searches += 1
             pupil = self.detector.detect(y)
         self.last_pupil = pupil
         if pupil is None:
+            self._misses += 1
             return self._missed(index, sensor_ts_ns)
+        self._misses = 0
         if self._miss_start is not None:
             start_index, start_ts = self._miss_start
             if self._last is not None and sensor_ts_ns - start_ts <= self.max_blink_ns:

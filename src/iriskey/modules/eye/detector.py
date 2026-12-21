@@ -328,12 +328,14 @@ class PupilDetector:
         y: np.ndarray,
         region: tuple[int, int, int, int] | None = None,
         hint: tuple[float, float, float] | None = None,
+        max_candidates: int = MAX_CANDIDATES,
     ) -> PupilResult | None:
         """The pupil in ``y``, or None. ``region`` = (x0, y0, x1, y1): search only there
         (the tracker's window around the last pupil); the result is in frame
         coordinates either way. ``hint`` = (cx, cy, radius) of the last pupil: the
         rays start from it directly (steps 1-2 skipped); if that fails, the normal
-        search runs."""
+        search runs. ``max_candidates``: how many search candidates to try (the
+        tracker uses 1 in its window to bound the time of a missed frame)."""
         if y.ndim != 2 or y.dtype != np.uint8:
             raise ValueError("detect() takes a 2-D uint8 Y plane")
         if hint is not None:
@@ -348,11 +350,11 @@ class PupilDetector:
             rx1, ry1 = min(w, int(region[2])), min(h, int(region[3]))
             if rx1 - rx0 < self.min_d * 2 or ry1 - ry0 < self.min_d * 2:
                 return None
-            found = self._detect(y[ry0:ry1, rx0:rx1])
+            found = self._detect(y[ry0:ry1, rx0:rx1], max_candidates)
             if found is None:
                 return None
             return replace(found, cx=found.cx + rx0, cy=found.cy + ry0)
-        return self._detect(y)
+        return self._detect(y, max_candidates)
 
     def _from_hint(self, y: np.ndarray, hint: tuple[float, float, float]) -> PupilResult | None:
         cx, cy, r = (float(v) for v in hint)
@@ -378,8 +380,8 @@ class PupilDetector:
             found = self._rays(y, found.cx, found.cy, found.diameter / 2, pupil, level)
         return found
 
-    def _detect(self, y: np.ndarray) -> PupilResult | None:
-        for cand in self.candidates(y):
+    def _detect(self, y: np.ndarray, limit: int = MAX_CANDIDATES) -> PupilResult | None:
+        for cand in self.candidates(y, limit):
             if cand.contrast < self.needed_contrast(cand.surround):
                 continue
             first = self.first_ellipse(y, cand)
