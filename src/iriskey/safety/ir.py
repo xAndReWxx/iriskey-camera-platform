@@ -1,29 +1,36 @@
 """Software IR interlock (Sprint 8, P6 gate). **No IR on a human eye before the ICNIRP
 calculation in ``docs/safety/ir-exposure.md`` is approved (D3).**
 
-The IR driver's enable pin is driven only through ``IrInterlock``. Rules, all enforced
-in code (tests: ``tests/unit/test_ir_interlock.py``, synthetic, fake GPIO):
+The software is **one** layer. On this Pi a GPIO line keeps its last level after the
+process dies (ISSUE-059), so the IR driver must also switch off by itself (a hardware
+time limit, ``docs/safety/ir-exposure.md`` section 4). Rules enforced here (tests:
+``tests/unit/test_ir_interlock.py``, synthetic, fake GPIO):
 
-1. **Never by config alone.** ``build_ir_interlock`` refuses unless the config has
-   ``enabled: true`` *and* ``hardware_ready: true`` *and* names an exposure document in
-   ``docs/safety/`` whose SHA-256 matches and whose status line says ``approved``.
-   Even then the interlock starts **disarmed**: a running program must call
-   ``arm(ARM_PHRASE)`` (an operator action at run time, e.g. a CLI confirmation).
-2. **Hard limits in code** (``HARD_LIMITS``): config can only make them stricter.
-   Every ``pulse(seconds)`` is at most ``max_on_s``; the on-time in any ``window_s``
-   window (counting the requested pulse in full) is at most ``max_duty`` of it; at least
-   ``min_off_s`` between pulses.
-3. **Forced off:** a watchdog thread switches IR off at the pulse deadline and when
-   ``heartbeat()`` is not called for ``watchdog_s`` (a hung main loop). Any GPIO error
-   trips the interlock: off, and it refuses everything until the process restarts.
-   ``close()`` runs at exit (atexit; signals reach it through the entrypoint's
-   handlers, A7). After SIGKILL no code runs: then the kernel frees the GPIO line and
-   the driver's pull-down keeps IR off (hardware rule, A22; checked by the user with a
-   visible LED, ``docs/todo-for-user.md``).
+1. **Never by config alone.** ``build_ir_interlock`` is the only way to get an
+   interlock (the constructor needs a private approval token it makes). It refuses
+   unless the config has ``enabled: true`` *and* ``hardware_ready: true`` *and* names an
+   exposure document in ``docs/safety/`` whose SHA-256 equals the config's **and** is in
+   ``APPROVED_EXPOSURE_SHA256`` in this file (changed only by a reviewed commit), and
+   whose status line is ``Status: approved (YYYY-MM-DD, names)`` with no template
+   placeholders left. The interlock starts **disarmed**: a running program must call
+   ``arm(ARM_PHRASE)`` (an operator action at run time, typed, never from config).
+2. **Hard limits in code** (``HARD_LIMITS``, A23): config can only make them stricter.
+   Each ``pulse(seconds)`` is at most ``max_on_s``; the on-time in any ``window_s`` (with
+   the requested pulse counted in full) is at most ``max_duty`` of it; at least
+   ``min_off_s`` between pulses; at most ``max_session_s`` on-time per interlock (per
+   process). The real on-time can exceed a pulse by the watchdog latency (~50 ms, more
+   under heavy load): the hardware time limit is the bound that holds.
+3. **Forced off:** a watchdog thread switches IR off at the pulse deadline and when the
+   arming thread's ``heartbeat()`` is missing for ``watchdog_s``. A GPIO error trips the
+   interlock (final): it reports ``ir_fault``, keeps retrying the off write from the
+   watchdog until one succeeds, refuses everything else, and ``on_fault`` tells the app
+   to end the process (A14: exiting closes the GPIO chip). ``close()`` runs at exit
+   (atexit; signals reach it through the entrypoint's handlers, A7).
 
-Events (``on_event(name, fields)``): ``ir_on`` (seconds), ``ir_off`` (reason:
-``deadline`` | ``requested`` | ``watchdog`` | ``disarm`` | ``close`` | ``error``),
-``ir_refused`` (reason). Numbers and words only.
+Events (``on_event(name, fields)``, always called **outside** the lock): ``ir_on``
+(seconds), ``ir_off`` (reason: ``deadline`` | ``requested`` | ``watchdog`` | ``disarm`` |
+``close`` | ``fault_retry``), ``ir_refused`` (reason), ``ir_fault`` (reason). Numbers
+and words only. They join the versioned event schema when ``app/`` wires IR (Sprint 12).
 """
 
 from __future__ import annotations
@@ -41,12 +48,19 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from iriskey.gpio.port import ALLOWED_OUTPUT_PINS, GpioOutput, OutputBackend, check_pin
+from iriskey.gpio.port import IR_ENABLE_PINS, GpioOutput, OutputBackend, check_pin
 
 ARM_PHRASE = "IR exposure approved and no unapproved person in front of the camera"
 SAFETY_DIR = PurePosixPath("docs/safety")
-APPROVED_LINE = re.compile(r"^Status:\s*approved\b", re.IGNORECASE | re.MULTILINE)
+STATUS_LINE = re.compile(r"^Status:[^\n]*$", re.MULTILINE)
+APPROVED_STATUS = re.compile(r"Status: approved \(\d{4}-\d{2}-\d{2}, [^()\n]{3,}\)")
+PLACEHOLDERS = ("TEMPLATE", "_____")
 MAX_DOC_BYTES = 256 * 1024
+FAULT_RETRY_S = 0.1
+
+# SHA-256 of every exposure document version the user and the supervisor approved.
+# Empty until P6-T1 is signed off; add a hash only in a reviewed commit (A23).
+APPROVED_EXPOSURE_SHA256: frozenset[str] = frozenset()
 
 EventSink = Callable[[str, Mapping[str, object]], None]
 
@@ -62,11 +76,14 @@ class IrLimits:
     window_s: float = 60.0
     min_off_s: float = 1.0  # rest between pulses
     watchdog_s: float = 0.5  # heartbeat needed this often while on
+    max_session_s: float = 120.0  # total on-time of one interlock (one process)
+
+    NAMES = ("max_on_s", "max_duty", "window_s", "min_off_s", "watchdog_s", "max_session_s")
 
     def check(self) -> IrLimits:
         """Validate, and refuse anything looser than ``HARD_LIMITS``."""
         hard = HARD_LIMITS
-        for name in ("max_on_s", "max_duty", "window_s", "min_off_s", "watchdog_s"):
+        for name in self.NAMES:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int | float):
                 raise IrSafetyError(f"ir.{name} must be a number")
@@ -84,6 +101,8 @@ class IrLimits:
             raise IrSafetyError(f"ir.min_off_s must be >= {hard.min_off_s} s (hard limit)")
         if self.watchdog_s > hard.watchdog_s:
             raise IrSafetyError(f"ir.watchdog_s must be <= {hard.watchdog_s} s (hard limit)")
+        if self.max_session_s > hard.max_session_s:
+            raise IrSafetyError(f"ir.max_session_s must be <= {hard.max_session_s} s (hard limit)")
         if self.max_on_s > self.max_duty * self.window_s:
             raise IrSafetyError("ir.max_on_s must fit in max_duty x window_s")
         return self
@@ -91,7 +110,7 @@ class IrLimits:
 
 # Code limits, never loosened by config (P6 gate). Provisional (A23) until the ICNIRP
 # calculation gives the allowed exposure; then they may only get stricter.
-HARD_LIMITS = IrLimits(max_on_s=5.0, max_duty=0.25, window_s=60.0, min_off_s=1.0, watchdog_s=0.5)
+HARD_LIMITS = IrLimits()
 
 
 @dataclass(frozen=True)
@@ -126,7 +145,7 @@ class IrConfig:
                 kwargs[key] = data[key]
         if "pin" in data:
             try:
-                kwargs["pin"] = check_pin(data["pin"], ALLOWED_OUTPUT_PINS)
+                kwargs["pin"] = check_pin(data["pin"], IR_ENABLE_PINS)
             except ValueError as exc:
                 raise IrSafetyError(f"ir.pin: {exc}") from None
         if "exposure_doc" in data:
@@ -140,8 +159,7 @@ class IrConfig:
             limits = data["limits"]
             if not isinstance(limits, Mapping):
                 raise IrSafetyError("ir.limits must be a mapping")
-            names = {"max_on_s", "max_duty", "window_s", "min_off_s", "watchdog_s"}
-            bad = sorted(map(str, set(limits) - names))
+            bad = sorted(map(str, set(limits) - set(IrLimits.NAMES)))
             if bad:
                 raise IrSafetyError(f"ir.limits: unknown key(s) {bad}")
             kwargs["limits"] = replace(IrLimits(), **dict(limits)).check()
@@ -159,9 +177,14 @@ def _doc_path(value: object) -> str:
     return value
 
 
-def check_exposure_doc(config: IrConfig, repo_root: Path) -> str:
+def check_exposure_doc(
+    config: IrConfig, repo_root: Path, approved: frozenset[str] | None = None
+) -> str:
     """The exposure document exists in ``docs/safety/``, is a plain file, matches the
-    configured SHA-256 and says ``Status: approved``. Returns its SHA-256."""
+    configured SHA-256, that SHA-256 is one of ``approved`` (default: the code's
+    ``APPROVED_EXPOSURE_SHA256``), and its first status line is an approval with a date
+    and names, with no template placeholders left. Returns its SHA-256."""
+    approved = APPROVED_EXPOSURE_SHA256 if approved is None else approved
     rel = _doc_path(config.exposure_doc)
     path = repo_root / rel
     safety = (repo_root / SAFETY_DIR).resolve()
@@ -170,14 +193,29 @@ def check_exposure_doc(config: IrConfig, repo_root: Path) -> str:
     raw = path.read_bytes()
     if len(raw) > MAX_DOC_BYTES:
         raise IrSafetyError("exposure document too large")
+    text = raw.decode("utf-8", errors="replace")
+    status = STATUS_LINE.search(text)
+    if status is None or not APPROVED_STATUS.fullmatch(status.group(0).strip()):
+        raise IrSafetyError("exposure document is not approved (status line)")
+    if any(mark in text for mark in PLACEHOLDERS):
+        raise IrSafetyError("exposure document is not approved (template placeholders left)")
     digest = hashlib.sha256(raw).hexdigest()
     if not config.exposure_doc_sha256:
         raise IrSafetyError("ir.exposure_doc_sha256 is not set (the approved version)")
     if digest != config.exposure_doc_sha256:
         raise IrSafetyError("exposure document changed since it was approved (SHA-256)")
-    if not APPROVED_LINE.search(raw.decode("utf-8", errors="replace")):
-        raise IrSafetyError("exposure document is not approved (no 'Status: approved' line)")
+    if digest not in approved:
+        raise IrSafetyError("exposure document version is not approved in the code")
     return digest
+
+
+class _Approval:
+    """Proof that ``build_ir_interlock`` checked every rule-1 precondition."""
+
+    __slots__ = ()
+
+
+_TOKEN = _Approval()
 
 
 def build_ir_interlock(
@@ -186,19 +224,31 @@ def build_ir_interlock(
     repo_root: Path,
     *,
     on_event: EventSink | None = None,
+    on_fault: Callable[[], None] | None = None,
     clock: Callable[[], float] = time.monotonic,
+    approved: frozenset[str] | None = None,
 ) -> IrInterlock:
-    """The only way the app gets an interlock: every precondition of rule 1."""
+    """The only way to get an interlock: every precondition of rule 1. ``approved``
+    replaces the code's hash set (tests only)."""
     if not config.enabled:
         raise IrSafetyError("IR is disabled in the config (ir.enabled: false)")
     if not config.hardware_ready:
         raise IrSafetyError("IR hardware is not marked ready (ir.hardware_ready: false)")
-    check_exposure_doc(config, repo_root)
-    output = GpioOutput(backend, config.pin)
-    return IrInterlock(output, config.limits.check(), on_event=on_event, clock=clock)
+    check_exposure_doc(config, repo_root, approved)
+    limits = config.limits.check()
+    output = GpioOutput(backend, config.pin, IR_ENABLE_PINS)
+    try:
+        return IrInterlock(
+            output, limits, _TOKEN, on_event=on_event, on_fault=on_fault, clock=clock
+        )
+    except BaseException:
+        output.close()  # never leave the pin claimed
+        raise
 
 
 _LIVE: weakref.WeakSet[IrInterlock] = weakref.WeakSet()
+_ATEXIT = threading.Lock()
+_atexit_registered = False
 
 
 def _close_all_at_exit() -> None:
@@ -206,46 +256,62 @@ def _close_all_at_exit() -> None:
         interlock.close()
 
 
-atexit.register(_close_all_at_exit)
-
-
 class IrInterlock:
     """See the module docstring. States: ``disarmed`` → ``armed`` ⇄ ``on``;
-    ``tripped`` and ``closed`` are final."""
+    ``tripped`` and ``closed`` are final. Build it with ``build_ir_interlock``."""
 
     def __init__(
         self,
         output: GpioOutput,
-        limits: IrLimits = HARD_LIMITS,
+        limits: IrLimits,
+        approval: object,
         *,
         on_event: EventSink | None = None,
+        on_fault: Callable[[], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        global _atexit_registered
+        if approval is not _TOKEN:
+            raise IrSafetyError("use build_ir_interlock(): it checks the approval first")
         self._out = output
         self.limits = limits.check()
         self._emit_cb = on_event
+        self._fault_cb = on_fault
         self._clock = clock
         self._cond = threading.Condition()
+        self._events: list[tuple[str, dict[str, object]]] = []
         self.state = "disarmed"
+        self.fault: str | None = None
+        self._off_confirmed = True
+        self._owner: int | None = None  # the arming thread: only it may heartbeat
         self._deadline = 0.0
         self._beat = 0.0
         self._on_since: float | None = None
         self._last_off = -math.inf
+        self._session_on = 0.0
         self._history: deque[tuple[float, float]] = deque()  # (start, end) of past pulses
         self._thread = threading.Thread(target=self._watch, name="iriskey-ir-watchdog")
         self._thread.daemon = True  # backstop only: close() stops it (A10)
         self._thread.start()
         _LIVE.add(self)
+        with _ATEXIT:
+            if not _atexit_registered:  # registered with the first interlock, not at import
+                atexit.register(_close_all_at_exit)
+                _atexit_registered = True
 
     # --- operator / app API ---------------------------------------------------------
 
     def arm(self, phrase: str) -> None:
-        with self._cond:
-            if self.state != "disarmed":
-                raise IrSafetyError(f"cannot arm in state {self.state}")
-            if phrase != ARM_PHRASE:
-                self._refuse("arm_phrase")
-            self.state = "armed"
+        try:
+            with self._cond:
+                if self.state != "disarmed":
+                    self._refuse(f"state_{self.state}")
+                if phrase != ARM_PHRASE:
+                    self._refuse("arm_phrase")
+                self.state = "armed"
+                self._owner = threading.get_ident()
+        finally:
+            self._flush()
 
     def disarm(self) -> None:
         with self._cond:
@@ -253,43 +319,46 @@ class IrInterlock:
                 self._switch_off("disarm")
             if self.state == "armed":
                 self.state = "disarmed"
+        self._flush()
 
     def pulse(self, seconds: float) -> float:
         """Switch IR on for ``seconds`` (forced off then); returns the deadline."""
-        with self._cond:
-            if self.state != "armed":
-                self._refuse(f"state_{self.state}")
-            if isinstance(seconds, bool) or not isinstance(seconds, int | float):
-                self._refuse("bad_duration")
-            if not math.isfinite(seconds) or not 0 < seconds <= self.limits.max_on_s:
-                self._refuse("max_on")
-            now = self._clock()
-            if now - self._last_off < self.limits.min_off_s:
-                self._refuse("min_off")
-            if self._on_time(now) + seconds > self.limits.max_duty * self.limits.window_s:
-                self._refuse("duty")
-            try:
-                self._out.on()
-            except Exception:
-                self._trip()
-                self._refuse("error")
-            self.state = "on"
-            self._on_since = now
-            self._deadline = now + seconds
-            self._beat = now
-            self._cond.notify_all()
-        self._emit("ir_on", {"seconds": round(float(seconds), 3)})
-        return self._deadline
+        try:
+            with self._cond:
+                self._check_pulse(seconds)
+                now = self._clock()
+                # State first, then the write: an exception (also KeyboardInterrupt or
+                # SystemExit) after the write can never leave IR on without a deadline.
+                self.state = "on"
+                self._on_since = now
+                self._deadline = now + float(seconds)
+                self._beat = now
+                self._off_confirmed = False
+                try:
+                    self._out.on()
+                except BaseException as exc:
+                    if isinstance(exc, Exception):
+                        self._trip("on_write")
+                        self._refuse("error")
+                    self._switch_off("requested")
+                    raise
+                self._events.append(("ir_on", {"seconds": round(float(seconds), 3)}))
+                self._cond.notify_all()
+                return self._deadline
+        finally:
+            self._flush()
 
     def heartbeat(self) -> None:
+        """Keep a pulse alive; only from the thread that armed the interlock."""
         with self._cond:
-            if self.state == "on":
+            if self.state == "on" and threading.get_ident() == self._owner:
                 self._beat = self._clock()
 
     def off(self) -> None:
         with self._cond:
             if self.state == "on":
                 self._switch_off("requested")
+        self._flush()
 
     def close(self) -> None:
         """Off, release the pin, stop the watchdog. Idempotent; never raises."""
@@ -300,9 +369,10 @@ class IrInterlock:
                 self._switch_off("close")
             self.state = "closed"
             self._cond.notify_all()
+        self._flush()
         try:
             self._out.close()
-        except Exception:  # noqa: S110 - nothing more to do; the pull-down holds it off
+        except Exception:  # noqa: S110 - nothing more to do here; hardware limit holds it
             pass
         if threading.current_thread() is not self._thread:
             self._thread.join(timeout=2.0)
@@ -311,11 +381,33 @@ class IrInterlock:
     def is_on(self) -> bool:
         return self.state == "on"
 
+    @property
+    def off_confirmed(self) -> bool:
+        """False while a failed off write has not been retried successfully."""
+        return self._off_confirmed
+
     def on_time_in_window(self) -> float:
         with self._cond:
             return self._on_time(self._clock())
 
-    # --- internals ------------------------------------------------------------------
+    # --- internals (caller holds the lock unless said otherwise) ---------------------
+
+    def _check_pulse(self, seconds: object) -> None:
+        if self.state != "armed":
+            self._refuse(f"state_{self.state}")
+        if threading.get_ident() != self._owner:
+            self._refuse("not_the_arming_thread")
+        if isinstance(seconds, bool) or not isinstance(seconds, int | float):
+            self._refuse("bad_duration")
+        if not math.isfinite(seconds) or not 0 < seconds <= self.limits.max_on_s:  # type: ignore[arg-type,operator]
+            self._refuse("max_on")
+        now = self._clock()
+        if now - self._last_off < self.limits.min_off_s:
+            self._refuse("min_off")
+        if self._on_time(now) + seconds > self.limits.max_duty * self.limits.window_s:  # type: ignore[operator]
+            self._refuse("duty")
+        if self._session_on + seconds > self.limits.max_session_s:  # type: ignore[operator]
+            self._refuse("session")
 
     def _on_time(self, now: float) -> float:
         start = now - self.limits.window_s
@@ -327,54 +419,74 @@ class IrInterlock:
         return total
 
     def _switch_off(self, reason: str) -> None:
-        """Caller holds the lock and state is 'on'."""
+        """State is 'on' (or a failed 'on' write is being undone)."""
         now = self._clock()
+        if self._on_since is not None:
+            self._history.append((self._on_since, now))
+            self._session_on += now - self._on_since
+        self._on_since = None
+        self._last_off = now
         try:
             self._out.off()
         except Exception:
-            self._trip()
-            reason = "error"
-        if self._on_since is not None:
-            self._history.append((self._on_since, now))
-        self._on_since = None
-        self._last_off = now
+            self._trip("off_write")
+            return
+        self._off_confirmed = True
         if self.state == "on":
             self.state = "armed"
         self._cond.notify_all()
-        self._emit("ir_off", {"reason": reason})
+        self._events.append(("ir_off", {"reason": reason}))
 
-    def _trip(self) -> None:
-        """A GPIO error: try off once more, then refuse everything (final)."""
+    def _trip(self, reason: str) -> None:
+        """A GPIO error: final. The watchdog keeps retrying the off write."""
         self.state = "tripped"
-        try:
-            self._out.close()
-        except Exception:  # noqa: S110 - the pull-down is the last line of defence
-            pass
+        self.fault = reason
+        self._off_confirmed = False
+        self._cond.notify_all()
+        self._events.append(("ir_fault", {"reason": reason}))
+        self._events.append(("__fault__", {}))
 
     def _refuse(self, reason: str) -> None:
-        self._emit("ir_refused", {"reason": reason})
+        self._events.append(("ir_refused", {"reason": reason}))
         raise IrSafetyError(f"IR refused: {reason}")
 
-    def _emit(self, name: str, fields: Mapping[str, object]) -> None:
-        if self._emit_cb is None:
-            return
-        try:
-            self._emit_cb(name, dict(fields))
-        except Exception:  # noqa: S110 - an event sink never blocks the safety path
-            pass
+    def _flush(self) -> None:
+        """Deliver queued events outside the lock; a broken sink never blocks safety."""
+        with self._cond:
+            events, self._events = self._events, []
+        for name, fields in events:
+            try:
+                if name == "__fault__":
+                    if self._fault_cb is not None:
+                        self._fault_cb()
+                elif self._emit_cb is not None:
+                    self._emit_cb(name, fields)
+            except Exception:  # noqa: S110 - an event sink never blocks the safety path
+                pass
 
     def _watch(self) -> None:
-        with self._cond:
-            while self.state not in ("closed", "tripped"):
-                if self.state != "on":
+        while True:
+            with self._cond:
+                if self.state == "closed":
+                    break
+                if self.state == "tripped":
+                    if self._off_confirmed:
+                        break
+                    try:
+                        self._out.off()
+                        self._off_confirmed = True
+                        self._events.append(("ir_off", {"reason": "fault_retry"}))
+                    except Exception:
+                        self._cond.wait(FAULT_RETRY_S)
+                elif self.state != "on":
                     self._cond.wait(0.5)
-                    continue
-                now = self._clock()
-                if now >= self._deadline:
-                    self._switch_off("deadline")
-                    continue
-                if now - self._beat >= self.limits.watchdog_s:
-                    self._switch_off("watchdog")
-                    continue
-                wait = min(self._deadline, self._beat + self.limits.watchdog_s) - now
-                self._cond.wait(max(0.001, min(wait, 0.05)))
+                else:
+                    now = self._clock()
+                    if now >= self._deadline:
+                        self._switch_off("deadline")
+                    elif now - self._beat >= self.limits.watchdog_s:
+                        self._switch_off("watchdog")
+                    else:
+                        wait = min(self._deadline, self._beat + self.limits.watchdog_s) - now
+                        self._cond.wait(max(0.001, min(wait, 0.05)))
+            self._flush()

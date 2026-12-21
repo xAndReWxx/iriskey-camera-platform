@@ -381,6 +381,17 @@ def check_s3(root: Path) -> Result:
                 history = find_secrets([dump], base=Path(tmp), allowed=allowed)
     except RuntimeError as exc:
         return Result("S3", "FAIL", str(exc))
+    pragmas = [
+        rel
+        for rel in (p.relative_to(root).as_posix() for p in files if p.is_file())
+        if rel != "pyproject.toml"
+        and "pragma: allowlist secret" in (root / rel).read_bytes().decode("utf-8", "replace")
+        and rel != "scripts/sprint_gate.py"
+    ]
+    if pragmas:  # Sprint 8 review: the inline pragma silences S3; only the gate's own list
+        return Result(
+            "S3", "FAIL", "allowlist pragma outside pyproject.toml: " + ", ".join(pragmas)
+        )
     if tree or history:
         parts = []
         if tree:
@@ -742,6 +753,8 @@ SPRINT8_EXTRAS = {
         [
             f"{IR_TESTS}::test_a_pulse_longer_than_max_on_or_malformed_is_refused",
             f"{IR_TESTS}::test_rest_between_pulses_and_duty_cycle_are_enforced",
+            f"{IR_TESTS}::test_the_session_cap_limits_the_total_on_time",
+            f"{IR_TESTS}::test_only_the_arming_thread_may_pulse_or_keep_ir_alive",
             f"{IR_TESTS}::test_the_deadline_switches_off_without_any_call",
             f"{IR_TESTS}::test_a_missing_heartbeat_switches_off_early",
             f"{IR_TESTS}::test_limits_can_only_be_stricter_than_the_hard_limits",
@@ -751,7 +764,9 @@ SPRINT8_EXTRAS = {
         "IR forced off on crash, exit, SIGTERM, GPIO error, close",
         [
             f"{IR_TESTS}::test_ir_is_forced_off_when_the_process_ends",
-            f"{IR_TESTS}::test_a_gpio_error_trips_the_interlock_for_good",
+            f"{IR_TESTS}::test_a_gpio_error_on_off_trips_reports_a_fault_and_keeps_retrying",
+            f"{IR_TESTS}::test_a_gpio_error_on_the_on_write_trips_and_ends_low",
+            f"{IR_TESTS}::test_an_interrupt_right_after_the_on_write_leaves_ir_off",
             f"{IR_TESTS}::test_disarm_and_close_force_off_and_release",
         ],
     ),
@@ -760,6 +775,9 @@ SPRINT8_EXTRAS = {
         "arm); the repo's exposure doc is not approved",
         [
             f"{IR_TESTS}::test_ir_is_off_by_default_and_config_alone_never_switches_it_on",
+            f"{IR_TESTS}::test_the_interlock_can_not_be_built_around_the_checks",
+            f"{IR_TESTS}::test_the_document_hash_must_be_approved_in_the_code",
+            "tests/compat/test_layering.py::test_gpio_outputs_are_built_only_by_their_role_owners",
             f"{IR_TESTS}::test_an_unapproved_document_is_refused",
             f"{IR_TESTS}::test_a_changed_document_or_missing_hash_is_refused",
             f"{IR_TESTS}::test_the_exposure_template_in_the_repo_is_not_approved",
@@ -771,6 +789,8 @@ SPRINT8_EXTRAS = {
         "GPIO pins outside the allow-list refused; outputs claimed and closed low",
         [
             f"{IR_TESTS}::test_pins_outside_the_allow_list_are_refused_before_the_backend",
+            f"{IR_TESTS}::test_each_role_has_its_own_pins",
+            f"{IR_TESTS}::test_a_pin_is_claimed_once_per_process",
             f"{IR_TESTS}::test_output_is_claimed_low_and_closed_low",
         ],
     ),
@@ -785,6 +805,16 @@ def extra_safety_docs(root: Path) -> Result:
     except RuntimeError as exc:
         return Result("X8-docs", "FAIL", f"git error: {exc}")
     missing = [n for n in needed if n not in tracked]
+    git = shutil.which("git")
+    dirty = (
+        git is None
+        or _run(
+            [git, "diff", "--quiet", "HEAD", "--", "docs/safety", "docs/ethics"], root
+        ).returncode
+        != 0
+    )
+    if dirty:
+        return Result("X8-docs", "FAIL", "docs/safety or docs/ethics has uncommitted changes")
     config = (root / "config" / "iriskey.yaml").read_text(encoding="utf-8")
     shipped = yaml.safe_load(config) or {}
     ir = shipped.get("ir") or {}

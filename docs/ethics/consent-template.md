@@ -36,15 +36,18 @@ on a Raspberry Pi camera — research prototype.
 
 - Bright or blinking visible light can be uncomfortable; you can close your eyes or
   stop at any time.
-- Infrared light: calculated far below exposure limits (see 2.); the software limits
-  each exposure and switches the light off on any fault.
+- Infrared light: calculated to be at least 10 times below the exposure limits (see 2.).
+  Each exposure is limited in time by the software and, independently, by a hardware
+  timer in the light's driver, so the light also goes off if the software fails.
 
 ## 5. Your data
 
 - Recordings of your eye are **biometric data**. They are stored encrypted on the
   device's SD card only, under a code (e.g. `s007`), never under your name.
-- Images never leave the device; only numbers (e.g. pupil size, match scores) are
-  used in reports.
+- Recordings are never copied off the device; only numbers (e.g. pupil size, match
+  scores) are used in reports. While you sit at the rig, the operator may watch a live
+  view of the camera on the device's screen or on the operator's laptop through an
+  encrypted, password-protected connection; that view is not stored.
 - The link between your name and your code is kept separately by ________ (on paper
   / in the university system), never on the device and never in the code repository.
 - Data is kept until ________ and then deleted (`delete-subject <code>`).

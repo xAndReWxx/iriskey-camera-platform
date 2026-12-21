@@ -6,6 +6,8 @@ the PLR stimulus (Sprint 11) do that. Only ``app/`` builds real backends (A16).
 
 from iriskey.gpio.port import (
     ALLOWED_OUTPUT_PINS,
+    IR_ENABLE_PINS,
+    STIMULUS_PINS,
     GpioError,
     GpioOutput,
     OutputBackend,
@@ -14,6 +16,8 @@ from iriskey.gpio.port import (
 
 __all__ = [
     "ALLOWED_OUTPUT_PINS",
+    "IR_ENABLE_PINS",
+    "STIMULUS_PINS",
     "GpioError",
     "GpioOutput",
     "OutputBackend",

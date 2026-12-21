@@ -790,3 +790,13 @@ def test_the_default_profile_is_eye_60() -> None:
     shipped = Path(__file__).resolve().parents[2] / "config" / "iriskey.yaml"
     assert AppConfig().profile == "eye-60"
     assert "profile: eye-60" in shipped.read_text(encoding="utf-8")
+
+
+def test_ir_enabled_in_the_config_is_refused_until_the_runner_drives_it(tmp_path: Path) -> None:
+    """Sprint 8 review: ir.enabled was accepted and silently did nothing."""
+    from iriskey.safety.ir import IrConfig
+
+    out = io.StringIO()
+    runner = _runner(tmp_path, out, _synthetic, ir=IrConfig(enabled=True))
+    with pytest.raises(UsageError, match="ir.enabled"):
+        runner.run(RunRequest(seconds=0.2))
