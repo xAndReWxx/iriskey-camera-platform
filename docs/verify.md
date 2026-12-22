@@ -107,6 +107,31 @@ scale_source: calculated   # or configured: must be the same as in use
 - The LED flash and the camera clock are the same clock on the Pi; the small delay between the
   LED and the picture is not measured yet (P2-T5).
 
+## The screen program (Sprint 16)
+
+`examples/consumer/iriskey_screen.py` is a separate program for the laptop or the door. It imports
+nothing from IrisKey. For every attempt it makes a new random `attempt_id`, starts the verify
+command, shows the words for the person, and then **MATCH**, **NO MATCH** or **NO DECISION**.
+
+```
+python examples/consumer/iriskey_screen.py --key-file events.key -- \
+    ssh <user>@<pi> "cd <project> && .venv/bin/python -m iriskey verify --subject s001 --attempt-id {attempt_id}"
+```
+
+- `events.key` is a copy of the file from the Pi (`~/.config/iriskey/events.key`). Copy it over SSH,
+  keep it private, never commit it. Who has this key can make a false MATCH.
+- It shows an answer only if the signature is right, the event is at most 10 seconds old
+  (`--max-age`), was not used before, and carries the `attempt_id` of **this** attempt.
+- No answer, or an answer it does not trust, is NO DECISION. The answer goes away after 5 seconds.
+- Without `--demo` it never shows a demo or replay result as MATCH. With `--demo` the word DEMO
+  stays on the screen all the time. For a live demo **both** programs need `--demo`: this one and
+  the `iriskey verify` command.
+- The clocks of both computers must agree within 5 to 10 seconds.
+- On Raspberry Pi OS the window needs the package `python3-tk`; `--text` works without it.
+
+Try it without a camera, on drawn eyes: `python scripts/screen_demo.py --case right` (also `other`,
+`print`, and `--real` to see it without `--demo`).
+
 ## On a recording (tests, demo)
 
 ```

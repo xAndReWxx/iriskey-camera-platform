@@ -1107,6 +1107,29 @@ SPRINT14_EXTRAS = {
 }
 
 
+SCREEN_TESTS = "tests/unit/test_screen.py"
+SPRINT16_EXTRAS = {
+    "X16-screen": (
+        "the screen refuses forged, old, repeated and foreign answers; imports nothing from core",
+        [
+            f"{SCREEN_TESTS}::test_forged_and_foreign_answers_are_never_shown",
+            f"{SCREEN_TESTS}::test_a_no_match_turned_into_a_match_is_refused",
+            f"{SCREEN_TESTS}::test_an_old_or_repeated_answer_is_refused",
+            f"{SCREEN_TESTS}::test_no_valid_answer_is_no_decision",
+            f"{SCREEN_TESTS}::test_it_imports_nothing_from_iriskey_and_uses_no_shell",
+        ],
+    ),
+    "X16-demo": (
+        "no MATCH from a demo or a recording without --demo; from frames to the screen",
+        [
+            f"{SCREEN_TESTS}::test_a_demo_match_needs_the_demo_option",
+            f"{SCREEN_TESTS}::test_only_an_exact_false_means_not_a_demo",
+            "tests/replay/test_screen_demo.py",
+        ],
+    ),
+}
+
+
 def extra_hardening_docs(root: Path) -> Result:
     needed = [
         "deploy/systemd/iriskey.service",
@@ -1191,6 +1214,7 @@ EXTRAS: dict[int, dict[str, tuple[str, list[str]]]] = {
     12: SPRINT12_EXTRAS,
     13: SPRINT13_EXTRAS,
     14: SPRINT14_EXTRAS,
+    16: SPRINT16_EXTRAS,
 }
 ALL_FROM = 13  # from this sprint on, a gate also runs the extras of every sprint before it
 
