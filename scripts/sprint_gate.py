@@ -788,12 +788,19 @@ def extra_no_process_kills(root: Path) -> Result:
     )
 
 
+def failed_tests(stdout: str) -> str:
+    """ ": name, name" of the tests that failed, or "" (names only: no values, no paths)."""
+    names = re.findall(r"^(?:FAILED|ERROR) (?:\S*[\\/])?([\w.]+(?:::[\w.\[\]-]+)*)", stdout, re.M)
+    return ": " + ", ".join(names) if names else ""
+
+
 def check_tests(root: Path, jobs: int = 1) -> Result:
     """Every test. ``jobs`` > 1: the test files are shared out over that many processes."""
     pytest = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     if jobs == 1:
         out = _run(pytest, root, 1800)
         summary = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr
+        summary += failed_tests(out.stdout)
         return Result("Tests", "PASS" if out.returncode == 0 else "FAIL", _short(summary))
     files = sorted((root / "tests").rglob("test_*.py"), key=lambda p: -p.stat().st_size)
     parts = [[str(f) for f in files[i::jobs]] for i in range(jobs)]
@@ -813,7 +820,8 @@ def check_tests(root: Path, jobs: int = 1) -> Result:
         counts.update({name.rstrip("s") if "error" in name else name: int(n) for n, name in found})
     ok = all(out.returncode == 0 for out in outs) and counts["passed"] > 0
     summary = ", ".join(f"{n} {name}" for name, n in sorted(counts.items()))
-    return Result("Tests", "PASS" if ok else "FAIL", f"{summary} ({len(outs)} processes)")
+    summary += f" ({len(outs)} processes)" + failed_tests("\n".join(out.stdout for out in outs))
+    return Result("Tests", "PASS" if ok else "FAIL", _short(summary))
 
 
 def extra_ssh_password() -> Result:

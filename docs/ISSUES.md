@@ -20,6 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-088 — Two tests of the screen program failed only in a long run
+- Date: 2026-12-23 · Sprint/Task: S16, sprint gate · Severity: low (test only, the program was right) · Status: fixed
+- Symptom: the gate said "2 failed" twice, but every test file passed when it ran alone. The gate did not say which tests failed.
+- Root cause: the signed answers were made in the `parametrize` list, so when pytest starts. In a long run they are older than the limit of 10 s before the test begins, and the screen program refuses them as `stale` before it looks whose answer it is. It refused them in both cases.
+- Fix: the answers are made inside the test. The gate now names the tests that failed.
+- How to repeat it: wait 12 s between loading and running the tests (a `pytest_collection_finish` hook): 2 failed before, 33 passed after.
+- Regression test: `tests/unit/test_screen.py::test_forged_and_foreign_answers_are_never_shown`, `tests/unit/test_sprint_gate.py::test_the_gate_names_the_tests_that_failed`
+- Evidence: synthetic
+
 ### ISSUE-087 — Two photos with different pupils were a `match`
 - Date: 2026-12-22 · Sprint/Task: S14-T5 (second code review) · Severity: high · Status: fixed on synthetic replay; a triggered video stays open
 - Symptom: a photo of the enrolled eye, swapped 0.3 s after the flash for the same photo with a 16 % smaller pupil: `live` and `match`. Shown with a test before the fix.

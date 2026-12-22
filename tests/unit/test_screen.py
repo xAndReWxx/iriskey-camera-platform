@@ -54,16 +54,20 @@ def test_a_signed_fresh_own_match_is_shown() -> None:
 
 
 @pytest.mark.parametrize(
-    ("line", "reason"),
+    ("changes", "reason"),
     [
-        (_line(key=bytes(32)), "bad_signature"),
-        (_line(key=None), "unsigned"),
-        (_line().replace('"templates"', '"Templates"'), "bad_signature"),
-        (_line(attempt_id="b" * 32), "foreign"),
-        (_line(attempt_id=""), "foreign"),
+        ({"key": bytes(32)}, "bad_signature"),
+        ({"key": None}, "unsigned"),
+        ({"swap": ('"templates"', '"Templates"')}, "bad_signature"),
+        ({"attempt_id": "b" * 32}, "foreign"),
+        ({"attempt_id": ""}, "foreign"),
     ],
 )
-def test_forged_and_foreign_answers_are_never_shown(line: str, reason: str) -> None:
+def test_forged_and_foreign_answers_are_never_shown(changes: dict, reason: str) -> None:
+    # Made here, not in the list above: that is built when pytest starts, and in a long run
+    # the answer would be too old before the test begins (ISSUE-088).
+    swap = changes.get("swap", ("", ""))
+    line = _line(**{k: v for k, v in changes.items() if k != "swap"}).replace(*swap)
     a = _attempt(demo=True)
     a.feed(line)
     assert a.answer is None and dict(a.refused) == {reason: 1}

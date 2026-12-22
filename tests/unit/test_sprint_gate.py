@@ -548,6 +548,25 @@ def test_tests_in_several_processes_count_everything(
     assert gate.check_tests(tmp_path, jobs=2).status == "FAIL"
 
 
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_the_gate_names_the_tests_that_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, jobs: int
+) -> None:
+    """ISSUE-088: "2 failed" alone does not say where to look."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("")
+    out = (
+        "FAILED tests/unit/test_a.py::test_x[line3-foreign] - assert 'secret' == 1\n"
+        "ERROR tests\\unit\\test_b.py - OSError\n1 failed, 1 error in 3s\n"
+    )
+    monkeypatch.setattr(
+        gate, "_run", lambda c, r, t: gate.subprocess.CompletedProcess(c, 1, out, "")
+    )
+    result = gate.check_tests(tmp_path, jobs=jobs)
+    assert result.status == "FAIL"
+    assert result.detail.endswith(": test_a.py::test_x[line3-foreign], test_b.py")
+
+
 def test_the_pi_never_runs_tests_at_the_same_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
