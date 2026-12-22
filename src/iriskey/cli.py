@@ -61,7 +61,7 @@ from iriskey.app.exit_codes import (
     EXIT_USAGE,
     from_system_exit,
 )
-from iriskey.app.light import ask_phrase
+from iriskey.app.light import QUESTION
 from iriskey.app.recognise import Recogniser, RecogniseRequest
 from iriskey.app.record_eye import (
     DEFAULT_COUNT,
@@ -372,6 +372,16 @@ def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter)
         return _until_stopped(lambda: work(request), events)
     finally:
         words.close()
+
+
+def ask_phrase() -> str:
+    """The infrared safety phrase, typed by a person in this run. Another program (a pipe, a
+    service) cannot give it: without a keyboard the answer is always empty."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        return ""
+    sys.stderr.write(QUESTION)
+    sys.stderr.flush()
+    return sys.stdin.readline().strip()
 
 
 def _record_eye(args: argparse.Namespace, config: AppConfig, events: EventWriter) -> int:

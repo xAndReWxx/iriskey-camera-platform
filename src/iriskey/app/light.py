@@ -19,7 +19,6 @@ after half a second.
 from __future__ import annotations
 
 import math
-import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Protocol
@@ -40,6 +39,11 @@ from iriskey.safety.ir import (
 REFUSED = (
     "No infrared light. You and your supervisor must approve docs/safety/ir-exposure.md first, "
     "also for a few seconds"
+)
+
+QUESTION = (  # the command line asks it (``cli.ask_phrase``)
+    "Infrared light is on in the config. Look around: nobody without the approval may be in "
+    f"front of the camera.\nType this line to go on:\n{ARM_PHRASE}\n> "
 )
 
 
@@ -146,19 +150,6 @@ def check_infrared(config: IrConfig) -> None:
         raise LightError(f"{REFUSED} ({exc}).") from None
     if not config.enabled or not config.hardware_ready:
         raise LightError("infrared is off in the config (ir.enabled, ir.hardware_ready)")
-
-
-def ask_phrase() -> str:
-    """The safety phrase, typed by a person in this run. Another program (a pipe, a service)
-    cannot give it: without a keyboard the answer is always empty."""
-    if sys.stdin is None or not sys.stdin.isatty():
-        return ""
-    sys.stderr.write(
-        "Infrared light is on in the config. Look around: nobody without the approval may be "
-        f"in front of the camera.\nType this line to go on:\n{ARM_PHRASE}\n> "
-    )
-    sys.stderr.flush()
-    return sys.stdin.readline().strip()
 
 
 def open_infrared(

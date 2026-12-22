@@ -20,7 +20,7 @@ pytest.importorskip("cv2")
 from fixtures.approved_ir import approve, drawn_light  # noqa: E402
 from fixtures.live_eye import SCALE, LiveEye, LiveEyeCamera, Scene, only  # noqa: E402
 from iriskey import cli  # noqa: E402
-from iriskey.app import light, live  # noqa: E402
+from iriskey.app import live  # noqa: E402
 from iriskey.app.biometrics import DemoThreshold, Gallery  # noqa: E402
 from iriskey.app.config import AppConfig, parse_config  # noqa: E402
 from iriskey.app.day_light import FILE_NAME as DAY_FILE  # noqa: E402
@@ -389,9 +389,9 @@ def test_a_person_at_the_keyboard_can_type_the_phrase(monkeypatch: pytest.Monkey
             return True
 
     monkeypatch.setattr("sys.stdin", Keyboard(ARM_PHRASE + "\n"))
-    assert light.ask_phrase() == ARM_PHRASE
+    assert cli.ask_phrase() == ARM_PHRASE
     monkeypatch.setattr("sys.stdin", None)
-    assert light.ask_phrase() == ""
+    assert cli.ask_phrase() == ""
 
 
 @pytest.mark.parametrize("command", ["run", "record", "still"])
