@@ -518,3 +518,44 @@ def test_a_check_that_takes_too_long_fails_and_does_not_stop_the_gate(
     monkeypatch.setattr(gate, "_run", lambda *a, **k: out)
     result = gate.extra_tests(tmp_path, "X", "what", ["t"])
     assert result.status == "FAIL" and "did not finish" in result.detail
+
+
+def test_tests_in_several_processes_count_everything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "tests" / "unit").mkdir(parents=True)
+    for i in range(5):
+        (tmp_path / "tests" / "unit" / f"test_{i}.py").write_text("x" * i, encoding="utf-8")
+    seen: list[str] = []
+
+    def fake(cmd: list[str], root: Path, timeout: int) -> object:
+        files = [c for c in cmd if c.endswith(".py")]
+        seen.extend(Path(f).name for f in files)
+        bad = any("test_3" in f for f in files) and broken
+        text = "1 failed, 2 passed in 1s" if bad else f"{len(files)} passed, 1 skipped in 1s"
+        return gate.subprocess.CompletedProcess(cmd, int(bad), text, "")
+
+    monkeypatch.setattr(gate, "_run", fake)
+    broken = False
+    good = gate.check_tests(tmp_path, jobs=2)
+    assert good.status == "PASS" and "5 passed" in good.detail and "2 skipped" in good.detail
+    assert sorted(seen) == [f"test_{i}.py" for i in range(5)]
+    broken = True
+    assert gate.check_tests(tmp_path, jobs=2).status == "FAIL"
+    monkeypatch.setattr(
+        gate, "_run", lambda c, r, t: gate.subprocess.CompletedProcess(c, 1, "", "killed")
+    )
+    assert gate.check_tests(tmp_path, jobs=2).status == "FAIL"
+
+
+def test_the_pi_never_runs_tests_at_the_same_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    jobs: list[int] = []
+    for name in [n for n in vars(gate) if n.startswith("check_")]:
+        monkeypatch.setattr(gate, name, lambda *a, **k: gate.Result("x", "PASS", ""))
+    monkeypatch.setattr(gate, "check_tests", lambda _root, n: jobs.append(n))
+    for on_pi in (True, False):
+        monkeypatch.setattr(gate, "_is_raspberry_pi", lambda on_pi=on_pi: on_pi)
+        gate.run_gate(tmp_path, None, False, tmp_path, 6)
+    assert jobs == [1, 6]

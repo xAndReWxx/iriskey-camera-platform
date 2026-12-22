@@ -4,6 +4,29 @@ Steps that need you (hardware, your eye, IR, `sudo`/`apt`, installs, approvals o
 decision). One short item each, with the exact command. Claude adds items; tick them
 off or delete them when done.
 
+## Now: Sprints 8, 14 and 16 (branch `sprint14/live-path`, 2026-12-22)
+
+- [ ] **Unplug both infrared boards from the 5 V pin** (shut the Pi down first). They switch on by
+  themselves in the dark, and together they can take more power than the Pi can give. No infrared on
+  any eye, yours too, before the safety document is approved.
+- [ ] Were the boards connected on 2026-12-22 at about 08:07, when the Pi restarted (ISSUE-080)?
+- [ ] **Old infrared videos (ISSUE-081):** name the files in `~/iriskey-data/ir-test` that show
+  **only your eye**. Decide with your supervisor about the videos of other people (recommended:
+  delete them). Until then nobody opens them.
+- [ ] **Infrared light (S8):** the shop gives no light data for the 3 W boards, so no safe distance can
+  be calculated. Either measure them (850 nm power meter) or, recommended, buy two LEDs with a full
+  datasheet (example with numbers: `docs/safety/ir-exposure.md`, case B).
+- [ ] **Hardware time limit (S8):** build the one-shot timer from `docs/safety/ir-exposure.md` and test it
+  with a **visible** LED.
+- [ ] Read `docs/safety/ir-exposure.md` with your supervisor. Only you two approve it.
+- [ ] **Flash LED:** confirm the wiring (visible LED + resistor on GPIO 27). Then set
+  `stimulus.wiring_confirmed: true` in `config/iriskey.yaml`. Until then `verify` says `no_stimulus`.
+- [ ] Copy `~/.config/iriskey/events.key` from the Pi to the computer with the screen program (over SSH,
+  keep it private, never commit it).
+- [ ] **Which eye (S18):** read `docs/which-eye-proposal.md` and answer its 3 questions.
+- [ ] Optional: put public infrared iris pictures in `data/public/` (S14-T3).
+- [ ] Print an eye for the infrared set-up (S14-T4), after the light is safe to use.
+
 ## First: from the full audit (branch `audit/refactor`, 2026-12-22)
 
 - [x] Audit result accepted and `audit/refactor` merged into `main` (2026-12-22).

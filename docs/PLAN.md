@@ -237,7 +237,7 @@ matched; the door program decides about the alarm (D5).
 
 | ID | Task | Done when | HW |
 |---|---|---|---|
-| S18-T1 | Proposal: the smallest change to the signed event for "which eye", encrypted on the network, so that nobody can read that an alarm was sent | **user approval before any code** | — |
+| S18-T1 | (written 2026-12-22: `docs/which-eye-proposal.md`, waits for the user) Proposal: the smallest change to the signed event for "which eye", encrypted on the network, so that nobody can read that an alarm was sent | **user approval before any code** | — |
 | S18-T2 | Build the approved change in the platform and in the door program | a listener on the network cannot tell right from left, also not from the size or the time of a message | 💻🍓 |
 | S18-T3 | Door program: screen, sound, timing and door are identical in both cases | a test compares both cases and fails on any difference | 💻 |
 | S18-T4 | Alarm to a **simulated** receiver; when it cannot be sent: keep trying and log it, show nothing on the screen | tested with a receiver that is down, slow and back again | 💻 |

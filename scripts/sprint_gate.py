@@ -26,7 +26,9 @@ import tempfile
 import threading
 import time
 import tomllib
+from collections import Counter
 from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -786,10 +788,32 @@ def extra_no_process_kills(root: Path) -> Result:
     )
 
 
-def check_tests(root: Path) -> Result:
-    out = _run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], root, 1800)
-    summary = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr
-    return Result("Tests", "PASS" if out.returncode == 0 else "FAIL", _short(summary))
+def check_tests(root: Path, jobs: int = 1) -> Result:
+    """Every test. ``jobs`` > 1: the test files are shared out over that many processes."""
+    pytest = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+    if jobs == 1:
+        out = _run(pytest, root, 1800)
+        summary = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr
+        return Result("Tests", "PASS" if out.returncode == 0 else "FAIL", _short(summary))
+    files = sorted((root / "tests").rglob("test_*.py"), key=lambda p: -p.stat().st_size)
+    parts = [[str(f) for f in files[i::jobs]] for i in range(jobs)]
+    with tempfile.TemporaryDirectory(prefix="gate") as tmp, ThreadPoolExecutor(jobs) as pool:
+        runs = [
+            pool.submit(_run, [*pytest, "--basetemp", str(Path(tmp) / str(i)), *part], root, 1800)
+            for i, part in enumerate(parts)
+            if part
+        ]
+        outs = [r.result() for r in runs]
+    counts: Counter[str] = Counter()
+    for out in outs:
+        last = (out.stdout.strip().splitlines() or [""])[-1]
+        found = re.findall(r"(\d+) (passed|failed|errors?|skipped)", last)
+        if not found:  # the process did not finish
+            return Result("Tests", "FAIL", _short(last or out.stderr))
+        counts.update({name.rstrip("s") if "error" in name else name: int(n) for n, name in found})
+    ok = all(out.returncode == 0 for out in outs) and counts["passed"] > 0
+    summary = ", ".join(f"{n} {name}" for name, n in sorted(counts.items()))
+    return Result("Tests", "PASS" if ok else "FAIL", f"{summary} ({len(outs)} processes)")
 
 
 def extra_ssh_password() -> Result:
@@ -1230,19 +1254,21 @@ def extra_network(root: Path) -> Result:
     return Result("X7-network", status, _short(last))
 
 
-def sprint_extras(root: Path, sprint: int) -> list[Result]:
+def sprint_extras(root: Path, sprint: int, jobs: int = 1) -> list[Result]:
     """The extras of one sprint; from the final gate (13) on, those of every sprint up to
     it. Sprints 3, 4 and 6 have none of their own that a script can run (docs/PLAN.md)."""
 
     def on(*sprints: int) -> bool:
         return sprint in sprints or (sprint >= ALL_FROM and min(sprints) <= sprint)
 
-    results = [
-        extra_tests(root, check, what, nodes)
+    tests = [
+        (check, what, nodes)
         for number, extras in EXTRAS.items()
         if on(number)
         for check, (what, nodes) in extras.items()
     ]
+    with ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(lambda t: extra_tests(root, *t), tests))
     if on(0):
         results += [extra_ssh_password(), extra_stray_keys(Path.home())]
     if on(1):
@@ -1264,7 +1290,12 @@ def sprint_extras(root: Path, sprint: int) -> list[Result]:
     return results
 
 
-def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -> list[Result]:
+def run_gate(
+    root: Path, sprint: int | None, skip_tests: bool, data_dir: Path, jobs: int = 1
+) -> list[Result]:
+    """``jobs``: how many test processes run at the same time. Always one on the Pi: only one
+    process may own the camera, and the Pi restarted under load (ISSUE-080)."""
+    jobs = 1 if _is_raspberry_pi() else jobs
     results = [
         check_s1(root),
         check_s2(root),
@@ -1279,9 +1310,9 @@ def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -
         check_s9(root),
     ]
     if sprint is not None:
-        results += sprint_extras(root, sprint)
+        results += sprint_extras(root, sprint, jobs)
     if not skip_tests:
-        results.append(check_tests(root))
+        results.append(check_tests(root, jobs))
     return results
 
 
@@ -1290,11 +1321,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sprint", type=int, help="add this sprint's extra checks")
     parser.add_argument("--markdown", type=Path, help="also write the result table here")
     parser.add_argument("--skip-tests", action="store_true", help="security checks only")
+    parser.add_argument("--jobs", type=int, default=1, help="test processes at once (not on a Pi)")
     parser.add_argument("--data-dir", type=Path, help="override [tool.iriskey.gate] data_dir")
     args = parser.parse_args(argv)
 
     data_dir = args.data_dir or configured_data_dir(ROOT)
-    results = run_gate(ROOT, args.sprint, args.skip_tests, data_dir)
+    if not 1 <= args.jobs <= 8:
+        parser.error("--jobs must be 1..8")
+    results = run_gate(ROOT, args.sprint, args.skip_tests, data_dir, args.jobs)
     table = to_markdown(results)
     verdict = overall(results)
     print(table + f"\nGATE: {verdict}")
