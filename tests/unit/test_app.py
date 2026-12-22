@@ -231,7 +231,10 @@ def test_enabled_modules_run_beside_the_camera(tmp_path: Path) -> None:
     out = io.StringIO()
     code = _runner(tmp_path, out, _synthetic, modules=modules).run(RunRequest(seconds=0.4))
     assert code == EXIT_OK
-    names = _names(out)
+    # By time stamp: core events are delivered first and may overtake module events that are
+    # still queued (docs/events.md, ISSUE-079).
+    records = [json.loads(line) for line in out.getvalue().splitlines()]
+    names = [r["event_type"] for r in sorted(records, key=lambda r: r["ts_mono_ns"])]
     assert names[0] == "camera_started" and names[-1] == "camera_stopped"
     assert names[1] == "module_started" and names[-2] == "module_stopped"
     assert "frame_stats" in names

@@ -89,7 +89,8 @@ class Camera:
 
     def types(self) -> list[str]:
         self.bus_events.close()
-        return [e["event_type"] for e in self.events]
+        # by time stamp: core events may overtake queued module events (docs/events.md)
+        return [e["event_type"] for e in sorted(self.events, key=lambda e: e["ts_mono_ns"])]
 
     def failed(self) -> dict:
         self.bus_events.close()

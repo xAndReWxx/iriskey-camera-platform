@@ -365,6 +365,9 @@ Measured on the Pi for this audit (**synthetic**, median of 9, one image):
 | Compare with 300 people, 1500 templates | 1455 ms |
 | Load 150 templates at start | 266 ms |
 
+After the fixes the iris edge search takes **84 ms** (max 87), because it now looks further for
+off-centre pupils (F-08). The other times did not change.
+
 The per-frame limit (8 ms, D20) applies to pupil tracking, not to these steps, which run once per
 attempt. Time grows in a straight line with the number of templates (about 1 ms each). Missed
 pupil frames are over the limit (ISSUE-056).

@@ -20,6 +20,17 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-079 — Two tests failed on a busy Pi: a lost signal in a test child, and event order
+- Date: 2026-12-22 · Sprint/Task: full audit, final gate run · Severity: low · Status: fixed (tests only, no program change)
+- Symptom (Pi, synthetic, 3 test processes at once, 77 °C): `test_the_led_is_off_when_the_process_ends[sigterm]`: the child did not end within 10 s after SIGTERM. `test_enabled_modules_run_beside_the_camera`: a `frame_stats` event came after `module_stopped`. Both had passed in every earlier run.
+- Root cause:
+  - LED test: the child slept 30 s in one call. A signal that arrives in the very short moment before the call starts does not interrupt it, and Python runs the handler only when the call returns. Its files show this: started 07:39:28.38, ended 07:39:58.39. The LED itself was off after its 1 s flash (watchdog). Reproduced on the Pi with a signal that does not interrupt the sleep: one 4 s sleep ends after 4.00 s, short sleeps after 0.30 s.
+  - Event order: core events have their own lane and are delivered first (documented in `docs/events.md`), so `module_stopped` can overtake a module event that is still queued. The test expected the order of delivery; the true order is in `ts_mono_ns`.
+- Is the program affected? No: the runner looks for signals every 0.2 s. The supervisor waits in one long call, but Ctrl+C also ends its child and so the wait, a second Ctrl+C always works, and SIGTERM ends it at once. The example consumer already accepts the small disorder (ISSUE-064).
+- Fix: the child sleeps in short steps; both tests that check the order sort by `ts_mono_ns`. The checks themselves are unchanged.
+- Regression test: `tests/unit/test_plr.py::test_the_led_is_off_when_the_process_ends`, `tests/unit/test_app.py::test_enabled_modules_run_beside_the_camera`, `tests/unit/test_module_runner.py::test_a_working_module_emits_started_events_and_stopped`
+- Evidence: synthetic
+
 ### ISSUE-078 — Small faults in failure paths
 - Date: 2026-12-22 · Sprint/Task: full audit (F-27, F-29 to F-34, F-36) · Severity: low · Status: fixed
 - Symptom and fix:
@@ -108,7 +119,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Symptom: a print of the enrolled eye until 0.3 s or 0.1 s before the flash, or 50 ms after it, then a living impostor: `live` and `match`. A hole of 0.3 s in the frames before the flash was accepted too. ISSUE-064 calls this attack fixed; its test only swaps at 0.6 s, before the baseline.
 - Root cause: the matched picture comes from before the flash and the reflex from after it, and nothing checked that both are the same eye. Tracking only compares positions. `Picamera2Source` numbers delivered frames, so frames lost by the sensor leave no gap in the numbers.
 - Fix / workaround: the frame with the smallest pupil in the response (the one the constriction is measured from) must pass quality and show the same iris as the matched frame, at the same threshold; else liveness is `invalid` with `eye_changed` or `no_reflex_frame`. More than 0.12 s between two frames also makes the attempt invalid.
-- Limits: a video with a reflex at the right moment still passes until the flash time is random and the live path exists. The extra check costs one more segmentation and code (about 40 ms on the Pi, once per attempt).
+- Limits: a video with a reflex at the right moment still passes until the flash time is random and the live path exists. The extra check costs one more segmentation and code (about 90 ms on the Pi since the wider search of ISSUE-071, once per attempt; measured, synthetic).
 - Regression test: `tests/replay/test_verify_flow.py::test_a_print_followed_by_another_live_eye_never_matches` (4 moments), `::test_frames_lost_by_the_sensor_invalidate_the_attempt`, `::test_the_pupil_must_be_tracked_from_the_matched_frame_to_the_flash`, `::test_the_reflex_needs_a_frame_good_enough_to_compare`
 - Evidence: synthetic (replay of drawn eyes)
 

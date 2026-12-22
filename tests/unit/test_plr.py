@@ -345,7 +345,8 @@ s.flash(1.0)
 print("on", flush=True)
 if sys.argv[2] == "crash":
     raise RuntimeError("boom")
-time.sleep(30)
+for _ in range(600):  # short sleeps, like the runner's 0.2 s poll: a signal that lands just
+    time.sleep(0.05)  # before one long sleep is seen only at its end (ISSUE-079)
 """
 
 
