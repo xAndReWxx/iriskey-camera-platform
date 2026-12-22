@@ -53,7 +53,8 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Root cause: the recording started before the light of the day was written to the SD card, with only 0.2 s to spare. A slow card moved the light back, and the last pictures (perhaps the end of the reflex) were missing.
 - Fix: the recording may take 0.6 s longer and ends right after the light. A recording that ends before the light is "not good: pictures are missing".
 - Regression test: `tests/replay/test_record_eye.py::test_a_slow_card_before_the_light_loses_no_pictures`, `::test_a_recording_that_ends_before_the_light_is_not_good`
-- Evidence: synthetic
+- Measured on the Pi (SD card, drawn eye, fake pin, 3 recordings): 12 to 37 ms to write the day before the light, 170 to 300 ms after it, when the lamp is off already. So 0.6 s is enough.
+- Evidence: synthetic; the times are from the Pi
 
 ### ISSUE-092 — A stop at the wrong moment made the counted light of the day smaller
 - Date: 2026-12-23 · Sprint/Task: S15-P5 (code review) · Severity: medium (safety limit; infrared was never on) · Status: fixed

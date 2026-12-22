@@ -199,7 +199,9 @@ def test_two_guided_recordings_of_the_right_eye(place: Place) -> None:
         assert note["frames_missing"] == 0 and note["flash_on_ns"] is None
         with FileReplaySource(path, key=place.key) as source:
             frames = list(source)
-        assert len(frames) == note["frames"] and len(frames) / 30 == pytest.approx(1.4, abs=0.2)
+        # 1 s of light, 0.2 s of dark on both sides, and up to 0.6 s for a busy SD card (on the
+        # Pi 0.2 to 0.3 s, after the light).
+        assert len(frames) == note["frames"] and 1.3 <= len(frames) / 30 <= 2.05
         lit = [f.sensor_ts_ns for f in frames if f.pixels.mean() > 20]
         assert min(lit) >= note["light_on_ns"] - 4e7  # type: ignore[operator]
         assert frames[0].pixels.mean() < 20 and frames[-1].pixels.mean() < 20  # dark margins
