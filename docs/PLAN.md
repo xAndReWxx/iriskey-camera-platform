@@ -248,8 +248,9 @@ first is recorded counts too); the wrong-eye rate is known before Sprint 18 star
 About 30 people, each on at least two days, to set the real match limit (P7-T7, A2).
 
 ### Sprint 18 — Silent alarm (after Sprint 16)
-Right eye: open. Left eye: open **and** send a silent alarm. The platform only reports which eye
-matched; the door program decides about the alarm (D5).
+Two ways to send the silent alarm, equally important (user, 2026-12-23): the **left eye**, or **looking
+right** after the match, with either eye. Both also open the door. The platform only reports what it saw;
+the door program decides about the alarm (D5).
 
 | ID | Task | Done when | HW |
 |---|---|---|---|
@@ -258,7 +259,7 @@ matched; the door program decides about the alarm (D5).
 | S18-T3 | Door program: screen, sound, timing and door are identical in both cases | a test compares both cases and fails on any difference | 💻 |
 | S18-T4 | Alarm to a **simulated** receiver; when it cannot be sent: keep trying and log it, show nothing on the screen | tested with a receiver that is down, slow and back again | 💻 |
 | S18-T5 | Alarm as a message to a person the user trusts | the user names the person and the way; **no automatic call to the police** | 💻 |
-| S18-T6 | (later, proposal only) after a match, looking right for 2 seconds also sends the alarm | false alarms measured first, then the user decides | 📷🔴 |
+| S18-T6 | After a match, looking right for 2 seconds also sends the alarm. **Very important to the user** (2026-12-23; before: "later"). Proposal: `docs/which-eye-proposal.md`, section 7 | user approval before any code; then: how often it is missed and how often it comes by mistake, with n, measured on the user's own eyes after S8-T8 | 💻📷🔴 |
 
 Gate extras: the alarm never appears on the screen or in a log that the person at the door can see; the
 alarm log is `0600`; a wrong-eye report has a known rate (S15-T4), because it means a false alarm or a

@@ -80,3 +80,25 @@ encrypts it.
 - Without `eye.key`, right, left and none cannot be told apart.
 - Screen, sound, door and the visible log are compared step by step for both eyes; any difference fails.
 - The receiver is down, slow, and back again: no alarm is lost, nothing is shown.
+
+## 7. Looking right after the match (S18-T6, added 2026-12-23)
+
+The user says this is very important, so it is planned together with the left eye, not later. Still a
+proposal: **no code is written.**
+
+- After a match the camera keeps watching for about 3 seconds. If the eye looks right for 2 of them,
+  the result is "alarm". It works with both eyes.
+- **"Right" is the right side of the person**, not of the picture.
+- The answer travels in the same hidden field as the eye (section 1), so nobody can see it in the event.
+- The camera must watch after **every** attempt, also without a match, and the result is sent only
+  after that. Otherwise the extra time would show that something happened. Every attempt therefore gets
+  about 3 seconds longer.
+- **Light:** these seconds need infrared light too, inside the same limits (15 s in a minute, 5 minutes a
+  day). It fits when the eye is found quickly. If aiming needed a second pulse, there may be too little
+  light left: then there is a match, but looking right cannot be seen. The limits are not raised for it.
+- **Mistakes:** people look around after a match. How often that gives a false alarm, and how often a real
+  one is missed, must be measured first.
+- Because this repository is public, the direction and the time should be private settings, like the eye
+  in section 3.
+
+Question for the user: may every attempt take about 3 seconds longer for this?
