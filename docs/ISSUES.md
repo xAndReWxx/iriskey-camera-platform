@@ -20,9 +20,19 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-087 — Two photos with different pupils were a `match`
+- Date: 2026-12-22 · Sprint/Task: S14-T5 (second code review) · Severity: high · Status: fixed on synthetic replay; a triggered video stays open
+- Symptom: a photo of the enrolled eye, swapped 0.3 s after the flash for the same photo with a 16 % smaller pupil: `live` and `match`. Shown with a test before the fix.
+- Root cause: iris, size, time and speed all fit. Nothing checked that a pupil gets smaller over many frames, not in one step.
+- Fix: `jump` = the largest step between neighbouring frames as a share of the whole constriction; more than 0.4 is refused. A drawn reflex needs about 0.09 at 30 fps.
+- Also fixed: one bad frame with a too small pupil made a real attempt fail (`no_reflex_frame`); the smallest pupil now uses the same running median as the reflex features.
+- **Open (user decision):** a device that sees the flash and then plays a video of the enrolled eye passes all rules. The docs said this needs luck; that was wrong and is corrected. Idea to test in Sprint 15: an 850 nm filter on the lens, because screens give almost no infrared light (`docs/verify.md`).
+- Regression test: `tests/replay/test_verify_flow.py::test_photos_with_a_smaller_pupil_are_refused`, `::test_one_bad_picture_does_not_spoil_a_living_eye`; `tests/unit/test_plr.py::test_two_photos_are_one_step`, `::test_a_real_reflex_takes_many_steps`
+- Evidence: synthetic
+
 ### ISSUE-086 — Smaller findings of the Sprint 14/16 review
 - Date: 2026-12-22 · Sprint/Task: S14, S16 (code review) · Severity: low to medium · Status: fixed, one documented
-- Symptom / fix: (1) the new iris check looked at the cropped search window, so an eye whose iris reaches outside a configured `roi` was never found: it uses the whole frame now. (2) A first outline outside the picture could crash the iris check: refused now. (3) The try limit was checked only before the camera lock: checked again under the lock. (4) A closed stderr ended `verify` with a storage error: ignored now. (5) A docstring said there is always one `verify_result`; if the program cannot work there is none, and silence means "no decision". (6) Documented, not changed: ESC on the screen program does not stop an attempt that runs through `ssh`.
+- Symptom / fix: (1) the new iris check looked at the cropped search window, so an eye whose iris reaches outside a configured `roi` was never found: it uses the whole frame now. (2) A first outline outside the picture could crash the iris check: refused now. (3) The try limit was checked only before the camera lock: checked again under the lock. (4) A closed stderr ended `verify` with a storage error, and one that nobody reads could hold the camera: the words for the person are written by a thread now, and words that do not fit are left out. (5) A docstring said there is always one `verify_result`; if the program cannot work there is none, and silence means "no decision". (6) Documented, not changed: ESC on the screen program does not stop an attempt that runs through `ssh`.
 - Regression test: `tests/unit/test_iris_ring.py::test_the_roi_may_be_smaller_than_the_iris`, `::test_a_place_outside_the_picture_is_no_iris`; `tests/unit/test_pupil_detector.py::test_diagnose_and_detect_agree`
 - Evidence: synthetic
 

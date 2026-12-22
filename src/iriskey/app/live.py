@@ -9,10 +9,11 @@ eye was right for ``READY_S``. **Wait:** from here every frame counts. The flash
 and only when the last half second is complete. An eye that is lost goes back to aiming.
 The whole aiming time is limited.
 
-A **random flash time** makes a recorded video of an eye useless unless its reflex falls
-at the right moment by luck. It is not a proof: with one flash the luck is about the width
-of the accepted latency range divided by the waiting range, on each try. That is why the
-number of tries is limited (``app.tries``).
+A **random flash time** makes a video that simply runs useless, unless its reflex falls at the
+right moment by luck: about the width of the accepted latency range divided by the waiting
+range, on each try. That is one reason why the number of tries is limited (``app.tries``).
+It does **not** stop a device that sees the flash and then starts its video: that needs no
+luck (``docs/verify.md``, known limits).
 
 ``LiveSession`` knows nothing about cameras or GPIO: it gets frames from a feed and calls
 ``flash()``, which returns the flash time on the frames' clock. So the same code runs on

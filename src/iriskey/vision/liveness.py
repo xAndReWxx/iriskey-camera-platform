@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 
 from iriskey.vision.plr import PlrFeatures, is_finite
 
+MAX_JUMP = 0.4  # x the constriction in one step between frames: photos, not a pupil (ISSUE-087).
+# A drawn reflex needs about 0.09 at 30 fps, and 0.3 with the longest gap that is allowed.
 MIN_COVERAGE = 0.8
 
 
@@ -96,7 +98,7 @@ def evaluate(
     f = features
     # No latency at all is normal for a pupil that did not constrict, and only then.
     lat = 0.0 if f.lat is None and f.ca_bpd < calibration.ca_bpd_min else f.lat
-    if not is_finite(f.bpd, f.ca, f.ca_bpd, f.cv, f.coverage, lat):
+    if not is_finite(f.bpd, f.ca, f.ca_bpd, f.cv, f.coverage, f.jump, lat):
         return LivenessResult("invalid", ("not_finite",))  # NaN must never pass
     if window_ns is None or window_ns[0] >= window_ns[1]:
         return LivenessResult("invalid", ("no_window",))
@@ -109,6 +111,8 @@ def evaluate(
         reasons.append("latency")
     if features.cv < calibration.cv_min_mm_s:
         reasons.append("velocity")
+    if features.jump > MAX_JUMP and features.ca_bpd >= calibration.ca_bpd_min:
+        reasons.append("jump")
     if reasons:
         return LivenessResult("not_live", tuple(reasons), window_ns)
     return LivenessResult("live", (), window_ns, _EVALUATED)

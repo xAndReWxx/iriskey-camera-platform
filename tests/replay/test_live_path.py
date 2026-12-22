@@ -575,6 +575,34 @@ def test_wrong_arguments_are_usage_errors(tmp_path: Path, args: list[str], capsy
     assert cli.main(["--config", str(place.config_file), *args]) == 2
 
 
+@pytest.mark.skipif(os.name != "posix", reason="a full pipe needs POSIX")
+def test_words_nobody_reads_never_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    import time
+
+    read, write = os.pipe()
+    with os.fdopen(write, "w") as full:
+        monkeypatch.setattr(sys, "stderr", full)
+        words = cli._Words()
+        start = time.monotonic()
+        for _ in range(5000):
+            words("x" * 200)
+        words.close()
+        assert time.monotonic() - start < 5
+        os.close(read)  # lets the thread end
+
+
+def test_a_closed_stderr_is_no_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, "stderr", closed)
+    words = cli._Words()
+    words("Hold still.")
+    words.close()
+
+
 def test_verify_never_runs_unsigned(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
     place = Place(tmp_path)
     (place.keys / "events.key").unlink()

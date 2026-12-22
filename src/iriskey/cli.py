@@ -41,8 +41,10 @@ import contextlib
 import json
 import os
 import platform
+import queue
 import stat
 import sys
+import threading
 from collections.abc import Callable
 from dataclasses import asdict
 from importlib import metadata
@@ -345,16 +347,47 @@ def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter)
         demo=getattr(args, "demo", False),
         onset_ns=getattr(args, "onset_ns", None),
     )
-    app = Recogniser(config, events, camera_source, _tell)
+    words = _Words()
+    app = Recogniser(config, events, camera_source, words)
     work = app.verify if args.command == "verify" else app.enrol
-    return _until_stopped(lambda: work(request), events)
+    try:
+        return _until_stopped(lambda: work(request), events)
+    finally:
+        words.close()
 
 
-def _tell(text: str) -> None:
-    """Words for the person at the camera: stderr, because stdout holds the events."""
-    with contextlib.suppress(OSError, ValueError):  # nobody reads it: go on (ISSUE-067)
-        sys.stderr.write(f"{text}\n")
-        sys.stderr.flush()
+class _Words:
+    """Words for the person at the camera, on stderr, because stdout holds the events. Written
+    by a thread: a terminal that nobody reads must never keep the camera (ISSUE-067, 086).
+    Words that do not fit are left out."""
+
+    def __init__(self) -> None:
+        self._queue: queue.Queue[str | None] = queue.Queue(maxsize=100)
+        self._thread = threading.Thread(target=self._write, name="words", daemon=True)
+        self._thread.start()
+
+    def __call__(self, text: str) -> None:
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(text)
+
+    def close(self) -> None:
+        """Wait at most one second for the last words."""
+        with contextlib.suppress(queue.Full):
+            self._queue.put_nowait(None)
+        self._thread.join(1.0)
+
+    def _write(self) -> None:
+        while (text := self._queue.get()) is not None:
+            line = f"{text}\n"
+            try:
+                fd = sys.stderr.fileno()
+            except (OSError, ValueError, AttributeError):  # not a real file (tests)
+                fd = -1
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                if fd >= 0:  # no buffer: nothing can block the end of the program
+                    os.write(fd, line.encode("utf-8", "replace"))
+                else:
+                    sys.stderr.write(line)
 
 
 def _until_stopped(work: Callable[[], int], events: EventWriter) -> int:

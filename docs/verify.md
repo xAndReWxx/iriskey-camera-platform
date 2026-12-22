@@ -98,10 +98,14 @@ scale_source: calculated   # or configured: must be the same as in use
 
 ## Known limits
 
-- **One flash is a weak test against a video.** A video whose pupil reacts at the right moment by
-  luck passes. The chance is about the width of the accepted latency range divided by the waiting
-  range of 2.5 s: with the example numbers above about 20 % for each try. A second flash at another
-  random time would bring it down to about 4 %. Proposal for Sprint 15, when the real range is known.
+- **A good video can still pass.** Refused are: a print, a print that is swapped or moved, photos with
+  a smaller pupil, and a video whose reaction comes at the wrong time. **Not** stopped is a device
+  that *sees the flash* and then starts a video of the enrolled eye. A video that simply runs passes
+  by luck in about 20 % of the tries (example numbers above); a second flash would make that about 4 %,
+  but it does not stop the first kind.
+  Idea, **not tested**: with infrared light and an 850 nm filter on the lens, phone and computer
+  screens should look dark, because they give almost no infrared light. Prints stay visible, and the
+  rules above refuse those. To be tested in Sprint 15 before anybody relies on it.
 - The hint "closer / further" uses the size of the iris, which is a little different for every
   person. It is **not** a safety device: the smallest distance to a lamp needs a real spacer.
 - An attempt needs more light time than one infrared pulse may last (ISSUE-082).

@@ -232,6 +232,36 @@ def test_a_reflex_that_only_bad_pictures_show_is_refused(setup, swap: float) -> 
     assert out.liveness.reasons == ("no_reflex_frame",)
 
 
+@pytest.mark.parametrize("sizes", [(4.2,), (4.6, 4.2)])
+@pytest.mark.parametrize("hidden_s", [0.0, 0.05])
+def test_photos_with_a_smaller_pupil_are_refused(setup, sizes, hidden_s: float) -> None:  # type: ignore[no-untyped-def]
+    """ISSUE-087: photos of the enrolled eye, edited to a smaller pupil and swapped after the
+    flash (with or without a moment in between). Right iris, right size, right time: only
+    the jump gives them away. A pupil gets smaller over many frames."""
+    parts, start = [*_frames(7, None, end=0.3)], 0.3
+    for i, size in enumerate(sizes):
+        end = 0.6 if i + 1 < len(sizes) else 4.3
+        blank = np.full((864, 1536), 128, np.uint8)
+        for f in _frames(7, PlrParams(bpd=size, ca=0.0), start=start, end=end):
+            hidden = f.sensor_ts_ns < ONSET + int((start + hidden_s) * 1e9)
+            parts.append(dataclasses.replace(f, pixels=blank) if hidden else f)
+        start = end
+    out = _flow(setup, _renumbered(parts))
+    assert (out.verify.decision, out.verify.reason) == ("no_decision", "liveness")
+    assert "jump" in out.liveness.reasons
+
+
+@pytest.mark.parametrize("at_s", [0.4, 0.82, 1.2])
+def test_one_bad_picture_does_not_spoil_a_living_eye(setup, at_s: float) -> None:  # type: ignore[no-untyped-def]
+    """One frame with a pupil that is measured too small and fails quality."""
+    frames = list(_frames(7, LIVE))
+    i = next(i for i, f in enumerate(frames) if f.sensor_ts_ns > ONSET + int(at_s * 1e9))
+    bad = next(iter(_frames(7, PlrParams(bpd=3.4, ca=0.0), glints=GLINTS)))
+    frames[i] = dataclasses.replace(frames[i], pixels=bad.pixels)
+    out = _flow(setup, frames)
+    assert out.verify.decision == "match", out.liveness
+
+
 @pytest.mark.parametrize("swap", [-0.3, -0.1])
 def test_a_blurred_print_before_a_sharp_live_eye_never_matches(setup, swap: float) -> None:  # type: ignore[no-untyped-def]
     """The same swap, but now the living impostor is sharper and is compared itself."""

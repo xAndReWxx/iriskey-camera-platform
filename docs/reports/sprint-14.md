@@ -11,11 +11,12 @@ infrared and no person was used.
 | S14-T4 focus, exposure, px/mm | **waits** for the light and a printed eye |
 | S14-T5 `enrol` and `verify` | built and tested on drawn eyes. `docs/verify.md` |
 
-## Found by the code review and fixed (ISSUE-083 to 086)
+## Found by the code review and fixed (ISSUE-083 to 087)
 
-Two attacks gave a MATCH on drawn eyes and are refused now: a print that is swapped for another
-living eye with bad pictures, and a print that is pulled back after the flash. The limit on tries
-could be reset by a match or by a jump of the clock. Both attacks are now part of the gate.
+Three attacks gave a MATCH on drawn eyes and are refused now: a print that is swapped for another
+living eye with bad pictures, a print that is pulled back after the flash, and two photos with
+different pupils. The limit on tries could be reset by a match or by a jump of the clock. The
+attacks are now part of the gate.
 
 ## What works
 
@@ -30,6 +31,6 @@ could be reset by a match or by a jump of the clock. Both attacks are now part o
 - **A real MATCH is not possible yet.** Missing: liveness ranges (Sprint 15), a tested match limit
   (Sprint 17), the confirmed flash LED, and the approved infrared light.
 - One attempt needs more infrared time than the limits allow (ISSUE-082).
-- One flash is a weak test against a video (`docs/verify.md`, known limits).
+- **A device that sees the flash and then plays a video of the enrolled eye would pass** (ISSUE-087).
 - A picture without a pupil costs about 50 ms on the Pi (ISSUE-056).
 - The pupil detector is still not shown to work on a real eye.

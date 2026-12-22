@@ -57,10 +57,12 @@ from iriskey.vision.liveness import Calibration, LivenessResult, evaluate
 from iriskey.vision.plr import (
     BASELINE_S,
     MAX_RESPONSE_GAP_S,
+    RAW_MEDIAN,
     RESPONSE_S,
     WINDOW_S,
     PlrError,
     features,
+    running_median,
 )
 
 MAX_DRIFT = 0.5  # x pupil diameter: the tracked pupil must stay this close to the picture
@@ -114,7 +116,7 @@ class AttemptAnalysis:
         self._shots: deque[Shot] = deque()  # good pictures, at most BASELINE_S old
         self._path: deque[tuple[int, Circle | None]] = deque()  # the pupil in each frame
         self.reflex: Shot | None = None  # good picture with the smallest pupil after the flash
-        self.smallest_r: float | None = None  # px, smallest pupil after the flash, any picture
+        self._radii: list[float] = []  # px, the pupil after the flash in every picture
         self._last_index: int | None = None
 
     def set_onset(self, onset_ns: int) -> None:
@@ -174,8 +176,7 @@ class AttemptAnalysis:
                     self._shots.append(self._shot(frame, pupil))
         elif usable and pupil is not None and now <= onset + RESPONSE_S * 1e9:
             r_px = pupil.diameter / 2
-            if self.smallest_r is None or r_px < self.smallest_r:
-                self.smallest_r = r_px
+            self._radii.append(r_px)
             if self.reflex is None or r_px < self.reflex.pupil.r:
                 quality = self._quality.assess(frame.pixels, pupil)
                 if quality.passed:
@@ -185,6 +186,14 @@ class AttemptAnalysis:
     @staticmethod
     def _shot(frame: Frame, pupil: PupilResult) -> Shot:
         return Shot(frame.pixels, circle_of(pupil), frame.sensor_ts_ns, pupil.edge_blur_px)
+
+    @property
+    def smallest_r(self) -> float | None:
+        """The smallest pupil after the flash (px), in good and bad pictures, without single
+        wrong measurements: the same running median as the reflex features use."""
+        if not self._radii:
+            return None
+        return float(np.min(running_median(np.asarray(self._radii), RAW_MEDIAN)))
 
     def probe(self) -> Shot | None:
         """The sharpest good picture of the baseline."""

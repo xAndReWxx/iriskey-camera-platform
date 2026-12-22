@@ -24,7 +24,10 @@ Features (all relative to the stimulus onset t = 0):
   from a least-squares slope over ``VELOCITY_S`` (a plain difference would let noise
   raise the peak);
 - ``t63``: re-dilation time, from the minimum until the curve has recovered 63 % of
-  ``ca`` (None if not within the window).
+  ``ca`` (None if not within the window);
+- ``jump``: the largest step between two neighbouring frames on the way down, as a share
+  of ``ca`` (raw samples after the running median, which keeps a real step). A pupil needs
+  many frames to get smaller; two photos need one (ISSUE-087).
 
 Numbers only: no pixels. Synthetic ground truth: ``tests/fixtures/synth_plr.py``.
 Liveness **rules** are in ``vision/liveness.py`` (P8-T3), uncalibrated until real data.
@@ -65,6 +68,7 @@ class PlrFeatures:
     cv: float  # mm/s
     t63: float | None  # s
     coverage: float  # share of frames in the window with a diameter
+    jump: float  # largest single step of the constriction / ca, 0..1
 
     def report_fields(self) -> dict[str, float | None]:
         """For evaluation reports only: **never in events** (an attacker could tune a
@@ -88,6 +92,16 @@ def curve(
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """(t seconds from onset, smoothed diameter, coverage) on a uniform grid over
     ``[-BASELINE_S, WINDOW_S]``. Raises PlrError for an invalid attempt."""
+    return _curves(ts_ns, diameter_mm, onset_ns, onset_offset_ns)[:3]
+
+
+def _curves(
+    ts_ns: Sequence[int],
+    diameter_mm: Sequence[float | None],
+    onset_ns: int,
+    onset_offset_ns: int,
+) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, np.ndarray]:
+    """``curve``, and the raw samples (time, diameter after the running median)."""
     if len(ts_ns) != len(diameter_mm):
         raise PlrError("timestamps and diameters differ in length")
     if len(ts_ns) < MIN_SAMPLES:
@@ -118,7 +132,7 @@ def curve(
     if ok.sum() < MIN_SAMPLES:
         raise PlrError("too few frames with a pupil in the window")
     tv = t[ok]
-    dv = _running_median(d[ok], RAW_MEDIAN)  # on raw samples: a lone glitch goes here
+    dv = running_median(d[ok], RAW_MEDIAN)  # on raw samples: a lone glitch goes here
     edges = np.concatenate([[-BASELINE_S], tv, [WINDOW_S]])
     gaps = np.diff(edges)
     if np.max(gaps) > MAX_GAP_S:
@@ -129,9 +143,9 @@ def curve(
     grid = np.arange(-BASELINE_S, WINDOW_S + 1e-9, 1.0 / RATE_HZ)
     g = np.interp(grid, tv, dv)
     k = max(1, int(SMOOTH_S * RATE_HZ)) | 1
-    g = _running_median(g, k)
+    g = running_median(g, k)
     g = np.convolve(np.pad(g, k // 2, mode="edge"), np.ones(k) / k, mode="valid")
-    return grid, g, coverage
+    return grid, g, coverage, tv, dv
 
 
 def features(
@@ -140,7 +154,7 @@ def features(
     onset_ns: int,
     onset_offset_ns: int = 0,
 ) -> PlrFeatures:
-    t, d, coverage = curve(ts_ns, diameter_mm, onset_ns, onset_offset_ns)
+    t, d, coverage, t_raw, d_raw = _curves(ts_ns, diameter_mm, onset_ns, onset_offset_ns)
     base = d[t < 0]
     bpd = float(np.median(base))
     if not MIN_BPD_MM <= bpd <= MAX_BPD_MM:
@@ -166,7 +180,8 @@ def features(
         if later.size:
             j = int(later[0])
             t63 = _cross(t[j - 1], d[j - 1], t[j], d[j], target) - float(t[i_min])
-    return PlrFeatures(bpd, ca, ca / bpd, lat, cv, t63, coverage)
+    jump = _largest_step(t_raw, d_raw, bpd)
+    return PlrFeatures(bpd, ca, ca / bpd, lat, cv, t63, coverage, jump)
 
 
 def _cross(t0: float, d0: float, t1: float, d1: float, level: float) -> float:
@@ -185,7 +200,22 @@ def _slope(values: np.ndarray, k: int, dt: float) -> np.ndarray:
     return np.convolve(padded, kernel[::-1], mode="valid")
 
 
-def _running_median(values: np.ndarray, k: int) -> np.ndarray:
+def _largest_step(t: np.ndarray, d: np.ndarray, bpd: float) -> float:
+    """The largest fall between neighbouring samples from the onset to the smallest pupil, as
+    a share of the whole fall (0 if the pupil did not get smaller)."""
+    first = max(0, int(np.searchsorted(t, 0.0)) - 1)  # the last sample before the onset too
+    last = int(np.searchsorted(t, RESPONSE_S, side="right"))
+    way = d[first:last]
+    if len(way) < 2:
+        return 1.0
+    low = int(np.argmin(way))
+    whole = bpd - float(way[low])
+    if whole <= 0 or low == 0:
+        return 0.0
+    return float(min(1.0, max(0.0, float(np.max(-np.diff(way[: low + 1])))) / whole))
+
+
+def running_median(values: np.ndarray, k: int) -> np.ndarray:
     if k <= 1:
         return values
     half = k // 2

@@ -427,9 +427,10 @@ def test_nan_features_never_pass() -> None:
     cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/t.md")
     nan = float("nan")
     for f in (
-        PlrFeatures(5.0, nan, nan, 0.3, nan, None, nan),
-        PlrFeatures(5.0, 1.0, 0.2, None, 3.0, 1.0, 1.0),
-        PlrFeatures(5.0, 1.0, 0.2, 0.3, float("inf"), 1.0, 1.0),
+        PlrFeatures(5.0, nan, nan, 0.3, nan, None, nan, 0.1),
+        PlrFeatures(5.0, 1.0, 0.2, None, 3.0, 1.0, 1.0, 0.1),
+        PlrFeatures(5.0, 1.0, 0.2, 0.3, float("inf"), 1.0, 1.0, 0.1),
+        PlrFeatures(5.0, 1.0, 0.2, 0.3, 3.0, 1.0, 1.0, nan),
     ):
         assert evaluate(f, cal, WINDOW).decision == "invalid"
 
@@ -478,7 +479,8 @@ def test_timestamps_must_be_integers_and_the_offset_shifts_the_onset() -> None:
 
 # --- ISSUE-072: every liveness rule has a test that fails without it ---------------------
 
-GOOD = {"bpd": 5.0, "ca": 1.0, "ca_bpd": 0.2, "lat": 0.25, "cv": 3.0, "t63": 1.0, "coverage": 1.0}
+GOOD = {"bpd": 5.0, "ca": 1.0, "ca_bpd": 0.2, "lat": 0.25, "cv": 3.0, "t63": 1.0}
+GOOD |= {"coverage": 1.0, "jump": 0.1}
 
 
 @pytest.mark.parametrize(
@@ -489,6 +491,7 @@ GOOD = {"bpd": 5.0, "ca": 1.0, "ca_bpd": 0.2, "lat": 0.25, "cv": 3.0, "t63": 1.0
         ({"lat": 0.05}, "latency"),  # faster than any eye: a cut or a screen, not a reflex
         ({"lat": 0.7}, "latency"),
         ({"cv": 0.4}, "velocity"),
+        ({"jump": 0.5}, "jump"),  # two photos
     ],
 )
 def test_each_liveness_rule_refuses_on_its_own(change: dict, reason: str) -> None:
@@ -510,3 +513,29 @@ def test_a_pupil_that_does_not_move_at_all_is_not_live() -> None:
     result = evaluate(PlrFeatures(**flat), cal, WINDOW)
     assert result.decision == "not_live"
     assert result.reasons == ("no_constriction", "latency", "velocity")
+
+
+@pytest.mark.parametrize("fps", [30.0, 60.0])
+@pytest.mark.parametrize("tc", [0.35, 0.6])
+def test_a_real_reflex_takes_many_steps(fps: float, tc: float) -> None:
+    from iriskey.vision.liveness import MAX_JUMP
+
+    for seed in range(5):
+        p = PlrParams(fps=fps, tc=tc, ca=0.6, noise_mm=0.03, seed=seed)
+        ts, d, _ = make_plr(p)
+        assert features(ts, d, p.onset_ns).jump < MAX_JUMP
+    p = PlrParams(fps=fps, blinks=((0.45, 0.07),))  # some lost frames in the steepest part
+    ts, d, _ = make_plr(p)
+    assert features(ts, d, p.onset_ns).jump < MAX_JUMP
+
+
+@pytest.mark.parametrize("fps", [30.0, 60.0])
+def test_two_photos_are_one_step(fps: float) -> None:
+    p = PlrParams(fps=fps, ca=0.0)
+    ts, d, _ = make_plr(p)
+    swap = p.onset_ns + 300_000_000
+    d = [v if v is None or t < swap else v - 0.8 for t, v in zip(ts, d, strict=True)]
+    f = features(ts, d, p.onset_ns)
+    assert f.jump > 0.8
+    cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/t.md")
+    assert evaluate(f, cal, WINDOW).reasons == ("jump",)
