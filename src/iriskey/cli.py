@@ -11,6 +11,7 @@
     python -m iriskey supervise -- run --video        # restart after camera_error (A12)
     python -m iriskey enrol --subject s001            # save an iris code (Sprint 14)
     python -m iriskey verify --subject s001           # compare; the answer is a signed event
+    python -m iriskey record-eye --subject s001 --eye right --day 1   # infrared (Sprint 15)
 
 Events (``core.events``, one JSON line each, ``docs/events.md``) go to stdout; ``info``
 prints one JSON object. Output holds names and numbers only, never frame data (gate S9).
@@ -62,6 +63,14 @@ from iriskey.app.exit_codes import (
 )
 from iriskey.app.light import ask_phrase
 from iriskey.app.recognise import Recogniser, RecogniseRequest
+from iriskey.app.record_eye import (
+    DEFAULT_COUNT,
+    EYES,
+    MAX_COUNT,
+    MAX_LIGHT_S,
+    EyeRecorder,
+    RecordRequest,
+)
 from iriskey.app.runner import Runner, RunRequest, UsageError
 from iriskey.app.supervisor import ATTEMPT_ENV, SUPERVISOR_ENV, supervise
 from iriskey.camera.ownership import (
@@ -148,6 +157,14 @@ def _parser() -> argparse.ArgumentParser:
     verify.add_argument(
         "--demo", action="store_true", help="use the untested demo limit; the result says demo"
     )
+
+    eye = sub.add_parser("record-eye", help="guided infrared recordings of one eye (S15-P6)")
+    eye.add_argument("--subject", required=True, help="the subject code, e.g. s001")
+    eye.add_argument("--eye", required=True, choices=EYES)
+    eye.add_argument("--day", required=True, type=int, choices=(1, 2))
+    eye.add_argument("--count", type=int, default=DEFAULT_COUNT, help=f"1 to {MAX_COUNT}")
+    eye.add_argument("--seconds", type=float, default=MAX_LIGHT_S, help="light of one recording")
+    eye.add_argument("--flash", action="store_true", help="one flash of the visible LED in each")
 
     sup = sub.add_parser("supervise", help="run a command and restart it after camera_error")
     sup.add_argument("--max-restarts", type=int, default=5)
@@ -357,6 +374,16 @@ def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter)
         words.close()
 
 
+def _record_eye(args: argparse.Namespace, config: AppConfig, events: EventWriter) -> int:
+    request = RecordRequest(args.subject, args.eye, args.day, args.count, args.seconds, args.flash)
+    words = _Words()
+    recorder = EyeRecorder(config, events, camera_source, words, ask=ask_phrase)
+    try:
+        return _until_stopped(lambda: recorder.record(request), events)
+    finally:
+        words.close()
+
+
 class _Words:
     """Words for the person at the camera, on stderr, because stdout holds the events. Written
     by a thread: a terminal that nobody reads must never keep the camera (ISSUE-067, 086).
@@ -445,6 +472,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command in RECOGNISE_COMMANDS:
             events = _signed_writer(events, config, required=args.command == "verify")
             return _recognise(args, config, events)
+        if args.command == "record-eye":
+            return _record_eye(args, config, _signed_writer(events, config))
         if args.command == "info":
             sys.stdout.write(json.dumps(_info(config, path)) + "\n")
             return EXIT_OK

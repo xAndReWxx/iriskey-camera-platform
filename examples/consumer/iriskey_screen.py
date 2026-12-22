@@ -67,6 +67,8 @@ WHY = {
     "no_threshold": "There is no tested match limit yet.",
     "not_calibrated": "The pupil test is not set up yet.",
     "no_stimulus": "The flash light is not ready.",
+    "light_limit": "The infrared light has reached its limit. Try again later.",
+    "no_light": "The infrared light did not switch on.",
     "aim_timeout": "The eye was not in the right place in time.",
     "frames_ended": "The camera stopped too early.",
     "quality": "The pictures were not good enough.",

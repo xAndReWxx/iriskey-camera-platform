@@ -29,7 +29,7 @@ from fixtures.live_eye import (  # noqa: E402
 from iriskey import cli  # noqa: E402
 from iriskey.app import live, recognise  # noqa: E402
 from iriskey.app.biometrics import DemoThreshold, Gallery  # noqa: E402
-from iriskey.app.config import parse_config  # noqa: E402
+from iriskey.app.config import AppConfig, parse_config  # noqa: E402
 from iriskey.app.exit_codes import EXIT_OK, EXIT_STORAGE  # noqa: E402
 from iriskey.app.live import IterFeed, LiveSession  # noqa: E402
 from iriskey.app.recognise import Recogniser, RecogniseRequest  # noqa: E402
@@ -333,7 +333,7 @@ class Place:
         for name in ("data.key", "events.key"):
             create_secret_file(self.keys / name)
         (self.files / "liveness.yaml").write_text(yaml.safe_dump(LIVENESS), encoding="utf-8")
-        repo = recognise.AppConfig().verify.files_path / "threshold-demo.yaml"
+        repo = AppConfig().verify.files_path / "threshold-demo.yaml"
         if demo:
             (self.files / "threshold-demo.yaml").write_bytes(repo.read_bytes())
         raw = {

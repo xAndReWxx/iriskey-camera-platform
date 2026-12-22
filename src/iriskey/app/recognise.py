@@ -26,43 +26,31 @@ from __future__ import annotations
 import contextlib
 import re
 import secrets
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from iriskey.app.biometrics import AnyThreshold, Gallery
-from iriskey.app.config import AppConfig, ConfigError
-from iriskey.app.exit_codes import EXIT_OK, EXIT_STORAGE
-from iriskey.app.light import Light, LightError, RoomLight, check_infrared, day_light, open_infrared
-from iriskey.app.live import BusFeed, IterFeed, LiveSession, Tell, refused
-from iriskey.app.runner import HANG_ALLOWANCE_S, KEY_HINT, Runner, RunRequest, UsageError
+from iriskey.app.exit_codes import EXIT_OK
+from iriskey.app.light import Light
+from iriskey.app.live import BusFeed, IterFeed, LiveSession, refused
+from iriskey.app.person import PersonCommand, manual_exposure
+from iriskey.app.runner import HANG_ALLOWANCE_S, UsageError
 from iriskey.app.tries import FILE_NAME, TryLimit
 from iriskey.app.verify_files import load_liveness, load_threshold
 from iriskey.app.verify_flow import FlowOutcome, VerifyFlow, emit_outcome
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import CameraLock, owned_camera
-from iriskey.camera.profiles import CameraProfile, ProfileError, load_profile
 from iriskey.camera.replay_source import FileReplaySource
 from iriskey.camera.source import CameraSource, SourceError
-from iriskey.core.events import EventWriter
 from iriskey.core.frame import Frame
-from iriskey.core.module import ModuleError, check_settings
 from iriskey.core.recording import error_text
-from iriskey.core.sealed import DataKey
-from iriskey.core.secret_file import KeyFileError
-from iriskey.gpio.lgpio_backend import LgpioBackend
 from iriskey.gpio.port import OutputBackend
-from iriskey.modules.eye import EyePipeline
-from iriskey.modules.eye.calibration import Scale, scale_for
-from iriskey.safety.ir import APPROVED_EXPOSURE_SHA256, ARM_PHRASE
-from iriskey.sinks.datadir import DataDir, DataDirError, subject_code
+from iriskey.sinks.datadir import DataDirError, subject_code
 from iriskey.sinks.templates import TemplateError, TemplateStore
-from iriskey.stimulus.controller import StimulusController, build_stimulus
 from iriskey.vision.liveness import Calibration
 
 ATTEMPT_ID_RE = re.compile(r"[A-Za-z0-9_-]{8,64}")
-EXPOSURE_TOLERANCE = 0.05  # the sensor rounds the exposure time a little
-GAIN_TOLERANCE = 0.10
 
 WHY = {  # what the person at the keyboard can do about it
     "too_many_tries": "Too many tries. Wait a few minutes.",
@@ -81,18 +69,6 @@ WHY = {  # what the person at the keyboard can do about it
     "pictures_disagree": "The pictures do not agree with each other. Try again.",
     "too_few_bits": "Too little of the iris was visible. Open the eye wide and try again.",
 }
-IR_REMINDER = (
-    "Reminder: no infrared light on an eye before docs/safety/ir-exposure.md is approved. "
-    "Keep the infrared boards unplugged."
-)
-
-
-Ask = Callable[[], str]
-
-
-def nobody_asked() -> str:
-    """No keyboard: the safety phrase is never typed, so infrared is refused."""
-    return ""
 
 
 @dataclass(frozen=True)
@@ -127,33 +103,7 @@ class RecogniseRequest:
         return CameraLock() if folder is None else CameraLock(folder / "camera.lock")
 
 
-class Recogniser:
-    def __init__(
-        self,
-        config: AppConfig,
-        events: EventWriter,
-        camera: Callable[[AppConfig], CameraSource],
-        tell: Tell,
-        *,
-        gpio: Callable[[], OutputBackend] = LgpioBackend,
-        ask: Ask = nobody_asked,
-        check_processes: bool = True,
-    ) -> None:
-        """``ask``: asks the person at the keyboard for the infrared safety phrase."""
-        self._config = config
-        self._ask = ask
-        self._events = events
-        self._camera = camera
-        self._tell = tell
-        self._gpio = gpio
-        self._phrase = ""  # what was typed in this run
-        self._check_processes = check_processes
-        try:
-            given = next((m.settings for m in config.modules if m.name == "eye"), {})
-            self._settings: Mapping[str, object] = check_settings(EyePipeline.SETTINGS, given)
-        except ModuleError as exc:
-            raise ConfigError(str(exc)) from None
-
+class Recogniser(PersonCommand):
     # --- verify -------------------------------------------------------------------------
 
     def verify(self, request: RecogniseRequest) -> int:
@@ -195,7 +145,7 @@ class Recogniser:
                 stimulus.close()
             return EXIT_OK
 
-        return self._run_camera(request, task)
+        return self._run_camera(request.lock(), task)
 
     def _impossible(
         self,
@@ -272,7 +222,7 @@ class Recogniser:
                     self._live(manager, request, store_from)
                     return EXIT_OK
 
-                return self._run_camera(request, task)
+                return self._run_camera(request.lock(), task)
             with self._replay(request) as source:
                 store_from(self._session(IterFeed(source), request, source.info.width, source))
             return EXIT_OK
@@ -281,22 +231,6 @@ class Recogniser:
 
     # --- shared -------------------------------------------------------------------------
 
-    def _emit(self, name: str, fields: Mapping[str, object]) -> None:
-        self._events.emit(name, **fields)
-
-    def _storage(self, exc: Exception) -> int:
-        self._events.emit("storage_error", error=error_text(exc))
-        return EXIT_STORAGE
-
-    def _data(self) -> DataDir:
-        self._config.check_keys_dir()
-        try:
-            key = DataKey.load(self._config.data_key_path)
-        except KeyFileError as exc:
-            raise UsageError(f"{exc}: {KEY_HINT}") from None
-        reserve = self._config.reserve_mb * 1024 * 1024
-        return DataDir(self._config.data_path, reserve_bytes=reserve, key=key)
-
     def _gallery(self, subject: str) -> Gallery | None:
         """The saved codes of this one person; None: not enrolled. Creates nothing."""
         folder = self._data().existing_subject(subject)
@@ -304,13 +238,6 @@ class Recogniser:
             return None
         store = TemplateStore(folder)
         return Gallery([store]) if store.names() else None
-
-    def _scale(self, width: int) -> Scale:
-        settings = self._settings
-        try:
-            return scale_for(width, float(settings["distance_mm"]), float(settings["px_per_mm"]))  # type: ignore[arg-type]
-        except ValueError as exc:
-            raise UsageError(f"eye settings: {exc}") from None
 
     def _session(
         self,
@@ -344,66 +271,10 @@ class Recogniser:
         feed = BusFeed(manager, self._config.stall_timeout_s + HANG_ALLOWANCE_S)
         try:
             settled = manual_exposure(self._profile())
-            with self._light(request, backend) as light:
+            with self._light(request.lock(), backend) as light:
                 work(self._session(feed, request, manager.info.width, manager, settled, light))
         finally:
             feed.close()
-
-    @contextlib.contextmanager
-    def _light(self, request: RecogniseRequest, backend: OutputBackend | None) -> Iterator[Light]:
-        if not self._config.ir.enabled:
-            yield RoomLight()
-            return
-        light = open_infrared(
-            self._config.ir,
-            backend if backend is not None else self._gpio(),
-            self._phrase,
-            day_light(request.lock().path.parent),
-            self._emit,
-        )
-        try:
-            yield light
-        finally:
-            light.close()
-
-    def _profile(self) -> CameraProfile:
-        try:
-            profile = load_profile(self._config.profile)
-        except ProfileError as exc:
-            raise UsageError(str(exc)) from None
-        if profile.auto_exposure:
-            raise UsageError(
-                f"profile {profile.name} uses auto exposure: it would react to the flash; "
-                "use a profile with a fixed exposure"
-            )
-        return profile
-
-    def _run_camera(self, request: RecogniseRequest, task: Callable[[CaptureManager], int]) -> int:
-        self._scale(self._profile().width)  # config errors before the camera opens
-        if self._config.ir.enabled:
-            try:
-                check_infrared(self._config.ir)
-            except LightError as exc:
-                raise UsageError(str(exc)) from None
-            self._phrase = self._ask()
-            if self._phrase != ARM_PHRASE:
-                raise UsageError("the safety phrase was not typed: no infrared light")
-        elif not APPROVED_EXPOSURE_SHA256:
-            self._tell(IR_REMINDER)
-        runner = Runner(
-            self._config,
-            self._events,
-            self._camera,
-            lock=request.lock(),
-            check_processes=self._check_processes,
-        )
-        return runner.run(RunRequest(), task, drives_ir=True)
-
-    def _stimulus(self, backend: OutputBackend) -> StimulusController:
-        """Only reached with ``stimulus.wiring_confirmed`` (``_impossible``)."""
-        if not self._config.stimulus.wiring_confirmed:
-            raise UsageError("the wiring of the flash LED is not confirmed")
-        return build_stimulus(backend, on_event=self._emit)
 
     @contextlib.contextmanager
     def _replay(self, request: RecogniseRequest) -> Iterator[FileReplaySource]:
@@ -420,21 +291,3 @@ class Recogniser:
                 yield source
         except SourceError as exc:
             raise UsageError(f"recording: {error_text(exc)}") from None
-
-
-def manual_exposure(profile: CameraProfile) -> Callable[[Frame], bool]:
-    """True for a frame whose metadata shows the exposure and gain of the profile: the
-    first frames after a start, or a camera that changes them, do not count."""
-
-    def settled(frame: Frame) -> bool:
-        exposure = frame.metadata.get("ExposureTime")
-        gain = frame.metadata.get("AnalogueGain")
-        if not isinstance(exposure, int | float) or not isinstance(gain, int | float):
-            return False
-        want_us, want_gain = profile.exposure_time_us, profile.analogue_gain
-        return (
-            abs(exposure - want_us) <= EXPOSURE_TOLERANCE * want_us
-            and abs(gain - want_gain) <= GAIN_TOLERANCE * want_gain
-        )
-
-    return settled
