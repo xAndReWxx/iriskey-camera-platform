@@ -20,6 +20,9 @@ recordings/
 *.dng
 *.raw
 *.yuv
+*.y
+*.iktpl
+frames.jsonl
 # Images may show an eye: never commit (docs images are the exception)
 *.png
 *.jpg

@@ -121,3 +121,24 @@ def test_force_added_npy_fails_s4(repo: Path) -> None:
 def test_data_dir_not_ignored_fails_s4(repo: Path) -> None:
     (repo / ".gitignore").write_text("", encoding="utf-8")
     assert gate.check_s4(repo).status == "FAIL"
+
+
+# --- ISSUE-073: ways around S3 and S4 found by the full audit ----------------------------
+
+
+@pytest.mark.parametrize("name", ["é.npy", "a b.npy", "tpl.iktpl"])
+def test_a_tracked_data_file_with_any_name_fails_s4(repo: Path, name: str) -> None:
+    (repo / name).write_bytes(b"x")
+    _git(repo, "add", "-f", name)
+    assert gate.check_s4(repo).status == "FAIL"
+
+
+def test_a_secret_in_a_file_with_a_non_ascii_name_fails_s3(repo: Path) -> None:
+    (repo / "clé.py").write_text(f'KEY = "{_fake_aws_key()}"\n', encoding="utf-8")
+    assert gate.check_s3(repo).status == "FAIL"
+
+
+def test_an_inline_comment_can_not_hide_a_secret(repo: Path) -> None:
+    pragma = "# pragma" + ":" + "whitelist secret"  # an accepted spelling S3 did not know
+    (repo / "config.py").write_text(f'KEY = "{_fake_aws_key()}"  {pragma}\n', encoding="utf-8")
+    assert gate.check_s3(repo).status == "FAIL"

@@ -5,8 +5,8 @@ Runs H.264 video for ``--minutes`` and, at the same time, repeated raw Y bursts 
 Prints one JSON summary with numbers only (no paths, no frame data). Pass: every burst
 complete with 0 recorder drops, video ran the whole time, capture had no error.
 
-Recordings go to a temporary folder under ``~/iriskey-data`` and are deleted at the end
-unless ``--keep`` (they are biometric-class data: never copy them off the Pi).
+Recordings go to a temporary folder under ``~/iriskey-data`` and are always deleted at the
+end: their key exists only in memory, so nobody could read them later.
 
     .venv/bin/python scripts/recorder_acceptance.py --minutes 5 --burst-seconds 5
 """
@@ -56,7 +56,6 @@ def main() -> int:
     parser.add_argument("--minutes", type=float, default=5.0)
     parser.add_argument("--burst-seconds", type=float, default=5.0)
     parser.add_argument("--profile", default="eye-120")
-    parser.add_argument("--keep", action="store_true", help="keep the recordings")
     args = parser.parse_args()
 
     work = Path(tempfile.mkdtemp(prefix="acceptance-", dir=DATA_DIR))
@@ -115,6 +114,7 @@ def main() -> int:
                 "mb": round(result.size_bytes / 1e6, 1) if result else None,
                 "packets": count_video_packets(video_path, key),
                 "stopped_by": result.stopped_by if result else None,
+                "error": result.error if result else None,
             },
             "bursts": bursts,
             "total_recorder_drops": sum(b["recorder_drops"] for b in bursts),
@@ -128,13 +128,13 @@ def main() -> int:
             and all(b["complete"] and b["recorder_drops"] == 0 for b in bursts)
             and result is not None
             and result.stopped_by == "user"
+            and result.error is None  # the last write counts too (ISSUE-074)
         )
         summary["pass"] = bool(ok)
         print(json.dumps(summary, indent=1))
         return 0 if ok else 1
     finally:
-        if not args.keep:
-            shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -12,18 +12,21 @@ from __future__ import annotations
 
 import argparse
 import ast
+import getpass
 import json
 import os
 import queue
 import re
 import shutil
+import socket
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,17 +39,22 @@ FORBIDDEN_DIRS = ("data/", "recordings/")
 FORBIDDEN_EXT = {
     ".npy", ".npz", ".h264", ".mp4", ".mkv", ".dng", ".raw", ".yuv",
     ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".pgm",
+    ".y", ".ts", ".iktpl",  # our own recordings and templates (sealed or not)
+    ".key", ".token", ".pem",
 }  # fmt: skip
+FORBIDDEN_NAMES = {"frames.jsonl"}  # the index of a raw burst
+# Every spelling detect-secrets accepts to skip a line (ISSUE-073).
+SECRET_PRAGMA = re.compile(r"pragma:\s*(?:allow|white)list[ -](?:nextline[ -])?secret", re.I)
 DOC_IMAGE_EXT = {".png", ".jpg"}  # diagrams under docs/ are allowed
 
 UNSAFE_MODULES = {"pickle", "cPickle", "marshal", "shelve", "dill"}
 UNSAFE_BUILTINS = {"eval", "exec"}
+UNSAFE_OS = {"system", "popen"}
 UNSAFE_YAML = {"load", "load_all", "unsafe_load", "unsafe_load_all", "full_load", "full_load_all"}
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 KILL_FUNCS = {("os", "kill"), ("os", "killpg"), ("signal", "pthread_kill")}
 KILL_METHODS = {"send_signal", "terminate", "kill"}
 KILL_PROGRAMS = {"kill", "pkill", "killall"}
-LOG_NAMES = {"logging", "log", "logger", "_log", "_logger"}
 LOG_METHODS = {"debug", "info", "warning", "warn", "error", "exception", "critical", "log"}
 LOG_EXEMPT = {
     "src/iriskey/envcheck.py",  # CLI environment report, no camera data
@@ -58,7 +66,7 @@ SKIP_DIRS = {".venv", "venv", ".cache", ".git", "node_modules", "__pycache__"}
 @dataclass(frozen=True)
 class Result:
     check: str
-    status: str  # PASS | FAIL | N/A | INFO
+    status: str  # PASS | FAIL | N/A | INFO | PARTIAL (passed, but some tests were skipped)
     detail: str
 
 
@@ -85,10 +93,14 @@ def _git_files(root: Path, *extra: str) -> list[str]:
     git = shutil.which("git")
     if git is None:
         raise RuntimeError("git not found")
-    out = _run([git, "ls-files", *extra], root)
+    # -z and bytes: without it git quotes names like "d\\303\\251.npy", which then match no
+    # rule and no file (ISSUE-073).
+    out = subprocess.run(  # noqa: S603 - git resolved via shutil.which, fixed arguments
+        [git, "ls-files", "-z", *extra], cwd=root, capture_output=True, timeout=600, check=False
+    )
     if out.returncode != 0:
-        raise RuntimeError(out.stderr.strip())
-    return [line for line in out.stdout.splitlines() if line]
+        raise RuntimeError(out.stderr.decode("utf-8", "replace").strip())
+    return [os.fsdecode(name) for name in out.stdout.split(b"\0") if name]
 
 
 def _is_raspberry_pi() -> bool:
@@ -122,7 +134,7 @@ def forbidden_tracked(paths: Iterable[str]) -> list[str]:
     for path in paths:
         norm = path.replace("\\", "/")
         ext = Path(norm).suffix.lower()
-        if norm.startswith(FORBIDDEN_DIRS):
+        if norm.startswith(FORBIDDEN_DIRS) or Path(norm).name in FORBIDDEN_NAMES:
             bad.append(path)
         elif ext in FORBIDDEN_EXT and not (norm.startswith("docs/") and ext in DOC_IMAGE_EXT):
             bad.append(path)
@@ -143,6 +155,11 @@ def unsafe_calls(source: str, filename: str) -> list[str]:
         elif isinstance(node, ast.ImportFrom):
             if (node.module or "").split(".")[0] in UNSAFE_MODULES:
                 found.append(f"{where} from {node.module} import")
+            names = {a.name for a in node.names}
+            if node.module == "yaml" and names & UNSAFE_YAML:
+                found.append(f"{where} from yaml import {', '.join(sorted(names & UNSAFE_YAML))}")
+            if node.module == "os" and names & UNSAFE_OS:
+                found.append(f"{where} from os import {', '.join(sorted(names & UNSAFE_OS))}")
         elif isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Name) and func.id in UNSAFE_BUILTINS:
@@ -154,9 +171,17 @@ def unsafe_calls(source: str, filename: str) -> list[str]:
                 and func.value.id == "yaml"
             ):
                 found.append(f"{where} yaml.{func.attr}()")
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in UNSAFE_OS
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "os"
+            ):
+                found.append(f"{where} os.{func.attr}()")
             for kw in node.keywords:
-                if kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value:
-                    found.append(f"{where} shell=True")
+                if isinstance(kw.value, ast.Constant) and kw.value.value:
+                    if kw.arg in ("shell", "allow_pickle"):
+                        found.append(f"{where} {kw.arg}=True")
     return found
 
 
@@ -183,6 +208,14 @@ def process_kills(source: str, filename: str) -> list[str]:
     return found
 
 
+def _is_logger(node: ast.expr) -> bool:
+    """``logging``, ``log``, ``LOG``, ``self._logger``, ``logging.getLogger(...)``, ..."""
+    if isinstance(node, ast.Call):
+        return isinstance(node.func, ast.Attribute) and node.func.attr == "getLogger"
+    name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", "")
+    return name.strip("_").lower() in {"logging", "log", "logger"}
+
+
 def log_calls(source: str, filename: str) -> list[str]:
     """print() and logging calls (S9: each one must be reviewed for biometric data)."""
     found = []
@@ -193,21 +226,15 @@ def log_calls(source: str, filename: str) -> list[str]:
         if isinstance(func, ast.Name) and func.id == "print":
             found.append(f"{filename}:{node.lineno} print()")
         elif (
-            isinstance(func, ast.Attribute)
-            and func.attr in LOG_METHODS
-            and isinstance(func.value, ast.Name)
-            and func.value.id in LOG_NAMES
+            isinstance(func, ast.Attribute) and func.attr in LOG_METHODS and _is_logger(func.value)
         ):
-            found.append(f"{filename}:{node.lineno} {func.value.id}.{func.attr}()")
+            found.append(f"{filename}:{node.lineno} {ast.unparse(func)}()")
         elif (
             isinstance(func, ast.Attribute)
             and func.attr == "write"
-            and isinstance(func.value, ast.Attribute)
-            and isinstance(func.value.value, ast.Name)
-            and func.value.value.id == "sys"
-            and func.value.attr in {"stdout", "stderr"}
+            and re.fullmatch(r"sys\.(__)?(stdout|stderr)(__)?(\.buffer)?", ast.unparse(func.value))
         ):
-            found.append(f"{filename}:{node.lineno} sys.{func.value.attr}.write()")
+            found.append(f"{filename}:{node.lineno} {ast.unparse(func)}()")
     return found
 
 
@@ -245,7 +272,7 @@ def unexpected_ports(listening: set[tuple[str, int]], allowed: set[int]) -> list
 
 
 def bad_permissions(root: Path) -> list[str]:
-    """Return dirs not 0700 and files not 0600 under root (root included)."""
+    """Dirs not 0700, files not 0600, or another owner, under root (root included)."""
     bad: list[str] = []
 
     def unreadable(err: OSError) -> None:  # report, never skip silently (ISSUE-013)
@@ -261,9 +288,12 @@ def bad_permissions(root: Path) -> list[str]:
             if path.is_symlink():
                 bad.append(f"{path} is a symlink")
                 continue
-            mode = path.stat().st_mode & 0o777
+            info = path.stat()
+            mode = info.st_mode & 0o777
             if mode != want:
                 bad.append(f"{path} mode {mode:o} (want {want:o})")
+            if hasattr(os, "getuid") and info.st_uid != os.getuid():
+                bad.append(f"{path} belongs to another user")
         dirnames.sort()
     return bad
 
@@ -306,6 +336,37 @@ def find_secrets(
         for item in items
         if item.get("hashed_secret") not in allowed
     )
+
+
+def swap_problems(swaps: str, backing: Mapping[str, str]) -> list[str]:
+    """Swap that can put memory (frames, keys) on the card in plain text (ISSUE-075).
+    ``swaps``: /proc/swaps; ``backing``: zram name -> its ``backing_dev``."""
+    problems = []
+    for line in swaps.splitlines()[1:]:
+        device = line.split()[0] if line.split() else ""
+        name = device.rpartition("/")[2]
+        if not device:
+            continue
+        if not name.startswith("zram"):
+            problems.append(f"{device} is swap on a disk")
+        elif backing.get(name, "none") != "none":
+            problems.append(f"{name} writes pages back to {backing[name]}")
+    return problems
+
+
+COMMON_NAMES = {"pi", "root", "user", "admin", "localhost", "runner", "raspberrypi"}
+HOME_PATH = re.compile(r"(?:/home/|[A-Za-z]:[\\/]+Users[\\/]+)(?!someone\b)\w")
+
+
+def machine_names(text: str, filename: str, names: Iterable[str]) -> list[str]:
+    """``file:line`` of every home path and every use of a name (never the name itself)."""
+    words = [re.escape(n) for n in names if len(n) >= 3]
+    own = re.compile(rf"(?<![\w-])(?:{'|'.join(words)})(?![\w-])", re.I) if words else None
+    return [
+        f"{filename}:{number}"
+        for number, line in enumerate(text.splitlines(), 1)
+        if HOME_PATH.search(line) or (own is not None and own.search(line))
+    ]
 
 
 def overall(results: Iterable[Result]) -> str:
@@ -384,9 +445,8 @@ def check_s3(root: Path) -> Result:
     pragmas = [
         rel
         for rel in (p.relative_to(root).as_posix() for p in files if p.is_file())
-        if rel != "pyproject.toml"
-        and "pragma: allowlist secret" in (root / rel).read_bytes().decode("utf-8", "replace")
-        and rel != "scripts/sprint_gate.py"
+        if rel not in ("pyproject.toml", "scripts/sprint_gate.py")
+        and SECRET_PRAGMA.search((root / rel).read_bytes().decode("utf-8", "replace"))
     ]
     if pragmas:  # Sprint 8 review: the inline pragma silences S3; only the gate's own list
         return Result(
@@ -400,6 +460,27 @@ def check_s3(root: Path) -> Result:
             parts.append(f"history: {len(history)} finding(s) in `git log -p`")
         return Result("S3", "FAIL", "; ".join(parts))
     return Result("S3", "PASS", f"detect-secrets: {len(files)} files + git history clean")
+
+
+def check_names(root: Path) -> Result:
+    """The repo is public: no user name, host name or home path of this machine."""
+    host = socket.gethostname()
+    names = {getpass.getuser(), host, host.split(".")[0]}
+    names = {n for n in names if n.lower() not in COMMON_NAMES}
+    try:
+        files = _git_files(root, "-co", "--exclude-standard")
+    except RuntimeError as exc:
+        return Result("S3-names", "FAIL", f"git error: {exc}")
+    found: list[str] = []
+    for rel in files:
+        if (root / rel).is_file():
+            text = (root / rel).read_bytes().decode("utf-8", "replace")
+            found += machine_names(text, rel, names)
+    if found:
+        return Result(
+            "S3-names", "FAIL", "machine names or home paths: " + _short(", ".join(found))
+        )
+    return Result("S3-names", "PASS", f"{len(files)} files: no home path, no name of this machine")
 
 
 def check_s4(root: Path) -> Result:
@@ -420,7 +501,7 @@ def check_s4(root: Path) -> Result:
     return Result("S4", "PASS", "no biometric files tracked; data/ ignored")
 
 
-def check_s5(data_dir: Path, on_pi: bool | None = None) -> Result:
+def check_s5(data_dir: Path, on_pi: bool | None = None, keys_dir: Path | None = None) -> Result:
     if on_pi is None:
         on_pi = _is_raspberry_pi()
     if not on_pi or os.name != "posix":
@@ -432,13 +513,37 @@ def check_s5(data_dir: Path, on_pi: bool | None = None) -> Result:
             f"{redact_home(str(data_dir))} missing (create it, see docs/setup-pi.md)",
         )
     bad = bad_permissions(data_dir)
+    if keys_dir is not None:
+        if not keys_dir.is_dir():
+            return Result("S5", "FAIL", f"{redact_home(str(keys_dir))} missing (run init-keys)")
+        bad += bad_permissions(keys_dir)
     if bad:
         return Result("S5", "FAIL", _short(redact_home("; ".join(bad))))
-    return Result(
-        "S5",
-        "PASS",
-        f"{redact_home(str(data_dir))}: dirs 0700, files 0600 (modes only; owner not checked)",
-    )
+    checked = " + ".join(redact_home(str(d)) for d in (data_dir, keys_dir) if d is not None)
+    return Result("S5", "PASS", f"{checked}: dirs 0700, files 0600, owned by this user")
+
+
+def check_swap() -> Result:
+    if not _is_raspberry_pi():
+        return Result("S5-swap", "N/A", "swap: Pi only")
+    try:
+        swaps = Path("/proc/swaps").read_text(encoding="utf-8")
+        backing = {
+            p.parent.name: p.read_text(encoding="utf-8").strip()
+            for p in Path("/sys/block").glob("zram*/backing_dev")
+        }
+    except OSError as exc:
+        return Result("S5-swap", "FAIL", f"cannot read the swap state: {exc}")
+    problems = swap_problems(swaps, backing)
+    if problems:
+        return Result(
+            "S5-swap",
+            "FAIL",
+            "memory with eye frames can reach the SD card unencrypted: "
+            + "; ".join(problems)
+            + " (fix: docs/todo-for-user.md, ISSUE-075)",
+        )
+    return Result("S5-swap", "PASS", "no swap, or compressed RAM only: nothing reaches the card")
 
 
 def check_s6(allowed: set[int]) -> Result:
@@ -448,7 +553,12 @@ def check_s6(allowed: set[int]) -> Result:
     if ss is None:
         return Result("S6", "FAIL", "ss not found")
     out = _run([ss, "-tlnH"], Path("/"))
-    return evaluate_ports(out.returncode, out.stdout, allowed)
+    result = evaluate_ports(out.returncode, out.stdout, allowed)
+    # UDP is reported, not judged: mDNS and DHCP of the system listen there (ISSUE-073).
+    udp = _run([ss, "-ulnH"], Path("/"))
+    ports = sorted({p for h, p in parse_listening(udp.stdout) if h not in LOOPBACK})
+    text = str(ports) if udp.returncode == 0 else "unknown (ss failed)"
+    return Result(result.check, result.status, f"{result.detail}; UDP, not judged: {text}")
 
 
 def evaluate_ports(returncode: int, output: str, allowed: set[int]) -> Result:
@@ -600,13 +710,14 @@ def extra_preview_port(root: Path) -> Result:
         return Result(
             check, "FAIL", _short(f"preview did not start (exit {proc.returncode}): {last}")
         )
+    if proc.returncode != 0:
+        return Result(check, "FAIL", f"preview run ended with exit {proc.returncode}")
     if listening != [address[0]]:
         return Result(check, "FAIL", f"port {address[1]} listens on {listening}, not {address[0]}")
     return Result(
         check,
         "PASS",
-        f"preview listened only on {address[0]}:{address[1]} (shipped config); "
-        f"process exit {proc.returncode}",
+        f"preview listened only on {address[0]}:{address[1]} (shipped config); process exit 0",
     )
 
 
@@ -616,6 +727,8 @@ def extra_tests(root: Path, check: str, what: str, nodes: list[str]) -> Result:
     # Sprint 9 review: all tests skipped (e.g. cv2 missing) exits 0 but checks nothing.
     passed = re.search(r"\b(\d+) passed\b", summary)
     status = "PASS" if out.returncode == 0 and passed and int(passed.group(1)) > 0 else "FAIL"
+    if status == "PASS" and re.search(r"\b[1-9]\d* skipped\b", summary):
+        status = "PARTIAL"  # a skipped test shows nothing (e.g. SIGTERM on Windows)
     return Result(check, status, _short(f"{what}: {summary}"))
 
 
@@ -646,7 +759,7 @@ def check_s9(root: Path) -> Result:
         if rel not in LOG_EXEMPT:
             found += log_calls(text, rel)
     if found:
-        return Result("S9", "INFO", "review for images/templates/names: " + ", ".join(found))
+        return Result("S9", "FAIL", "output outside the event schema: " + ", ".join(found))
     return Result(
         "S9",
         "PASS",
@@ -716,7 +829,8 @@ def extra_stray_keys(home: Path) -> Result:
         for name in filenames:
             path = Path(dirpath) / name
             try:
-                if path.is_symlink() or path.stat().st_size > 64_000:
+                info = path.lstat()  # regular files only: opening a named pipe waits for ever
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 64_000:
                     continue
                 head = path.read_bytes()[:4096]
             except OSError:
@@ -748,6 +862,27 @@ def configured_data_dir(root: Path) -> Path:
     return Path(str(_gate_config(root).get("data_dir", DEFAULT_DATA_DIR))).expanduser()
 
 
+def configured_keys_dir(root: Path) -> Path:
+    """Keys folder for S5 (``keys_dir`` of the shipped config)."""
+    path = root / "config" / "iriskey.yaml"
+    data = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+    return Path(str(data.get("keys_dir", "~/.config/iriskey"))).expanduser()
+
+
+SPRINT5_EXTRAS = {
+    "X5-modules": (
+        "modules only by name from the allow-list; crafted payloads refused; event files 0600",
+        ["tests/unit/test_modules.py", "tests/unit/test_events.py"],
+    ),
+}
+SPRINT7_EXTRAS = {
+    "X7-encrypted": (
+        "recordings sealed; moved, changed or cut files refused",
+        ["tests/unit/test_encryption_at_rest.py", "tests/unit/test_sealed.py"],
+    ),
+    "X7-preview-login": ("preview viewers must log in", ["tests/unit/test_preview_auth.py"]),
+    "X7-delete": ("one subject's data can be deleted", ["tests/unit/test_subject_data.py"]),
+}
 IR_TESTS = "tests/unit/test_ir_interlock.py"
 SPRINT8_EXTRAS = {
     "X8-ir-limits": (
@@ -756,6 +891,8 @@ SPRINT8_EXTRAS = {
             f"{IR_TESTS}::test_a_pulse_longer_than_max_on_or_malformed_is_refused",
             f"{IR_TESTS}::test_rest_between_pulses_and_duty_cycle_are_enforced",
             f"{IR_TESTS}::test_the_session_cap_limits_the_total_on_time",
+            f"{IR_TESTS}::test_rebuilding_the_interlock_does_not_reset_the_rest_time_or_the_duty",
+            f"{IR_TESTS}::test_rebuilding_the_interlock_does_not_reset_the_session_time",
             f"{IR_TESTS}::test_only_the_arming_thread_may_pulse_or_keep_ir_alive",
             f"{IR_TESTS}::test_the_deadline_switches_off_without_any_call",
             f"{IR_TESTS}::test_a_missing_heartbeat_switches_off_early",
@@ -905,8 +1042,10 @@ SPRINT12_EXTRAS = {
         ],
     ),
     "X12-abuse-replay": (
-        "replay abuse: no light reflex (print/screen) refused, wrong person no match",
+        "replay abuse: no light reflex, wrong person, print swapped for a live person, lost frames",
         [
+            f"{FLOW_TESTS}::test_a_print_followed_by_another_live_eye_never_matches",
+            f"{FLOW_TESTS}::test_frames_lost_by_the_sensor_invalidate_the_attempt",
             f"{FLOW_TESTS}::test_no_light_reflex_is_refused_even_for_the_right_iris",
             f"{FLOW_TESTS}::test_a_live_impostor_does_not_match",
             f"{FLOW_TESTS}::test_without_a_calibration_nothing_matches",
@@ -996,63 +1135,80 @@ def extra_safety_docs(root: Path) -> Result:
     )
 
 
+EXTRAS: dict[int, dict[str, tuple[str, list[str]]]] = {
+    2: SPRINT2_EXTRAS,
+    5: SPRINT5_EXTRAS,
+    7: SPRINT7_EXTRAS,
+    8: SPRINT8_EXTRAS,
+    9: SPRINT9_EXTRAS,
+    10: SPRINT10_EXTRAS,
+    11: SPRINT11_EXTRAS,
+    12: SPRINT12_EXTRAS,
+    13: SPRINT13_EXTRAS,
+}
+
+
+def extra_network(root: Path) -> Result:
+    """Pi only (P5 gate): the running platform opens no socket but the preview."""
+    if not _is_raspberry_pi():
+        return Result("X7-network", "N/A", "sockets of the running platform: Pi only")
+    script = str(root / "scripts" / "network_check.py")
+    out = _run([sys.executable, script, "--seconds", "8", "--", "--preview"], root, 120)
+    last = (out.stdout.strip().splitlines() or out.stderr.strip().splitlines() or ["no output"])[-1]
+    status = "PASS" if out.returncode == 0 else "FAIL"
+    return Result("X7-network", status, _short(last))
+
+
+def sprint_extras(root: Path, sprint: int) -> list[Result]:
+    """The extras of one sprint; the final gate (13) runs those of every sprint. Sprints
+    3, 4 and 6 have none of their own that a script can run (docs/PLAN.md)."""
+
+    def on(*sprints: int) -> bool:
+        return sprint in (*sprints, 13)
+
+    results = [
+        extra_tests(root, check, what, nodes)
+        for number, extras in EXTRAS.items()
+        if on(number)
+        for check, (what, nodes) in extras.items()
+    ]
+    if on(0):
+        results += [extra_ssh_password(), extra_stray_keys(Path.home())]
+    if on(1):
+        results.append(Result("X1-config", "INFO", "config path traversal: covered by S7"))
+    if on(2):
+        results.append(extra_preview_port(root))  # A13: loopback only (Pi)
+    if on(7):
+        results.append(extra_network(root))
+    if on(8):
+        results.append(extra_safety_docs(root))
+    if on(9):
+        results.append(extra_print_and_screen_tests())
+    if on(12):
+        results.append(extra_abuse_hardware())
+    if on(13):
+        results.append(extra_hardening_docs(root))
+    if on(1, 2, 8, 11, 12):
+        results.append(extra_no_process_kills(root))
+    return results
+
+
 def run_gate(root: Path, sprint: int | None, skip_tests: bool, data_dir: Path) -> list[Result]:
     results = [
         check_s1(root),
         check_s2(root),
         check_s3(root),
+        check_names(root),
         check_s4(root),
-        check_s5(data_dir),
+        check_s5(data_dir, keys_dir=configured_keys_dir(root)),
+        check_swap(),
         check_s6(_allowed_ports(root)),
         check_s7(root),
         check_s8(root),
         check_s9(root),
     ]
-    if sprint == 0:
-        results += [extra_ssh_password(), extra_stray_keys(Path.home())]
-    if sprint == 1:
-        s7 = results[6]
-        results += [
-            Result("X1-config", s7.status, f"config path traversal: covered by S7 ({s7.detail})"),
-            extra_no_process_kills(root),
-        ]
-    if sprint == 2:
-        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT2_EXTRAS.items()]
-        results.append(extra_preview_port(root))
-        results.append(extra_no_process_kills(root))  # the supervisor signals no process
-    if sprint == 8:
-        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT8_EXTRAS.items()]
-        results.append(extra_safety_docs(root))
-        results.append(extra_no_process_kills(root))  # the interlock signals no process
-    if sprint == 13:
-        # Final gate: every earlier sprint's extras run again.
-        for extras in (
-            SPRINT2_EXTRAS,
-            SPRINT8_EXTRAS,
-            SPRINT9_EXTRAS,
-            SPRINT10_EXTRAS,
-            SPRINT11_EXTRAS,
-            SPRINT12_EXTRAS,
-            SPRINT13_EXTRAS,
-        ):
-            results += [extra_tests(root, c, w, n) for c, (w, n) in extras.items()]
-        results.append(extra_preview_port(root))  # A13: loopback only (Pi)
-        results += [extra_ssh_password(), extra_stray_keys(Path.home())]
-        results.append(extra_safety_docs(root))
-        results.append(extra_hardening_docs(root))
-        results.append(extra_no_process_kills(root))
-    if sprint == 12:
-        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT12_EXTRAS.items()]
-        results.append(extra_abuse_hardware())
-        results.append(extra_no_process_kills(root))
-    if sprint == 11:
-        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT11_EXTRAS.items()]
-        results.append(extra_no_process_kills(root))
-    if sprint == 10:
-        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT10_EXTRAS.items()]
-    if sprint == 9:
-        results += [extra_tests(root, c, w, n) for c, (w, n) in SPRINT9_EXTRAS.items()]
-        results.append(extra_print_and_screen_tests())
+    if sprint is not None:
+        results += sprint_extras(root, sprint)
     if not skip_tests:
         results.append(check_tests(root))
     return results

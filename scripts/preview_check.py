@@ -200,25 +200,33 @@ def watch(host: str, port: int, seconds: float, token: bytes | None = None) -> d
     return summary
 
 
+def judge(
+    summary: dict[str, object], *, min_seconds: float, min_fps: float, max_stall: float
+) -> bool:
+    """Did the viewer get a real stream? (ISSUE-074: a frozen one passed.)"""
+    s = summary
+    whole = not s["closed_early"] or float(s["seconds"]) >= min_seconds  # type: ignore[arg-type]
+    clean = not (s["sync_errors"] or s["cc_errors"] or s["table_errors"])
+    fps = s["fps"]
+    moving = isinstance(fps, int | float) and fps >= min_fps
+    return bool(whole and clean and s["frames"] and moving and s["max_stall_s"] <= max_stall)  # type: ignore[operator]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", required=True)
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--seconds", type=float, default=60.0, help="read at most this long")
     parser.add_argument("--min-seconds", type=float, help="pass if the stream lasted this long")
+    parser.add_argument("--min-fps", type=float, default=10.0)
+    parser.add_argument("--max-stall", type=float, default=3.0, help="longest pause, seconds")
     parser.add_argument("--token-file", type=Path, default=Path("~/.config/iriskey/preview.token"))
     args = parser.parse_args(argv)
     minimum = args.seconds if args.min_seconds is None else args.min_seconds
     summary = watch(args.host, args.port, args.seconds, token=load_secret_file(args.token_file))
     summary["min_seconds"] = minimum
     print(json.dumps(summary))
-    ok = (
-        (not summary["closed_early"] or summary["seconds"] >= minimum)
-        and summary["sync_errors"] == 0
-        and summary["cc_errors"] == 0
-        and summary["table_errors"] == 0
-        and summary["frames"]
-    )
+    ok = judge(summary, min_seconds=minimum, min_fps=args.min_fps, max_stall=args.max_stall)
     return 0 if ok else 1
 
 

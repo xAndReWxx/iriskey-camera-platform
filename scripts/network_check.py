@@ -58,6 +58,25 @@ def judge(listening: set[str], peers: set[str], preview: str | None) -> list[str
     return problems
 
 
+def verdict(
+    listening: set[str],
+    peers: set[str],
+    preview: str | None,
+    samples: int,
+    ss_failures: int,
+    code: int,
+) -> list[str]:
+    """``judge`` plus: did this check see anything at all? (ISSUE-074)"""
+    problems = judge(listening, peers, preview)
+    if samples == 0 or ss_failures:
+        problems.append(f"ss gave no answer {ss_failures} times in {samples} samples")
+    if preview is not None and preview not in listening:
+        problems.append("the preview was never seen")
+    if code != 0:
+        problems.append(f"the platform ended with exit {code}")
+    return problems
+
+
 def _global(extra: list[str]) -> list[str]:
     """``--config FILE`` goes before the command."""
     i = extra.index("--config") if "--config" in extra else -1
@@ -89,13 +108,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     listening: set[str] = set()
     peers: set[str] = set()
-    samples = 0
+    samples = ss_failures = 0
     try:
         while child.poll() is None:
             out = subprocess.run(  # noqa: S603 - fixed tool
                 [ss, "-tuanpH"], capture_output=True, text=True, check=False
-            ).stdout
-            got_l, got_p = parse_ss(out, child.pid)
+            )
+            ss_failures += out.returncode != 0
+            got_l, got_p = parse_ss(out.stdout, child.pid)
             listening |= got_l
             peers |= got_p
             samples += 1
@@ -104,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         if child.poll() is None:
             child.terminate()
         code = child.wait(30)
-    problems = judge(listening, peers, preview)
+    problems = verdict(listening, peers, preview, samples, ss_failures, code)
     print(
         json.dumps(
             {
@@ -115,11 +135,11 @@ def main(argv: list[str] | None = None) -> int:
                 "peers": sorted(peers),
                 "preview": preview,
                 "problems": problems,
-                "pass": not problems and code == 0 and samples > 0,
+                "pass": not problems,
             }
         )
     )
-    return 0 if not problems and code == 0 else 1
+    return 0 if not problems else 1
 
 
 if __name__ == "__main__":

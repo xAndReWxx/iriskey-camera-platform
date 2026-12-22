@@ -23,6 +23,7 @@ def _load() -> ModuleType:
 
 
 gate = _load()
+ROOT = Path(__file__).resolve().parents[2]
 
 
 # --- S4: biometric / recorded files tracked by git ---------------------------
@@ -379,5 +380,130 @@ def test_an_extra_whose_tests_are_all_skipped_fails(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(gate, "_run", lambda *a, **k: Out("3 skipped in 0.1s\n"))
     assert gate.extra_tests(Path("."), "X", "what", ["t"]).status == "FAIL"
+    # ISSUE-073: this said PASS; a skipped test proves nothing, so it is only PARTIAL.
     monkeypatch.setattr(gate, "_run", lambda *a, **k: Out("2 passed, 1 skipped in 0.1s\n"))
+    assert gate.extra_tests(Path("."), "X", "what", ["t"]).status == "PARTIAL"
+    monkeypatch.setattr(gate, "_run", lambda *a, **k: Out("2 passed in 0.1s\n"))
     assert gate.extra_tests(Path("."), "X", "what", ["t"]).status == "PASS"
+
+
+# --- ISSUE-073: holes in the gate found by the full audit --------------------------------
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "docs/tpl-1.iktpl", "burst/frames.y", "burst/frames.jsonl", "clip.ts", "tests/data.key",
+        "x/preview.token", "a.pem", "docs/still.pgm",
+    ],
+)  # fmt: skip
+def test_our_own_recording_template_and_key_files_are_forbidden(path: str) -> None:
+    assert gate.forbidden_tracked([path]) == [path]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from yaml import load\nload(x)\n",
+        "from yaml import unsafe_load as u\n",
+        "import os\nos.system('ls')\n",
+        "import os\nos.popen('ls')\n",
+        "import numpy as np\nnp.load(p, allow_pickle=True)\n",
+    ],
+)
+def test_more_unsafe_calls_are_flagged(source: str) -> None:
+    assert gate.unsafe_calls(source, "x.py")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "LOG.info(x)",
+        "self._logger.warning(x)",
+        "logging.getLogger(__name__).error(x)",
+        "sys.stdout.buffer.write(x)",
+    ],
+)
+def test_more_log_calls_are_found(source: str) -> None:
+    assert len(gate.log_calls(source, "x.py")) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX named pipes")
+def test_the_key_search_does_not_wait_for_a_named_pipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """lgpio leaves ``.lgd-nfy0`` (a named pipe) behind: opening it blocks for ever."""
+    monkeypatch.setattr(gate, "_is_raspberry_pi", lambda: True)
+    os.mkfifo(tmp_path / ".lgd-nfy0")
+    assert gate.extra_stray_keys(tmp_path).status == "PASS"
+
+
+def test_only_regular_files_are_searched_for_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate, "_is_raspberry_pi", lambda: True)
+    (tmp_path / "id_old").write_text("-----BEGIN OPENSSH " + "PRIVATE KEY-----\n", "utf-8")
+    assert gate.extra_stray_keys(tmp_path).status == "FAIL"
+    monkeypatch.setattr(gate.stat, "S_ISREG", lambda mode: False)
+    assert gate.extra_stray_keys(tmp_path).status == "PASS"  # never opened
+
+
+@pytest.mark.parametrize("space", ["", " ", "  "])
+@pytest.mark.parametrize(
+    "words",
+    ["allowlist secret", "whitelist secret", "allowlist nextline secret", "Whitelist-secret"],
+)
+def test_every_spelling_of_the_silencing_comment_is_found(space: str, words: str) -> None:
+    assert gate.SECRET_PRAGMA.search("x = 1  # pragma" + ":" + space + words)
+    assert not gate.SECRET_PRAGMA.search("# pragma: no cover")
+
+
+SWAPS = "Filename\tType\tSize\tUsed\tPriority\n"
+
+
+@pytest.mark.parametrize(
+    ("swaps", "backing", "problem"),
+    [
+        (SWAPS, {}, ""),
+        (SWAPS + "/dev/zram0 partition 2097148 0 100\n", {"zram0": "none"}, ""),
+        (SWAPS + "/dev/zram0 partition 2097148 0 100\n", {"zram0": "/dev/loop0"}, "zram0"),
+        (SWAPS + "/var/swap file 102396 0 -2\n", {}, "/var/swap"),
+    ],
+)
+def test_swap_that_can_reach_the_card_is_found(swaps: str, backing: dict, problem: str) -> None:
+    found = gate.swap_problems(swaps, backing)
+    assert bool(found) == bool(problem) and problem in " ".join(found)
+
+
+def test_machine_names_are_found_and_not_repeated() -> None:
+    text = "ok\nssh someuser@box-7.local\npath /home/someuser/x\nC:" + "\\Users\\other\\y\n"
+    hits = gate.machine_names(text, "a.md", {"someuser", "box-7"})
+    assert hits == ["a.md:2", "a.md:3", "a.md:4"]
+    assert gate.machine_names("/home/<user>/x, ~/data, someuserx", "a.md", {"someuser"}) == []
+
+
+def test_the_final_gate_repeats_the_extras_of_every_sprint(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[str] = []
+
+    def fake(root: Path, check: str, what: str, nodes: list[str]) -> object:
+        ran.append(check)
+        return gate.Result(check, "PASS", what)
+
+    monkeypatch.setattr(gate, "extra_tests", fake)
+    results = gate.sprint_extras(ROOT, 13)
+    names = {r.check for r in results}
+    for sprint in range(13):
+        assert {r.check for r in gate.sprint_extras(ROOT, sprint)} <= names, sprint
+    assert {"X5-modules", "X7-encrypted", "X7-network", "X9-print-screen", "X12-abuse-hw"} <= names
+
+
+def test_every_extra_names_existing_tests() -> None:
+    import ast
+
+    for extras in gate.EXTRAS.values():
+        for check, (_what, nodes) in extras.items():
+            for node in nodes:
+                path, _, name = node.partition("::")
+                tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+                functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+                assert not name or name in functions, f"{check}: {node}"

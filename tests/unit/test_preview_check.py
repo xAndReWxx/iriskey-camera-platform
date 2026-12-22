@@ -126,3 +126,16 @@ def test_a_short_table_is_counted_not_a_crash() -> None:
     stats = pc.TsStats()
     stats.feed(_packet(0, 0, bytes([0, 0x00, 0xB0, 0x40]), pusi=True))  # claims 64 bytes
     assert stats.table_errors == 1 and stats.video_pid is None
+
+
+def test_a_frozen_or_slow_stream_does_not_pass() -> None:
+    """ISSUE-074: the stall and the frame rate were printed but never judged."""
+    good = {
+        "closed_early": False, "seconds": 60.0, "sync_errors": 0, "cc_errors": 0,
+        "table_errors": 0, "frames": 1800, "fps": 30.0, "max_stall_s": 0.2,
+    }  # fmt: skip
+    limits = {"min_seconds": 60.0, "min_fps": 10.0, "max_stall": 3.0}
+    assert pc.judge(good, **limits)
+    for change in ({"max_stall_s": 30.0}, {"fps": 1.0}, {"fps": None}, {"frames": 0},
+                   {"cc_errors": 1}, {"closed_early": True, "seconds": 5.0}):  # fmt: skip
+        assert not pc.judge({**good, **change}, **limits), change

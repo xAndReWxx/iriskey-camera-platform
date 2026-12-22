@@ -20,6 +20,38 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-075 — Eye frames in memory can reach the SD card unencrypted through swap
+- Date: 2026-12-22 · Sprint/Task: full audit (F-03) · Severity: high · Status: **open, needs the user** (`sudo`, reboot); the gate now reports it
+- Symptom: `/sys/block/zram0/backing_dev` on the Pi is `/dev/loop0`, which is the file `/var/swap` on the SD card. A system timer writes idle memory pages there 3 hours after boot and then every 24 hours. ISSUE-050 looked only at `/proc/swaps`, saw zram, and concluded "never the card". That was wrong.
+- Root cause: Raspberry Pi OS Trixie sets up zram **with a write-back file** by default. `MemorySwapMax=0` in the service file does not help: this kernel starts with the memory controller off (`cgroup_disable=memory`), so systemd cannot apply it.
+- Risk: raw frames, decrypted templates or the data key in plain text on the card, against A17. In the boot that was checked 0 pages had been written; earlier boots are unknown.
+- Fix / workaround: user step in `docs/todo-for-user.md` (compressed RAM only, no file). Until then do not run eye sessions longer than about 2.5 hours after a boot. New gate line `S5-swap`: it **fails** on the Pi until this is done.
+- Regression test: `tests/unit/test_sprint_gate.py::test_swap_that_can_reach_the_card_is_found`; the gate on the Pi
+- Evidence: physical (settings read on the Pi, nothing changed)
+
+### ISSUE-074 — Three acceptance scripts could pass without having seen anything
+- Date: 2026-12-22 · Sprint/Task: full audit (F-19, F-20, F-32) · Severity: medium · Status: fixed
+- Symptom (reading): `network_check.py` passed when `ss` failed or when the preview never appeared; `preview_check.py` printed the longest pause and the frame rate but never judged them, so a frozen stream passed; `recorder_acceptance.py` ignored an error in the last write, and `--keep` kept files whose key existed only in memory.
+- Fix / workaround: each condition now fails the check (`--max-stall 3`, `--min-fps 10` for the preview); `--keep` is gone.
+- Regression test: `tests/unit/test_network_check_script.py::test_nothing_seen_is_not_a_pass`, `tests/unit/test_preview_check.py::test_a_frozen_or_slow_stream_does_not_pass`; the recorder script needs the camera (no unit test)
+- Evidence: synthetic
+
+### ISSUE-073 — The sprint gate had holes, and one check never ended on the Pi
+- Date: 2026-12-22 · Sprint/Task: full audit (F-10) · Severity: high · Status: fixed
+- Symptom: X0-keys waited for ever on the Pi (25 minutes, then unblocked by hand). S4 passed with a tracked template (`.iktpl`), raw frames (`frames.y`), video (`.ts`), a key, or `é.npy`. S3 passed when the secret's line had `whitelist secret` or no space in the comment. S9 only reported INFO for a `print`. S6 did not mention UDP. The final gate did not repeat Sprints 3–7, and extras with skipped tests said PASS.
+- Root cause: X0-keys opened every small file in the home folder, also the named pipe `.lgd-nfy0` that the GPIO library leaves behind. S4 listed general file types but not our own. `git ls-files` quotes names that are not plain English letters, so they matched no rule.
+- Fix / workaround: regular files only; own formats and keys added to S4 and `.gitignore`; `git ls-files -z`; every spelling of the comment; S9 fails; UDP ports are listed; skipped tests give `PARTIAL`; S5 also checks the keys folder and the owner; X2-preview-port needs exit 0. New lines: `S3-names` (no user, host or home path in the public repo), `S5-swap` (ISSUE-075), X5-modules, X7-encrypted, X7-preview-login, X7-delete, X7-network. The final gate now runs the extras of every sprint from one table.
+- Regression test: `tests/unit/test_sprint_gate.py` (section ISSUE-073), `tests/security/test_gate_planted.py` (last section)
+- Evidence: synthetic; the hang was seen on the Pi
+
+### ISSUE-072 — Eight safety and matching rules could be removed without any test failing
+- Date: 2026-12-22 · Sprint/Task: full audit (F-09, F-26) · Severity: high · Status: fixed
+- Symptom: 9 rules were switched off one at a time in scratch copies; 8 changes passed the tests that claim to cover them: liveness coverage, velocity and shortest latency; pupil tracking up to the flash; the iris centre in the normaliser; the glint mask; `MIN_BITS`; the bootstrap over people.
+- Root cause: the tests came from the same author and the same model as the code. Most checked only that good input passes, or that one bad input fails several rules at once.
+- Fix / workaround: one test per rule in which only that rule can refuse; an independent eye generator (ISSUE-071). Repeated with 15 changes (also the new rules of ISSUE-069 and ISSUE-070): all 15 are noticed. Found on the way: a perfectly flat pupil curve was reported as `invalid` instead of `not_live` (refused either way); fixed.
+- Regression test: `tests/unit/test_plr.py::test_each_liveness_rule_refuses_on_its_own`, `::test_a_pupil_that_does_not_move_at_all_is_not_live`; `tests/unit/test_iris_offset.py`; `tests/unit/test_biometric_eval.py` (three `test_the_interval_grows_…`); `tests/replay/test_verify_flow.py`
+- Evidence: synthetic
+
 ### ISSUE-071 — The iris circle was wrong when the pupil is not in the middle of the iris
 - Date: 2026-12-22 · Sprint/Task: full audit (F-08) · Severity: high · Status: fixed on synthetic eyes
 - Symptom: with a 2.5 mm pupil 0.8 mm off-centre the iris centre was up to 10 px and the radius 8 px off; the genuine distance rose from −0.02 to 0.32 (impostors start at 0.42). No test saw it: the synthetic eye was always concentric and drawn with the formula the normaliser undoes.

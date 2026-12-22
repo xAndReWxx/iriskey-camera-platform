@@ -46,3 +46,14 @@ def test_a_connection_off_the_pi_fails_with_a_loopback_preview() -> None:
 
 def test_another_listener_fails() -> None:
     assert nc.judge({"127.0.0.1:8090", "0.0.0.0:9000"}, set(), "127.0.0.1:8090")
+
+
+def test_nothing_seen_is_not_a_pass() -> None:
+    """ISSUE-074: a failing ``ss``, or a preview that was never seen, printed pass."""
+    good = {"listening": {"127.0.0.1:8090"}, "peers": set(), "preview": "127.0.0.1:8090"}
+    assert nc.verdict(**good, samples=5, ss_failures=0, code=0) == []
+    assert nc.verdict(**good, samples=5, ss_failures=1, code=0)
+    assert nc.verdict(**good, samples=0, ss_failures=0, code=0)
+    assert nc.verdict(**good, samples=5, ss_failures=0, code=3)
+    never = {**good, "listening": set()}
+    assert nc.verdict(**never, samples=5, ss_failures=0, code=0) == ["the preview was never seen"]
