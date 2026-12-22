@@ -13,6 +13,9 @@ with capture, quality and liveness is Sprint 12, P9-T1). Decisions: A26, A27.
 - ``ThresholdSpec``: the threshold with what it is valid for (code format, matcher
   version) and where it came from (target FMR, n, report). ``verify`` refuses a spec of
   another format or matcher, or one whose FMR target the evaluation could not show.
+- Every template searched adds risk (ISSUE-070): ``verify`` refuses more templates per
+  person than the evaluation compared, ``identify`` a gallery whose summed risk is over
+  ``MAX_FALSE_IDENTIFICATION``. A 1:1 threshold is far too loose for a 1:N search.
 - ``verify_attempt`` (Sprint 11, P8 gate): a match is **refused** (``no_decision``,
   reason ``liveness`` or ``quality``) unless the attempt passed iris quality **and** PLR
   liveness; a skipped liveness check is a failed one.
@@ -35,6 +38,7 @@ from iriskey.vision.iris.template import TemplateFormatError, from_payload, to_p
 from iriskey.vision.liveness import LivenessResult
 
 DECISIONS = ("match", "no_match", "no_decision")
+MAX_FALSE_IDENTIFICATION = 0.01  # per 1:N search, over the whole gallery (A32)
 _ENROL_LOCK = threading.Lock()
 
 
@@ -65,10 +69,27 @@ class ThresholdSpec:
             raise ValueError("target_fmr must be in (0, 1)")
         if self.subjects < 3 or self.genuine < 2 or self.impostor < 2:
             raise ValueError("a threshold needs an evaluation with n stated")
-        if self.target_fmr < 3.0 / self.impostor:
-            raise ValueError("target FMR below 3/n impostor comparisons: not shown by the data")
+        if not 1.0 - 0.05 ** (1.0 / self.pairs) <= self.target_fmr:  # zero errors, 95 %
+            raise ValueError("target FMR not shown by this many pairs of people (about 3/n)")
         if not re.fullmatch(r"docs/reports/[\w.-]+\.md", self.report):
             raise ValueError("a threshold must name its report in docs/reports/")
+
+    @property
+    def pairs(self) -> int:
+        """Independent impostor trials: pairs of people, never comparisons (ISSUE-070)."""
+        return min(self.impostor, self.subjects * (self.subjects - 1) // 2)
+
+    @property
+    def templates_per_person(self) -> int:
+        """Comparisons behind each pair in the evaluation: ``target_fmr`` holds for a
+        search over at most this many templates of one person."""
+        return max(1, self.impostor // self.pairs)
+
+    def false_match_bound(self, templates: Iterable[int]) -> float:
+        """Upper bound of a false match in a search over people with these template
+        counts (sum of the single risks)."""
+        per = self.templates_per_person
+        return self.target_fmr * sum(math.ceil(n / per) for n in templates)
 
 
 @dataclass(frozen=True)
@@ -77,7 +98,8 @@ class VerifyResult:
     best_hd: float | None  # for the caller (and tests); never in events
     bits: int | None  # common bits at the best shift
     templates: int
-    reason: str = ""  # no_decision: no_templates|gallery_error|too_few_bits|quality|liveness
+    reason: str = ""  # no_decision: no_templates|gallery_error|too_many_templates|
+    # too_few_bits|quality|liveness
 
     def __post_init__(self) -> None:
         if self.decision not in DECISIONS:
@@ -153,10 +175,19 @@ class Gallery:
             return VerifyResult("no_decision", None, None, 0, "no_templates")
         if entry.error:
             return VerifyResult("no_decision", None, None, len(entry.codes), "gallery_error")
+        if len(entry.codes) > spec.templates_per_person:
+            return VerifyResult("no_decision", None, None, len(entry.codes), "too_many_templates")
         return _best(Probe(probe), entry.codes, spec)
 
     def identify(self, probe: IrisCode, spec: ThresholdSpec) -> IdentifyResult:
         _check_spec(spec, probe)
+        usable = [len(e.codes) for e in self._subjects.values() if not e.error]
+        bound = spec.false_match_bound(usable)
+        if bound > MAX_FALSE_IDENTIFICATION:
+            raise ValueError(
+                f"threshold not valid for this gallery: up to {bound:.0%} false identification "
+                f"({len(usable)} people), allowed {MAX_FALSE_IDENTIFICATION:.0%}"
+            )
         rotated = Probe(probe)
         best_subject, best_hd, skipped = None, None, 0
         for name, entry in sorted(self._subjects.items()):

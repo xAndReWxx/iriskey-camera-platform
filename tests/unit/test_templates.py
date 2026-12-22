@@ -47,6 +47,10 @@ from iriskey.vision.iris.template import (  # noqa: E402
 THRESHOLD = ThresholdSpec(  # synthetic-only test value; the real one comes from P7-T7 (A26)
     0.32, CODE_FORMAT, MATCHER_VERSION, 0.05, 20, 60, 1710, "docs/reports/test.md"
 )
+# A search needs a far lower FMR than a 1:1 check (ISSUE-070): THRESHOLD's 5 % is refused.
+SEARCH = ThresholdSpec(
+    0.32, CODE_FORMAT, MATCHER_VERSION, 0.002, 100, 300, 44_550, "docs/reports/test.md"
+)
 _CODES: dict[tuple[int, int], IrisCode] = {}
 
 
@@ -222,9 +226,9 @@ def test_verify_and_identify_on_synthetic_irises(data: DataDir) -> None:
     assert genuine.decision == "match" and genuine.best_hd < 0.25 and genuine.templates == 1
     impostor = verify(stores["s001"], _code(11, 1), THRESHOLD)
     assert impostor.decision == "no_match" and impostor.best_hd > 0.38
-    who = identify(stores.values(), _code(12, 1), THRESHOLD)
+    who = identify(stores.values(), _code(12, 1), SEARCH)
     assert who.subject == "s003"
-    nobody = identify(stores.values(), _code(40), THRESHOLD)
+    nobody = identify(stores.values(), _code(40), SEARCH)
     assert nobody.subject is None
     empty = verify(_store(data, "s009"), _code(11), THRESHOLD)
     assert empty.decision == "no_decision" and empty.best_hd is None
@@ -238,6 +242,7 @@ def test_verify_and_identify_on_synthetic_irises(data: DataDir) -> None:
         {"threshold": True},
         {"target_fmr": 0.0},
         {"target_fmr": 0.001},  # < 3/1710: the data cannot show it
+        {"target_fmr": 0.01},  # 1710 comparisons, but only 190 pairs of people (ISSUE-070)
         {"subjects": 2},
         {"report": "elsewhere.md"},
     ],
@@ -368,7 +373,7 @@ def test_identify_skips_a_damaged_subject_and_says_so(data: DataDir) -> None:
     path.write_bytes(path.read_bytes()[:-20])
     gallery = Gallery([good, bad])
     assert gallery.errors == {"damaged": 1}
-    who = gallery.identify(_code(30, 1), THRESHOLD)
+    who = gallery.identify(_code(30, 1), SEARCH)
     assert who.subject == "s001" and who.skipped_subjects == 1
     assert gallery.verify("s002", _code(31, 1), THRESHOLD).reason == "gallery_error"
     assert set(who.event_fields()) == {"identified", "skipped"}
@@ -476,11 +481,57 @@ def test_identify_has_the_same_liveness_gate(data: DataDir) -> None:
     store = _store(data)
     enroll(store, _code(35), quality_passed=True)
     gallery = Gallery([store])
-    assert (
-        identify_attempt(gallery, Attempt(_code(35, 1), True, None, 5), THRESHOLD).subject is None
-    )
+    assert identify_attempt(gallery, Attempt(_code(35, 1), True, None, 5), SEARCH).subject is None
     forged = Attempt(_code(35, 1), True, LivenessResult("live", (), (0, 10)), 5)
-    assert identify_attempt(gallery, forged, THRESHOLD).subject is None
+    assert identify_attempt(gallery, forged, SEARCH).subject is None
     cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/t.md")
     good = Attempt(_code(35, 1), True, evaluate(_plr_features(), cal, (0, 10)), 5)
-    assert identify_attempt(gallery, good, THRESHOLD).subject == "s001"
+    assert identify_attempt(gallery, good, SEARCH).subject == "s001"
+
+
+# --- ISSUE-070: every template searched adds false-match risk ----------------------------
+
+
+def test_a_one_to_one_threshold_is_refused_for_a_search(data: DataDir) -> None:
+    stores = [_store(data, s) for s in ("s001", "s002")]
+    for i, store in enumerate(stores):
+        enroll(store, _code(10 + i), quality_passed=True)
+    gallery = Gallery(stores)
+    with pytest.raises(ValueError, match="not valid for this gallery"):
+        gallery.identify(_code(10, 1), THRESHOLD)
+    assert gallery.identify(_code(10, 1), SEARCH).subject == "s001"
+    # 0.002 per person: five people are 1 %, six are over the limit.
+    assert SEARCH.false_match_bound([5] * 5) == pytest.approx(0.01)
+    gallery._subjects = {f"s{k}": gallery._subjects["s001"] for k in range(6)}
+    with pytest.raises(ValueError, match="6 people"):
+        gallery.identify(_code(10, 1), SEARCH)
+
+
+def test_more_templates_than_the_evaluation_compared_are_refused(data: DataDir) -> None:
+    """The FMR was shown for at most 9 comparisons per pair of people, not for 10."""
+    store = _store(data, "s001")
+    assert THRESHOLD.pairs == 190 and THRESHOLD.templates_per_person == 9
+    for _ in range(9):
+        enroll(store, _code(10), quality_passed=True)
+    assert verify(store, _code(10, 1), THRESHOLD).decision == "match"
+    enroll(store, _code(10), quality_passed=True)
+    result = verify(store, _code(10, 1), THRESHOLD)
+    assert (result.decision, result.reason) == ("no_decision", "too_many_templates")
+
+
+def test_the_two_rules_of_the_evidence_agree() -> None:
+    """``app`` may not import ``bench`` (layering), so the bound exists twice."""
+    from iriskey.bench.biometric_eval import demonstrable
+
+    for people in (3, 20, 78, 200):
+        pairs = people * (people - 1) // 2
+        for target in (0.001, 0.0156, 0.0157, 0.02, 0.3, 0.7):
+            try:
+                ThresholdSpec(
+                    0.3, CODE_FORMAT, MATCHER_VERSION, target, people, 60, 9 * pairs,
+                    "docs/reports/t.md",
+                )  # fmt: skip
+                accepted = True
+            except ValueError:
+                accepted = False
+            assert accepted == demonstrable(target, pairs), (people, target)

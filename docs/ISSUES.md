@@ -20,6 +20,16 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-070 — The claimed false-match rate was not shown by the data
+- Date: 2026-12-22 · Sprint/Task: full audit (F-07) · Severity: high · Status: fixed (no real threshold exists yet)
+- Symptom: for a target FMR of 0.001 with 3000 impostor scores the tool accepted 3 false matches, although the 95 % upper bound is then 0.0026. In 2000 simulated evaluations the true rate was above the target in 41 %. `identify` used a one-to-one threshold for a whole gallery: at 0.001 and 5 templates each about 14 % false identification with 30 people, 78 % with 300 (calculated).
+- Root cause: (1) the rule of three (3/n) holds only for zero errors. (2) comparisons were counted as independent: 1710 comparisons of 20 people are 190 pairs. (3) every extra template and person adds risk, which nothing limited.
+- Fix / workaround: `claim_threshold` allows only as many false matches as an exact 95 % upper bound permits, counted in pairs of people; `threshold_at_fmr` stays as a description of the data. `ThresholdSpec` refuses a target that its pairs cannot show. `verify` refuses more templates per person than the evaluation compared (`too_many_templates`); `identify` refuses a gallery whose summed risk is over 1 % (A32, provisional).
+- Consequence: 20 people can show 1.6 % at best, 30 people 0.7 %, 78 people 0.1 %. With 30 enrolled people `identify` needs an evaluation with about 135 people.
+- Tests changed: `test_a_demonstrable_target_gives_a_threshold_with_intervals` and `test_a_small_synthetic_run` expected the old counting; three `identify` tests used a 5 % threshold for a search.
+- Regression test: `tests/unit/test_biometric_eval.py` (`test_the_upper_bound_matches_published_values`, `test_false_matches_make_a_low_claim_impossible_not_free`, `test_the_claim_is_wrong_in_at_most_one_of_twenty_evaluations`, `test_errors_are_counted_per_pair_of_people`); `tests/unit/test_templates.py` (`test_a_one_to_one_threshold_is_refused_for_a_search`, `test_more_templates_than_the_evaluation_compared_are_refused`, `test_the_two_rules_of_the_evidence_agree`)
+- Evidence: synthetic
+
 ### ISSUE-069 — A print of the enrolled eye, then another living person, was a `match`
 - Date: 2026-12-22 · Sprint/Task: full audit (F-05) · Severity: high · Status: fixed on synthetic replay (the random flash time of A29 is still open)
 - Symptom: a print of the enrolled eye until 0.3 s or 0.1 s before the flash, or 50 ms after it, then a living impostor: `live` and `match`. A hole of 0.3 s in the frames before the flash was accepted too. ISSUE-064 calls this attack fixed; its test only swaps at 0.6 s, before the baseline.

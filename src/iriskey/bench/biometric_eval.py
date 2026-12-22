@@ -7,10 +7,17 @@ threshold t a comparison is accepted when ``score <= t``.
   comparisons rejected. ``det_curve`` gives both over all useful thresholds.
 - ``eer``: the error rate where FMR = FNMR (linear interpolation between the two
   thresholds where the curves cross) and that threshold.
-- ``threshold_at_fmr``: the smallest-FNMR threshold whose FMR is at most a target.
-  ``demonstrable(target, n_impostor)``: an FMR target can be shown only when it is at
-  least 3/n (rule of three: with no false match in n trials the 95 % upper bound of
-  the FMR is about 3/n); below that no threshold may be reported.
+- ``threshold_at_fmr``: the point of the DET curve whose **observed** FMR is at most a
+  target. It describes the data; it is not a claim about other people.
+- ``claim_threshold`` (ISSUE-070): the threshold to **claim** an FMR with. It is the
+  largest one whose 95 % upper bound (``fmr_upper_bound``, exact binomial) is at most the
+  target. Trials are **pairs of people** (``pair_minima``), not comparisons: ten takes of
+  two people are one pair, and a pair counts as a false match if any of its comparisons
+  is accepted. The number of errors allowed depends only on n and the target, so taking
+  the threshold from the same scores keeps the 95 %. Pairs that share a person are still
+  related, so state the number of people too.
+- ``demonstrable(target, n)``: False if even zero errors in n trials cannot show the
+  target (about 3/n, the rule of three, which holds only for **zero** errors).
 - ``bootstrap_ci``: a **subject-level** bootstrap (resample subjects with replacement,
   keep every comparison between the chosen subjects, with multiplicity), because
   comparisons of one person are not independent. Gives a percentile interval for the
@@ -27,6 +34,7 @@ seed. Reports must state n (subjects, genuine, impostor) next to every number.
 
 from __future__ import annotations
 
+import functools
 import math
 from collections import defaultdict
 from collections.abc import Sequence
@@ -90,16 +98,115 @@ def eer(genuine: np.ndarray, impostor: np.ndarray) -> tuple[float, float]:
     return float(rate), float(thr)
 
 
-def demonstrable(target_fmr: float, n_impostor: int) -> bool:
-    """True if the data can show an FMR as low as ``target_fmr`` (>= 3/n)."""
-    return n_impostor > 0 and target_fmr >= 3.0 / n_impostor
+CONFIDENCE = 0.95
+
+
+def fmr_upper_bound(errors: int, trials: int, confidence: float = CONFIDENCE) -> float:
+    """Exact one-sided (Clopper-Pearson) upper bound of an error rate."""
+    if not 0 <= errors <= trials or trials < 1 or not 0 < confidence < 1:
+        raise ValueError("need 0 <= errors <= trials, trials >= 1, confidence in (0, 1)")
+    if errors == trials:
+        return 1.0
+    low, high = errors / trials, 1.0
+    for _ in range(60):  # P(at most `errors` | rate) falls with the rate
+        mid = (low + high) / 2
+        if _binomial_cdf(errors, trials, mid) > 1 - confidence:
+            low = mid
+        else:
+            high = mid
+    return high
+
+
+def _binomial_cdf(k: int, n: int, p: float) -> float:
+    if p >= 1.0:
+        return 0.0
+    if p <= 0.0:
+        return 1.0
+    logs = [
+        math.lgamma(n + 1)
+        - math.lgamma(j + 1)
+        - math.lgamma(n - j + 1)
+        + j * math.log(p)
+        + (n - j) * math.log1p(-p)
+        for j in range(k + 1)
+    ]
+    top = max(logs)
+    return math.exp(top) * math.fsum(math.exp(x - top) for x in logs)
+
+
+def demonstrable(target_fmr: float, trials: int) -> bool:
+    """True if zero errors in ``trials`` independent trials would show ``target_fmr``.
+    For an FMR the trials are pairs of people, not comparisons."""
+    return trials > 0 and fmr_upper_bound(0, trials) <= target_fmr
+
+
+@functools.lru_cache(maxsize=64)
+def allowed_errors(target_fmr: float, trials: int) -> int:
+    """The most errors in ``trials`` that still show ``target_fmr`` (-1: not even zero)."""
+    if not demonstrable(target_fmr, trials):
+        return -1
+    low, high = 0, trials
+    while high - low > 1:
+        mid = (low + high) // 2
+        if fmr_upper_bound(mid, trials) <= target_fmr:
+            low = mid
+        else:
+            high = mid
+    return low
+
+
+def pair_minima(comparisons: Sequence[Comparison]) -> np.ndarray:
+    """The lowest impostor score of every pair of people (one value per pair)."""
+    lowest: dict[tuple[str, ...], float] = {}
+    for c in comparisons:
+        if not c.genuine:
+            pair = tuple(sorted((c.subject_a, c.subject_b)))
+            lowest[pair] = min(c.score, lowest.get(pair, math.inf))
+    return np.asarray(list(lowest.values()), dtype=float)
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A threshold and what the data shows about it (95 %, per pair of people)."""
+
+    threshold: float
+    errors: int  # pairs of people with a false match at this threshold
+    pairs: int
+    fmr_upper: float
+    fnmr: float  # observed
+
+
+def claim_threshold(
+    genuine: np.ndarray, pair_scores: np.ndarray, target_fmr: float
+) -> Claim | None:
+    """The largest threshold for which the data shows FMR <= target, or None if this
+    many pairs cannot show it. ``pair_scores``: from ``pair_minima``."""
+    if not 0 < target_fmr < 1:
+        raise ValueError("target_fmr must be in (0, 1)")
+    _need(genuine, pair_scores)
+    pairs = int(pair_scores.size)
+    allowed = allowed_errors(target_fmr, pairs)
+    if allowed < 0:
+        return None
+    first_refused = np.sort(pair_scores)[allowed]
+    scores = np.unique(np.concatenate([genuine, pair_scores]))
+    below = scores[scores < first_refused]
+    threshold = float(below[-1]) if below.size else float(np.nextafter(first_refused, -np.inf))
+    errors = int((pair_scores <= threshold).sum())
+    return Claim(
+        threshold,
+        errors,
+        pairs,
+        fmr_upper_bound(errors, pairs),
+        float((genuine > threshold).mean()),
+    )
 
 
 def threshold_at_fmr(
     genuine: np.ndarray, impostor: np.ndarray, target_fmr: float
 ) -> tuple[float, float, float]:
-    """(threshold, FMR, FNMR): the largest threshold with FMR <= target (that gives the
-    lowest FNMR). With n impostor comparisons an FMR below 1/n cannot be shown."""
+    """(threshold, FMR, FNMR): the largest threshold with **observed** FMR <= target. Not
+    a claim: use ``claim_threshold`` for an operating threshold."""
     if not 0 <= target_fmr < 1:
         raise ValueError("target_fmr must be in [0, 1)")
     curve = det_curve(genuine, impostor)
@@ -122,9 +229,11 @@ def bootstrap_ci(
     n_boot: int = 1000,
     alpha: float = 0.05,
     seed: int = 0,
+    threshold: float | None = None,
 ) -> dict[str, Interval | int]:
-    """Subject-level bootstrap percentile intervals for EER, the threshold at
-    ``target_fmr`` and FNMR at that threshold."""
+    """Subject-level bootstrap percentile intervals for EER, the threshold with an
+    observed FMR of ``target_fmr``, and the FNMR at that threshold, or at the fixed
+    ``threshold`` if one is given."""
     if not 10 <= n_boot <= 100_000 or not 0 < alpha < 1:
         raise ValueError("n_boot must be 10..100000 and alpha in (0, 1)")
     genuine, impostor = split(comparisons)
@@ -157,7 +266,7 @@ def bootstrap_ci(
         eers.append(eer(ga, ia)[0])
         thr, _, fn = threshold_at_fmr(ga, ia, target_fmr)
         thrs.append(thr)
-        fnmrs.append(fn)
+        fnmrs.append(fn if threshold is None else float((ga > threshold).mean()))
     if len(eers) < n_boot // 2:
         raise ValueError("too few usable bootstrap samples (too few subjects with pairs)")
     q = [100 * alpha / 2, 100 * (1 - alpha / 2)]
@@ -173,7 +282,9 @@ def bootstrap_ci(
         "samples": len(eers),
         "eer": interval(e_eer, eers),
         "threshold": interval(e_thr[0], thrs),
-        "fnmr_at_threshold": interval(e_thr[2], fnmrs),
+        "fnmr_at_threshold": interval(
+            e_thr[2] if threshold is None else float((genuine > threshold).mean()), fnmrs
+        ),
     }
 
 

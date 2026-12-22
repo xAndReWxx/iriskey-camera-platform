@@ -8,7 +8,9 @@ real NIR recordings after the IR gate (``--recordings``, not built yet: there is
 real data). Every comparison is stored as (subject_a, subject_b, normalised HD); a
 failure-to-compare (no decision) is counted, not scored.
 
-    python scripts/iris_eval.py --people 20 --takes 3 --target-fmr 0.001
+    python scripts/iris_eval.py --people 20 --takes 3 --target-fmr 0.02
+
+20 people are 190 pairs: they can show an FMR of 1.6 % at best. 0.1 % needs 78 people.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -25,11 +28,12 @@ sys.path.insert(0, str(ROOT / "tests"))
 from iriskey.bench.biometric_eval import (  # noqa: E402
     Comparison,
     bootstrap_ci,
-    demonstrable,
+    claim_threshold,
     eer,
+    fmr_upper_bound,
+    pair_minima,
     permutation_test,
     split,
-    threshold_at_fmr,
 )
 
 
@@ -79,37 +83,42 @@ def compare_all(codes: dict) -> tuple[list[Comparison], int]:  # type: ignore[ty
 
 def report(comparisons: list[Comparison], target_fmr: float, n_boot: int) -> dict[str, object]:
     genuine, impostor = split(comparisons)
+    pairs = pair_minima(comparisons)  # an FMR is claimed per pair of people (ISSUE-070)
     rate, thr = eer(genuine, impostor)
-    ci = bootstrap_ci(comparisons, target_fmr=target_fmr, n_boot=n_boot, seed=0)
+    claim = claim_threshold(genuine, pairs, target_fmr)
+    ci = bootstrap_ci(
+        comparisons, n_boot=n_boot, seed=0, threshold=claim.threshold if claim else None
+    )
     subjects = len({c.subject_a for c in comparisons} | {c.subject_b for c in comparisons})
     out: dict[str, object] = {
         "subjects_compared": subjects,
         "genuine": int(genuine.size),
         "impostor": int(impostor.size),
+        "impostor_pairs": int(pairs.size),
         "genuine_hd_max": round(float(genuine.max()), 4),
         "impostor_hd_min": round(float(impostor.min()), 4),
         "eer": round(rate, 6),
         "eer_threshold": round(thr, 4),
         "eer_ci95": [ci["eer"].low, ci["eer"].high],  # type: ignore[union-attr]
         "target_fmr": target_fmr,
-        "min_fmr_shown": round(3.0 / impostor.size, 6),
+        "min_fmr_shown": round(fmr_upper_bound(0, int(pairs.size)), 6),
         "permutation_p_comparison_level_optimistic": permutation_test(
             genuine, impostor, n_perm=2000, seed=0
         ),
         "bootstrap_samples": ci["samples"],
     }
-    if not demonstrable(target_fmr, int(impostor.size)):
+    if claim is None:
         out["threshold"] = None
-        out["threshold_refused"] = "target FMR below 3/n impostor comparisons"
+        out["threshold_refused"] = "too few pairs of people to show this FMR (about 3/n)"
         return out
-    t, fmr, fnmr = threshold_at_fmr(genuine, impostor, target_fmr)
+    fnmr = ci["fnmr_at_threshold"]
     out.update(
         {
-            "threshold": round(t, 4),
-            "threshold_ci95": [ci["threshold"].low, ci["threshold"].high],  # type: ignore[union-attr]
-            "fmr_at_threshold": fmr,
-            "fnmr_at_threshold": round(fnmr, 6),
-            "fnmr_ci95": [ci["fnmr_at_threshold"].low, ci["fnmr_at_threshold"].high],  # type: ignore[union-attr]
+            "threshold": math.floor(claim.threshold * 1e4) / 1e4,  # never rounded up
+            "false_match_pairs": claim.errors,
+            "fmr_upper95": round(claim.fmr_upper, 6),
+            "fnmr_at_threshold": round(claim.fnmr, 6),
+            "fnmr_ci95": [fnmr.low, fnmr.high],  # type: ignore[union-attr]
         }
     )
     return out
