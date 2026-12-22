@@ -464,7 +464,7 @@ small, tested and documented as such.
   `X12-abuse-hw`).
 - An earlier run on `abdbded` had two failed tests on the busy Pi. Both tests depended on timing
   (ISSUE-079); the program was not changed.
-- **The Pi lost its power once** during these runs, after the tests had passed and before the gate
+- **The Pi restarted by itself once** during these runs, after the tests had passed and before the gate
   was finished. The cause is not known (ISSUE-080). The recordings are intact. The gate was then
   run again alone and finished. The camera tests were not run a third time.
 - Three test processes at once heated the Pi to 83 °C, and the firmware reported its soft

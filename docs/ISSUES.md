@@ -20,14 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
-### ISSUE-080 — The Pi lost its power during the last test run
+### ISSUE-080 — The Pi restarted by itself during the last test run
 - Date: 2026-12-22 · Sprint/Task: full audit, final gate run · Severity: medium · Status: open (cause not known)
 - Symptom (physical): the SSH connection dropped and the Pi started again at about 08:07, while the gate ran on it. The tests without camera had already passed; the gate and its log were lost.
-- What is known: the firmware's reset status is `0x1000`, which means a power-on reset (own reading of the bit): not a normal restart and not the watchdog. The clock saved on the card was 08:03:24, so there was no clean shutdown. At 08:05:22 the Pi reported 79 °C, full clock speed and `throttled=0x80000` (soft temperature limit reached earlier, **no** low voltage). No log of the old boot exists, because the journal is only in memory.
+- What is known: the firmware's reset status is `0x1000`, which I read as a power-on reset (from memory; no source found that confirms it). The clock saved on the card was 08:03:24, which points to no clean shutdown. At 08:05:22 the Pi reported 79 °C and `throttled=0x80000` (soft temperature limit reached earlier, **no** low voltage). No log of the old boot exists, because the journal is only in memory.
 - Load at that time: the audit had run three test processes at once for 11 minutes at 80–83 °C, more than before. In the last minutes only the gate was running.
-- Possible causes: the power plug was pulled or switched off, or the power supply or its cable failed under load. Not decided.
+- Checked afterwards: the user confirms that nobody unplugged it or switched it off. The laptop reports no battery and logged no power or network event at that time, so the mains did not fail. The Pi has no fan that the system knows of.
+- Possible causes, not decided: (1) the power supply, its cable or its socket failed under load; (2) the system froze and the hardware watchdog (1 minute) restarted it. Heat alone is less likely: according to the Raspberry Pi documentation the firmware slows the processor between 80 and 85 °C to protect it.
 - Damage: none found. All 8 sealed files of `s001` were read to the end and are intact, the project checkout is clean, no card errors in the kernel log.
-- Next: the user says whether somebody unplugged it. If not: check the power supply (official 5.1 V 3 A) and its cable, and add a heat sink or fan before the 24 h run. Run at most two heavy test processes at once on the Pi.
+- Next: (1) check the power supply (official 5.1 V 3 A, USB-C) and its cable; add a heat sink or a fan before the 24 h run. (2) After the next **normal** restart (the swap step, ISSUE-075) read `vcgencmd get_rsts`: a value other than `1000` means that `1000` really was a power loss; `1000` again means that the value says nothing, and a freeze is possible. (3) Until this is solved, run at most two heavy test processes at once on the Pi.
 - Regression test: none (hardware)
 
 ### ISSUE-079 — Two tests failed on a busy Pi: a lost signal in a test child, and event order

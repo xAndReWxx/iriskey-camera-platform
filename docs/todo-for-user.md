@@ -19,10 +19,12 @@ off or delete them when done.
   Then check: `cat /sys/block/zram0/backing_dev` must print `none`, and `ls /var/swap` must say
   that the file does not exist. The gate line `S5-swap` fails until this is done. Until then keep
   eye sessions inside the first 2.5 hours after a boot. Deleted data can stay readable on an SD
-  card for a while; if that matters, write a new card later.
-- [ ] **Did somebody unplug the Pi on 2026-12-22 at about 08:07?** It lost its power during a test
-  run (ISSUE-080). If nobody did: check the power supply (official 5.1 V 3 A) and its cable, and add
-  a heat sink or a fan before any 24-hour run. The Pi reached 83 °C under full test load.
+  card for a while; if that matters, write a new card later. After this restart also run
+  `vcgencmd get_rsts` once and note the value (it helps with ISSUE-080).
+- [ ] **Power of the Pi (ISSUE-080):** it restarted by itself on 2026-12-22 at about 08:07, under test
+  load, and nobody had unplugged it. Check that the power supply is the official one (5.1 V 3 A,
+  USB-C), plugged directly into the wall, and that its plug sits tight. Try another supply if you
+  have one. Add a heat sink or a fan before any 24-hour run (83 °C under full test load).
 - [ ] Approve or change the new decisions A32 (1 % limit for searches), A33 (exit codes) and A34
   (same eye before and after the flash), and read the recommendations for A20–A31 in
   `docs/DECISIONS.md`.
