@@ -23,7 +23,8 @@ off or delete them when done.
   `stimulus.wiring_confirmed: true` in `config/iriskey.yaml`. Until then `verify` says `no_stimulus`.
 - [ ] Copy `~/.config/iriskey/events.key` from the Pi to the computer with the screen program (over SSH,
   keep it private, never commit it).
-- [ ] **Which eye (S18):** read `docs/which-eye-proposal.md` and answer its 3 questions.
+- [ ] **Silent alarm (S18):** read `docs/which-eye-proposal.md` and answer its 4 questions. The last one is about
+  looking right after the match (new, 2026-12-23): may every attempt take about 3 seconds longer for it?
 - [ ] Optional: put public infrared iris pictures in `data/public/` (S14-T3).
 - [ ] **Known hole (ISSUE-087):** a device that sees the flash and then plays a video of your eye would
   pass. Idea for Sprint 15: an 850 nm filter on the lens, because screens give almost no infrared
@@ -33,10 +34,15 @@ off or delete them when done.
 
 - [ ] One 5 V supply for each infrared board (at least 3 A, with a switch in the cable). No wire to the Pi.
 - [ ] Cover the light sensor of each board with black tape.
-- [ ] Print the test eye with a **laser** printer on matt paper (Claude makes the page).
+- [ ] Print `docs/targets/eye-page.pdf` with a **laser** printer on matt paper, at **100 %** ("actual size").
+  Then measure the check line with a ruler: it must be 100 mm long.
 - [ ] Two small stands, so that the lamps can stand 50 cm or more from the print, left and right of the camera.
 - [ ] Ask the physics or optics lab for a power meter for 850 nm (30 minutes are enough).
 - [ ] Rules while the light is on: `docs/safety/ir-exposure.md`, section 5.5.
+- [ ] Then on the Pi, in a terminal, with nobody in front (the program says each step; it only looks, you
+  work the switch):
+  `.venv/bin/python scripts/ir_position.py switch` and for each place
+  `.venv/bin/python scripts/ir_position.py place --place left --camera-cm 12.5 --lamp-cm 50 --angle 25`
 
 ## First: from the full audit (branch `audit/refactor`, 2026-12-22)
 

@@ -1149,6 +1149,40 @@ SPRINT14_EXTRAS = {
 
 
 SCREEN_TESTS = "tests/unit/test_screen.py"
+IR_TESTS = "tests/replay/test_ir_attempt.py"
+RECORD_TESTS = "tests/replay/test_record_eye.py"
+SPRINT15_EXTRAS = {
+    "X15-approval": (
+        "no infrared without the approved document and the typed phrase; one door to the lamp",
+        [
+            f"{IR_TESTS}::test_infrared_is_refused_today",
+            f"{IR_TESTS}::test_without_the_typed_phrase_nothing_opens",
+            f"{IR_TESTS}::test_a_program_without_a_keyboard_gets_no_infrared",
+            f"{IR_TESTS}::test_commands_that_do_not_drive_the_light_refuse_infrared",
+            f"{RECORD_TESTS}::test_it_refuses_to_start_without_the_safety_approval",
+            "tests/compat/test_layering.py::test_gpio_outputs_are_built_only_by_their_role_owners",
+        ],
+    ),
+    "X15-light": (
+        "limits unchanged; attempts and recordings stay inside them; light off at the end",
+        [
+            f"{IR_TESTS}::test_the_pulses_fit_the_limits_that_stay_as_they_are",
+            f"{IR_TESTS}::test_attempts_one_after_the_other_stay_inside_every_limit",
+            f"{IR_TESTS}::test_pictures_that_stop_leave_no_light_on",
+            f"{RECORD_TESTS}::test_a_camera_that_dies_leaves_no_light_on",
+            f"{RECORD_TESTS}::test_a_stop_by_the_person_switches_off_and_keeps_the_recording",
+            f"{RECORD_TESTS}::test_impossible_requests_are_refused",
+        ],
+    ),
+    "X15-day": (
+        "5 minutes a day for both eyes, over restarts and wrong clocks; day 1 and 2 never mixed",
+        [
+            "tests/unit/test_day_light.py",
+            f"{RECORD_TESTS}::test_it_refuses_before_the_light_of_the_day_is_used_up",
+            f"{RECORD_TESTS}::test_the_two_days_are_never_mixed",
+        ],
+    ),
+}
 SPRINT16_EXTRAS = {
     "X16-screen": (
         "the screen refuses forged, old, repeated and foreign answers; imports nothing from core",
@@ -1255,6 +1289,7 @@ EXTRAS: dict[int, dict[str, tuple[str, list[str]]]] = {
     12: SPRINT12_EXTRAS,
     13: SPRINT13_EXTRAS,
     14: SPRINT14_EXTRAS,
+    15: SPRINT15_EXTRAS,
     16: SPRINT16_EXTRAS,
 }
 ALL_FROM = 13  # from this sprint on, a gate also runs the extras of every sprint before it

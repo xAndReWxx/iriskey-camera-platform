@@ -217,11 +217,11 @@ Changed 2026-12-22 (user): **both** eyes, as two separate entries. Part 1 needs 
 | ID | Task | Done when | HW |
 |---|---|---|---|
 | S15-P1 | Boards on their own 5 V supply, light sensor covered, no wire to the Pi (`safety/ir-exposure.md`, 5.5) | the camera sees dark when the switch is off, light when it is on | 💡 |
-| S15-P2 | A printed eye with a ruler, made by a script (drawn eye, iris 11.7 mm), laser printer | the script writes a page in true size; the print is dark in infrared | 💻💡 |
-| S15-P3 | **Best place for the lamps**: camera at 11 and 12.5 cm, lamps at 50 cm and more, left/right, below, and different angles; then focus, exposure and pixels per mm (S14-T4) | a table with numbers for each place: sharpness, contrast of the iris, even light, share of overexposed pixels, px/mm; one place is chosen | 📷💡 |
+| S15-P2 | (page made 2026-12-23: `docs/targets/eye-page.pdf`, by `scripts/eye_page.py`; not printed yet) A printed eye with a ruler, made by a script (drawn eye, iris 11.7 mm), laser printer | the script writes a page in true size; the print is dark in infrared | 💻💡 |
+| S15-P3 | (script ready 2026-12-23: `scripts/ir_position.py`; nothing measured yet) **Best place for the lamps**: camera at 11 and 12.5 cm, lamps at 50 cm and more, left/right, below, and different angles; then focus, exposure and pixels per mm (S14-T4) | a table with numbers for each place: sharpness, contrast of the iris, even light, share of overexposed pixels, px/mm; one place is chosen | 📷💡 |
 | S15-P4 | Measure the light at the closest place an eye can reach (power meter, university lab) | value in W/m² in the safety document, section 4 | 💡 |
-| S15-P5 | One attempt fits the infrared limits (ISSUE-082): one pulse to aim, one of at most 4.5 s to measure | tested on drawn eyes; the limits are **not** raised | 💻 |
-| S15-P6 | Guided recording: right or left eye, day 1 or day 2, at most 4 s of light each, pause, counter for the day (5 minutes for both eyes together), clear words | works on drawn frames; refuses to start without the approval | 💻🍓 |
+| S15-P5 | (software done 2026-12-23, A38) One attempt fits the infrared limits (ISSUE-082): one pulse to aim, one of at most 4.5 s to measure | tested on drawn eyes; the limits are **not** raised | 💻 |
+| S15-P6 | (software done 2026-12-23: `iriskey record-eye`, `docs/verify.md`) Guided recording: right or left eye, day 1 or day 2, at most 4 s of light each, pause, counter for the day (5 minutes for both eyes together), clear words | works on drawn frames; refuses to start without the approval | 💻🍓 |
 | S15-P7 | Spacer or chin rest, and the hardware timer (`safety/ir-exposure.md`, 5.2 to 5.4) | tests of 5.4 passed with a visible LED | 💡 |
 
 **Part 2: the recordings (only after S8-T8).** Proposal for one session: 8 recordings of 4 s for each eye, together

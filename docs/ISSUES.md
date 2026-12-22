@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-090 — At the end of a pulse the program could say "limit reached" by mistake
+- Date: 2026-12-23 · Sprint/Task: S15-P5 · Severity: low (never too much light, only a wrong stop) · Status: fixed
+- Symptom (new test): nobody in front, two aiming pulses: the reason was `light_limit` and not `aim_timeout`.
+- Root cause: a race. The pulse was over by its time, but the interlock's own thread had not switched off yet. In these few milliseconds it answers "no new pulse possible" to every question, and the program took that for a used-up limit.
+- Fix: the program ends the old pulse itself before it asks for the next one (`app/live.py`, `_light_on`).
+- Regression test: `tests/replay/test_ir_attempt.py::test_nobody_there_ends_in_the_dark_without_a_flash`
+- Evidence: synthetic
+
 ### ISSUE-089 — The test files filled the memory of the Pi, and the gate failed
 - Date: 2026-12-23 · Sprint/Task: S16, sprint gate on the Pi · Severity: medium (tests only) · Status: fixed
 - Symptom (Pi): from the check `X14-attacks` on, nearly every test failed: `No space left on device`, 58 failed and 68 errors. The SD card had 21 GB free.
@@ -79,12 +87,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Evidence: synthetic
 
 ### ISSUE-082 — One attempt needs more infrared time than the limits allow
-- Date: 2026-12-22 · Sprint/Task: S14-T5 · Severity: medium (blocks Sprint 15; harmless now, infrared is off) · Status: open (design, then user + supervisor)
+- Date: 2026-12-22 · Sprint/Task: S14-T5 · Severity: medium (blocks Sprint 15; harmless now, infrared is off) · Status: fixed on drawn eyes (S15-P5, 2026-12-23), not shown with a lamp
 - Symptom (calculated): `verify` may aim for up to 20 s, waits 1.5 to 4 s and then records 4 s. The code allows infrared for at most 5 s at a time and 25 % of any minute (`safety.ir.HARD_LIMITS`), and the hardware timer in `docs/safety/ir-exposure.md` ends a pulse after 5 to 6 s. The light would go off in the middle of an attempt.
 - Root cause: the limits were set before the attempt was designed.
 - Proposal: do **not** raise the limits. Use one pulse to aim (at most 5 s, repeated if needed) and one pulse for the measurement: 0.5 s before + random wait of at most 2.5 s + 1.5 s after the flash = 4.5 s. That works because the liveness rules use only the first 1.5 s after the flash; the other 2.5 s are recorded for the re-dilation time, which is only reported.
-- Regression test: with the fix.
-- Evidence: calculated from the constants in the code.
+- Fix (A38): built as proposed. Aim: a pulse of at most 5 s, a second one only if the measurement still fits. Dark for 1 s. Measure: one pulse of 4.5 s with the flash 0.8 to 2.75 s after the light. The light goes off at once when the eye is lost or the program ends. Every pulse also counts for the day (5 minutes in 24 hours, both eyes together, kept over a restart). No limit was changed.
+- Price: the flash time is less random (range 1.95 s instead of 2.5 s), so a video that simply runs passes by luck in about 26 % of the tries instead of 20 % (`docs/verify.md`).
+- Not solved: the safety phrase must be typed at a keyboard, so the screen program (which starts `verify` without one) cannot use infrared yet.
+- Regression test: `tests/replay/test_ir_attempt.py` (all), `tests/unit/test_day_light.py`, `tests/unit/test_ir_interlock.py::test_the_interlock_says_how_long_to_wait_and_is_right`
+- Evidence: synthetic (drawn eye, dark unless the fake lamp pin is on).
 
 ### ISSUE-081 — Old infrared trial videos show the eyes of other people
 - Date: 2026-12-22 · Sprint/Task: S14-T1 · Severity: high (privacy, ethics) · Status: open (user decision)

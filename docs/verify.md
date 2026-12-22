@@ -78,7 +78,8 @@ scale_source: calculated   # or configured: must be the same as in use
 | `no_templates`, `gallery_error` | nothing saved for this code / the saved file is damaged |
 | `no_threshold`, `not_calibrated` | a file of the table above is missing |
 | `no_stimulus` | the flash LED is not confirmed (`stimulus.wiring_confirmed: false`), or it refused |
-| `aim_timeout` | the eye was not right within 20 seconds |
+| `aim_timeout` | the eye was not right within 20 seconds (with infrared: within the light that is allowed) |
+| `light_limit`, `no_light` | the infrared light is used up for this minute or this day / it did not switch on |
 | `frames_ended`, `quality` | the pictures stopped / none was good enough |
 | `liveness` | the reaction was missing, wrong, or of another eye; the `liveness_result` event names the check |
 
@@ -91,8 +92,7 @@ scale_source: calculated   # or configured: must be the same as in use
 - **Fixed exposure:** a profile with auto exposure is refused, and only pictures that really have
   the exposure of the profile count (the camera reports it with every picture).
 - **Flash LED:** GPIO 27 is never touched while `stimulus.wiring_confirmed` is `false`.
-- **Infrared:** neither command switches infrared on. The reminder stays until the safety document
-  is approved.
+- **Infrared:** off, and refused before the camera opens, until the safety document is approved (see below).
 - **Nothing secret in the events or on the screen:** no distance, no score, no value of the pupil
   reaction, no subject code.
 
@@ -103,14 +103,49 @@ scale_source: calculated   # or configured: must be the same as in use
   that *sees the flash* and then starts a video of the enrolled eye. A video that simply runs passes
   by luck in about 20 % of the tries (example numbers above); a second flash would make that about 4 %,
   but it does not stop the first kind.
+  With infrared pulses (below) the flash time is less random: luck is then about 26 %.
   Idea, **not tested**: with infrared light and an 850 nm filter on the lens, phone and computer
   screens should look dark, because they give almost no infrared light. Prints stay visible, and the
   rules above refuse those. To be tested in Sprint 15 before anybody relies on it.
 - The hint "closer / further" uses the size of the iris, which is a little different for every
   person. It is **not** a safety device: the smallest distance to a lamp needs a real spacer.
-- An attempt needs more light time than one infrared pulse may last (ISSUE-082).
 - The LED flash and the camera clock are the same clock on the Pi; the small delay between the
   LED and the picture is not measured yet (P2-T5).
+
+## With infrared light (Sprint 15, not allowed yet)
+
+**No infrared on any human eye before the user and the supervisor have approved
+`docs/safety/ir-exposure.md`, also not for a few seconds.** The program refuses it: `ir.enabled` in the
+config is not enough. It also needs the approved document, finished hardware, and a phrase that a
+person types at the keyboard in every run. So the screen program cannot use infrared yet: it starts
+`verify` without a keyboard.
+
+When it is allowed, an attempt has short pulses with darkness between them (A38, ISSUE-082):
+
+1. **Aim:** light for at most 5 seconds. If that was not enough, 1 second dark and once more.
+2. **Dark** for 1 second.
+3. **Measure:** light for 4.5 seconds. The flash comes 0.8 to 2.75 seconds after the light; then the pupil
+   is watched for 1.7 seconds.
+
+The light goes off at once when the eye is lost. All limits stay: 5 s at a time, 15 s in a minute,
+120 s in one run, and 5 minutes in 24 hours for both eyes together (`light-day.json` beside the camera lock).
+
+### Guided recordings of one eye
+
+```
+.venv/bin/python -m iriskey record-eye --subject s001 --eye right --day 1
+```
+
+- Refused before the camera opens: no approval, not enough light left today, wrong day, too little space.
+- 8 recordings (`--count`, at most 10) with 4 seconds of light each (`--seconds`, never more). It says which
+  eye, counts down, rests in the dark, and says after each one whether it is good.
+- `--flash`: one flash of the visible LED in every recording, at a random time. Needed for the liveness ranges.
+- `--day 2` works at the earliest 12 hours after the last recording of day 1, for each eye separately.
+- One eye and day: 32 s of light, about 3 GB on the card (calculated), about 3 minutes.
+- Files: `eye-right-day1-<time>…` in the folder of the person, encrypted, and beside each a small encrypted
+  `.note` with the times of the light and the flash. Old recordings are never touched.
+
+**Evidence: synthetic only** (drawn eye, simulated lamp).
 
 ## The screen program (Sprint 16)
 

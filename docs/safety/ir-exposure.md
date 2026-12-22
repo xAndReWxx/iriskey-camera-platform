@@ -258,7 +258,7 @@ second".**
 | Rest between pulses | 1 s | none | keep |
 | Heartbeat | 0.5 s | none | keep |
 | Total per session | 120 s | none | keep |
-| Total per day, both eyes together | not in the code yet | none | **5 minutes**, counted in a file; built before Sprint 15 |
+| Total in any 24 hours, both eyes together | 5 minutes, counted in a file (`app/day_light.py`, 2026-12-23) | none | keep **5 minutes** |
 
 ## 8. Approval (only the user and the supervisor)
 
