@@ -1,7 +1,7 @@
 # Sprint 14: algorithms and live path
 
-Date: 2026-12-22 · Branch `sprint14/live-path` · Evidence: **synthetic** and **replay**. No camera, no
-infrared and no person was used.
+Date: 2026-12-23 · Branch `sprint14/live-path` · Evidence: **synthetic** and **replay**. No camera, no
+infrared and no person was used for these results. Gate: PASS on the laptop and the Pi (`sprint-16.md`).
 
 | Task | State |
 |---|---|

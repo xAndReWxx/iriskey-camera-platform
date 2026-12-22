@@ -4,7 +4,7 @@ Steps that need you (hardware, your eye, IR, `sudo`/`apt`, installs, approvals o
 decision). One short item each, with the exact command. Claude adds items; tick them
 off or delete them when done.
 
-## Now: Sprints 8, 14 and 16 (branch `sprint14/live-path`, 2026-12-22)
+## Now: Sprints 8, 14 and 16 (2026-12-23)
 
 - [ ] **Unplug both infrared boards from the 5 V pin** (shut the Pi down first). They switch on by
   themselves in the dark, and together they can take more power than the Pi can give. No infrared on
@@ -25,6 +25,9 @@ off or delete them when done.
   keep it private, never commit it).
 - [ ] **Which eye (S18):** read `docs/which-eye-proposal.md` and answer its 3 questions.
 - [ ] Optional: put public infrared iris pictures in `data/public/` (S14-T3).
+- [ ] **Known hole (ISSUE-087):** a device that sees the flash and then plays a video of your eye would
+  pass. Idea for Sprint 15: an 850 nm filter on the lens, because screens give almost no infrared
+  light. Not tested. Decide with your supervisor whether the project should test it.
 - [ ] Print an eye for the infrared set-up (S14-T4), after the light is safe to use.
 
 ## First: from the full audit (branch `audit/refactor`, 2026-12-22)
