@@ -9,11 +9,16 @@
     python -m iriskey record --seconds 60 [--burst 5] [--preview]
     python -m iriskey still [--count 1]
     python -m iriskey supervise -- run --video        # restart after camera_error (A12)
+    python -m iriskey enrol --subject s001            # save an iris code (Sprint 14)
+    python -m iriskey verify --subject s001           # compare; the answer is a signed event
 
 Events (``core.events``, one JSON line each, ``docs/events.md``) go to stdout; ``info``
 prints one JSON object. Output holds names and numbers only, never frame data (gate S9).
 Exit codes: ``app.exit_codes`` (A14): 0 done, 1 internal, 2 usage, 3 camera error (the
 supervisor restarts), 4 storage (no restart), 128+n stopped by signal n.
+
+``enrol`` and ``verify`` (``docs/verify.md``) write words for the person to stderr. The exit
+code of ``verify`` never says whether the eye matched: read the signed ``verify_result``.
 
 Recordings are always sealed with the data key in ``keys_dir`` (S7-T1); ``cat`` writes
 the plaintext of one sealed file to stdout (never to a file of its own; it refuses a
@@ -37,6 +42,7 @@ import os
 import platform
 import stat
 import sys
+from collections.abc import Callable
 from dataclasses import asdict
 from importlib import metadata
 from pathlib import Path
@@ -51,6 +57,7 @@ from iriskey.app.exit_codes import (
     EXIT_USAGE,
     from_system_exit,
 )
+from iriskey.app.recognise import Recogniser, RecogniseRequest
 from iriskey.app.runner import Runner, RunRequest, UsageError
 from iriskey.app.supervisor import ATTEMPT_ENV, SUPERVISOR_ENV, supervise
 from iriskey.camera.ownership import (
@@ -69,6 +76,7 @@ from iriskey.core.secret_file import KeyFileError, create_secret_file, load_secr
 from iriskey.sinks.datadir import DataDir, DataDirError, delete_subject, subject_code
 
 CHILD_COMMANDS = ("run", "record", "still")
+RECOGNISE_COMMANDS = ("enrol", "verify")  # never supervised: a restart would be another try
 CONFIG_ENV = "IRISKEY_CONFIG"
 FAULT_ENV = "IRISKEY_FAULT_INJECTION"
 
@@ -120,6 +128,22 @@ def _parser() -> argparse.ArgumentParser:
     record.add_argument("--burst", type=float, metavar="SECONDS", help="one raw Y burst")
     still = session("still", "take full-resolution stills")
     still.add_argument("--count", type=int, default=1)
+
+    def recognise(name: str, help_text: str) -> argparse.ArgumentParser:
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--subject", required=True, help="the subject code, e.g. s001")
+        p.add_argument("--attempt-id", default="", help="echoed in the events (8-64 characters)")
+        p.add_argument("--source", choices=("camera", "replay"), default="camera")
+        p.add_argument("--recording", type=Path, help="recording folder (replay only)")
+        p.add_argument("--lock-dir", type=Path, help="lock and state directory (replay only)")
+        return p
+
+    recognise("enrol", "save the iris code of one person")
+    verify = recognise("verify", "compare the eye with the saved code of one person")
+    verify.add_argument("--onset-ns", type=int, help="when the flash was (replay only)")
+    verify.add_argument(
+        "--demo", action="store_true", help="use the untested demo limit; the result says demo"
+    )
 
     sup = sub.add_parser("supervise", help="run a command and restart it after camera_error")
     sup.add_argument("--max-restarts", type=int, default=5)
@@ -303,8 +327,37 @@ def _session(args: argparse.Namespace, config: AppConfig, events: EventWriter) -
         check_processes=check,
         supervisor_pid=int(parent) if parent.isdigit() else None,
     )
+    return _until_stopped(lambda: runner.run(request), events)
+
+
+def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter) -> int:
+    replay = args.source == "replay"
+    if replay != (args.recording is not None):
+        raise UsageError("--recording and --source replay belong together")
+    if not replay and args.lock_dir is not None:
+        raise UsageError("--lock-dir is only for --source replay (A6: one lock path)")
+    request = RecogniseRequest(
+        subject=args.subject,
+        attempt_id=args.attempt_id,
+        recording=args.recording,
+        lock_dir=args.lock_dir,
+        demo=getattr(args, "demo", False),
+        onset_ns=getattr(args, "onset_ns", None),
+    )
+    app = Recogniser(config, events, camera_source, _tell)
+    work = app.verify if args.command == "verify" else app.enrol
+    return _until_stopped(lambda: work(request), events)
+
+
+def _tell(text: str) -> None:
+    """Words for the person at the camera: stderr, because stdout holds the events."""
+    sys.stderr.write(f"{text}\n")
+    sys.stderr.flush()
+
+
+def _until_stopped(work: Callable[[], int], events: EventWriter) -> int:
     try:
-        return runner.run(request)
+        return work()
     except KeyboardInterrupt as exc:  # SIGINT, raised by owned_camera after the close
         _close_failure(exc, events)
         events.emit("process_stopped", reason="signal", exit_code=EXIT_SIGINT)
@@ -322,10 +375,15 @@ def _close_failure(exc: BaseException, events: EventWriter) -> None:
         events.emit("camera_error", reason="close_failed", error=error_text(cause))
 
 
-def _signed_writer(events: EventWriter, config: AppConfig) -> EventWriter:
-    """Sign every event when ``events.key`` exists in the keys dir (A29)."""
+def _signed_writer(
+    events: EventWriter, config: AppConfig, *, required: bool = False
+) -> EventWriter:
+    """Sign every event when ``events.key`` exists in the keys dir (A29). ``required``
+    (verify): an answer nobody can check is useless, so without a key nothing starts."""
     path = config.events_key_path
     if not (path.exists() or path.is_symlink()):  # a dangling link is an error below
+        if required:
+            raise UsageError("verify needs events.key: run 'python -m iriskey init-keys'")
         return events
     config.check_keys_dir()
     try:
@@ -348,6 +406,9 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(path)
         if args.command in CHILD_COMMANDS or args.command == "supervise":
             events = _signed_writer(events, config)  # a bad key never blocks info/cat
+        if args.command in RECOGNISE_COMMANDS:
+            events = _signed_writer(events, config, required=args.command == "verify")
+            return _recognise(args, config, events)
         if args.command == "info":
             sys.stdout.write(json.dumps(_info(config, path)) + "\n")
             return EXIT_OK

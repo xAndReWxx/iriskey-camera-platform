@@ -284,7 +284,7 @@ def test_results_carry_no_score_list_and_pass_the_event_schema(data: DataDir) ->
         enroll(store, _code(13, take), quality_passed=True)
     result = verify(store, _code(13), THRESHOLD)
     fields = result.event_fields()
-    assert set(fields) == {"decision", "reason", "templates"}  # no distance (A26)
+    assert set(fields) == {"decision", "reason", "templates", "demo"}  # no distance (A26)
     assert all(not isinstance(v, list | tuple | dict | np.ndarray) for v in fields.values())
     from iriskey.core.events import check_payload
 
@@ -414,6 +414,7 @@ def test_the_biometric_events_are_in_the_schema() -> None:
         "decision",
         "reason",
         "templates",
+        "demo",
         "attempt_id",
         "input",
     }

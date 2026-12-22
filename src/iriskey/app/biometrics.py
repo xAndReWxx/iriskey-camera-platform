@@ -19,6 +19,9 @@ with capture, quality and liveness is Sprint 12, P9-T1). Decisions: A26, A27.
 - ``verify_attempt`` (Sprint 11, P8 gate): a match is **refused** (``no_decision``,
   reason ``liveness`` or ``quality``) unless the attempt passed iris quality **and** PLR
   liveness; a skipped liveness check is a failed one.
+- ``DemoThreshold`` (Sprint 14, A36): a limit **without** enough tested people, only for
+  ``iriskey verify --demo``. Every result made with it says ``demo: true`` in its signed
+  event, and ``identify`` never takes it.
 - ``verify`` (1:1) and ``identify`` (1:N, A2: small gallery): the decision plus the
   best normalised HD for the caller; **events carry the decision and counts only,
   never a distance** (a score in events helps a hill-climbing attack) and never a list.
@@ -30,7 +33,7 @@ import math
 import re
 import threading
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from iriskey.sinks.templates import TemplateError, TemplateRecord, TemplateStore
 from iriskey.vision.iris import MATCHER_VERSION, IrisCode, PackedCode, Probe
@@ -39,11 +42,19 @@ from iriskey.vision.liveness import LivenessResult
 
 DECISIONS = ("match", "no_match", "no_decision")
 MAX_FALSE_IDENTIFICATION = 0.01  # per 1:N search, over the whole gallery (A32)
+MAX_DEMO_TEMPLATES = 8  # a demo limit was never tested with any number: keep it small
 _ENROL_LOCK = threading.Lock()
 
 
 class EnrollmentRefused(ValueError):
     """The probe did not pass quality (or is not a usable code)."""
+
+
+def _check_threshold(t: object) -> None:
+    if isinstance(t, bool) or not isinstance(t, int | float) or not math.isfinite(t):
+        raise ValueError("threshold must be a finite number")
+    if not -0.5 < t < 0.5:
+        raise ValueError("threshold must be in (-0.5, 0.5) (normalised HD)")
 
 
 @dataclass(frozen=True)
@@ -60,11 +71,7 @@ class ThresholdSpec:
     report: str  # e.g. docs/reports/p7-t7.md
 
     def __post_init__(self) -> None:
-        t = self.threshold
-        if isinstance(t, bool) or not isinstance(t, int | float) or not math.isfinite(t):
-            raise ValueError("threshold must be a finite number")
-        if not -0.5 < t < 0.5:
-            raise ValueError("threshold must be in (-0.5, 0.5) (normalised HD)")
+        _check_threshold(self.threshold)
         if not 0 < self.target_fmr < 1:
             raise ValueError("target_fmr must be in (0, 1)")
         if self.subjects < 3 or self.genuine < 2 or self.impostor < 2:
@@ -93,21 +100,50 @@ class ThresholdSpec:
 
 
 @dataclass(frozen=True)
+class DemoThreshold:
+    """A limit nobody has tested on enough people (A36). It says nothing about how often
+    a stranger is accepted, so it works only where the caller asked for a demo."""
+
+    threshold: float
+    code_format: str
+    matcher: str
+    source: str  # where the number comes from, in words
+
+    def __post_init__(self) -> None:
+        _check_threshold(self.threshold)
+        if not isinstance(self.source, str) or not self.source.strip():
+            raise ValueError("a demo threshold must say where it comes from")
+
+    @property
+    def templates_per_person(self) -> int:
+        return MAX_DEMO_TEMPLATES
+
+
+AnyThreshold = ThresholdSpec | DemoThreshold
+
+
+@dataclass(frozen=True)
 class VerifyResult:
     decision: str  # match | no_match | no_decision
     best_hd: float | None  # for the caller (and tests); never in events
     bits: int | None  # common bits at the best shift
     templates: int
     reason: str = ""  # no_decision: no_templates|gallery_error|too_many_templates|
-    # too_few_bits|quality|liveness
+    # too_few_bits|quality|liveness; the live path adds more (docs/events.md)
+    demo: bool = False  # made with a DemoThreshold: not a real recognition
 
     def __post_init__(self) -> None:
         if self.decision not in DECISIONS:
             raise ValueError(f"decision must be one of {DECISIONS}")
 
     def event_fields(self) -> dict[str, object]:
-        """Scalars only, no distance (A26): decision, reason and counts."""
-        return {"decision": self.decision, "reason": self.reason, "templates": self.templates}
+        """Scalars only, no distance (A26): decision, reason, counts and the demo flag."""
+        return {
+            "decision": self.decision,
+            "reason": self.reason,
+            "templates": self.templates,
+            "demo": self.demo,
+        }
 
 
 @dataclass(frozen=True)
@@ -166,8 +202,12 @@ class Gallery:
                 out[s.error] = out.get(s.error, 0) + 1
         return out
 
-    def verify(self, subject: str, probe: IrisCode, spec: ThresholdSpec) -> VerifyResult:
-        _check_spec(spec, probe)
+    def verify(self, subject: str, probe: IrisCode, spec: AnyThreshold) -> VerifyResult:
+        result = self._verify(subject, probe, spec)
+        return replace(result, demo=isinstance(spec, DemoThreshold))
+
+    def _verify(self, subject: str, probe: IrisCode, spec: AnyThreshold) -> VerifyResult:
+        _check_spec(spec, probe, (ThresholdSpec, DemoThreshold))
         entry = self._subjects.get(subject)
         if entry is None or not entry.codes:
             if entry is not None and entry.error:
@@ -216,8 +256,10 @@ def _load(store: TemplateStore) -> _Subject:
     return _Subject(tuple(codes), None)
 
 
-def _check_spec(spec: ThresholdSpec, probe: IrisCode) -> None:
-    if not isinstance(spec, ThresholdSpec):
+def _check_spec(
+    spec: AnyThreshold, probe: IrisCode, kinds: tuple[type, ...] = (ThresholdSpec,)
+) -> None:
+    if not isinstance(spec, kinds):
         raise TypeError("a ThresholdSpec from the P7-T7 evaluation is needed")
     if spec.code_format != probe.format:
         raise ValueError(f"threshold is for {spec.code_format}, the probe is {probe.format}")
@@ -225,7 +267,7 @@ def _check_spec(spec: ThresholdSpec, probe: IrisCode) -> None:
         raise ValueError(f"threshold is for matcher {spec.matcher}, this is {MATCHER_VERSION}")
 
 
-def _best(probe: Probe, codes: tuple[PackedCode, ...], spec: ThresholdSpec) -> VerifyResult:
+def _best(probe: Probe, codes: tuple[PackedCode, ...], spec: AnyThreshold) -> VerifyResult:
     best = None
     for code in codes:
         r = probe.against(code)
@@ -249,15 +291,16 @@ class Attempt:
 
 
 def verify_attempt(
-    gallery: Gallery, subject: str, attempt: Attempt, spec: ThresholdSpec
+    gallery: Gallery, subject: str, attempt: Attempt, spec: AnyThreshold
 ) -> VerifyResult:
     """1:1 with the P8 gate: no match without passed quality and passed liveness."""
+    demo = isinstance(spec, DemoThreshold)
     if attempt.quality_passed is not True:
-        return VerifyResult("no_decision", None, None, 0, "quality")
+        return VerifyResult("no_decision", None, None, 0, "quality", demo)
     if not isinstance(attempt.liveness, LivenessResult) or not attempt.liveness.passed:
-        return VerifyResult("no_decision", None, None, 0, "liveness")
+        return VerifyResult("no_decision", None, None, 0, "liveness", demo)
     if not attempt.liveness.covers(attempt.probe_ts_ns):
-        return VerifyResult("no_decision", None, None, 0, "liveness")  # another capture
+        return VerifyResult("no_decision", None, None, 0, "liveness", demo)  # another capture
     return gallery.verify(subject, attempt.probe, spec)
 
 

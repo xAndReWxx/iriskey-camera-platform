@@ -108,7 +108,11 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     "events_dropped": frozenset({"count"}),
     # Sprint 10 (A26): biometric outcomes. Decision and counts only: never a distance,
     # a score list, a template or a subject code.
-    "verify_result": frozenset({"decision", "reason", "templates", "attempt_id", "input"}),
+    # ``demo``: made with a limit that was not tested on enough people (A36).
+    "verify_result": frozenset({"decision", "reason", "templates", "demo", "attempt_id", "input"}),
+    # Sprint 14 (A36): enrolment outcome, and the words that guide the person.
+    "enrol_result": frozenset({"decision", "reason", "templates", "attempt_id", "input"}),
+    "guide": frozenset({"hint", "attempt_id", "input"}),
     "identify_result": frozenset({"identified", "skipped"}),
     "gallery_error": frozenset({"damaged", "stale_format"}),
     # Sprint 12: PLR liveness of one attempt (A28): decision and reason names only.

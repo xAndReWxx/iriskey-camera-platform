@@ -1065,6 +1065,44 @@ SPRINT13_EXTRAS = {
 }
 
 
+LIVE_TESTS = "tests/replay/test_live_path.py"
+FILE_TESTS = "tests/unit/test_verify_files.py"
+SPRINT14_EXTRAS = {
+    "X14-files": (
+        "no match without the match limit and the liveness ranges; the demo limit is separate",
+        [
+            f"{FILE_TESTS}::test_the_files_in_the_repo_are_valid_and_hold_no_real_limit_yet",
+            f"{FILE_TESTS}::test_the_demo_limit_and_the_real_limit_are_never_mixed",
+            f"{LIVE_TESTS}::test_what_is_missing_is_said_before_the_camera_opens",
+            f"{LIVE_TESTS}::test_without_demo_there_is_no_match_until_a_real_limit_exists",
+            f"{FLOW_TESTS}::test_without_a_match_limit_there_is_no_decision",
+        ],
+    ),
+    "X14-tries": (
+        "the limit on tries survives a restart",
+        [
+            "tests/unit/test_tries.py",
+            f"{LIVE_TESTS}::test_the_commands_on_recordings",
+        ],
+    ),
+    "X14-words": (
+        "words only: no size, distance or score for the person or in the events",
+        [
+            f"{LIVE_TESTS}::test_the_guide_brings_the_eye_to_the_right_place",
+            f"{LIVE_TESTS}::test_enrol_then_verify_on_a_running_camera",
+        ],
+    ),
+    "X14-led": (
+        "the flash LED stays off until the wiring is confirmed; random flash time",
+        [
+            f"{FILE_TESTS}::test_the_flash_led_is_off_until_somebody_confirms_the_wiring",
+            f"{LIVE_TESTS}::test_the_flash_comes_at_a_time_nobody_can_know",
+            f"{LIVE_TESTS}::test_the_real_flash_time_uses_the_system_random_numbers",
+        ],
+    ),
+}
+
+
 def extra_hardening_docs(root: Path) -> Result:
     needed = [
         "deploy/systemd/iriskey.service",
@@ -1148,7 +1186,9 @@ EXTRAS: dict[int, dict[str, tuple[str, list[str]]]] = {
     11: SPRINT11_EXTRAS,
     12: SPRINT12_EXTRAS,
     13: SPRINT13_EXTRAS,
+    14: SPRINT14_EXTRAS,
 }
+ALL_FROM = 13  # from this sprint on, a gate also runs the extras of every sprint before it
 
 
 def extra_network(root: Path) -> Result:
@@ -1163,11 +1203,11 @@ def extra_network(root: Path) -> Result:
 
 
 def sprint_extras(root: Path, sprint: int) -> list[Result]:
-    """The extras of one sprint; the final gate (13) runs those of every sprint. Sprints
-    3, 4 and 6 have none of their own that a script can run (docs/PLAN.md)."""
+    """The extras of one sprint; from the final gate (13) on, those of every sprint up to
+    it. Sprints 3, 4 and 6 have none of their own that a script can run (docs/PLAN.md)."""
 
     def on(*sprints: int) -> bool:
-        return sprint in (*sprints, 13)
+        return sprint in sprints or (sprint >= ALL_FROM and min(sprints) <= sprint)
 
     results = [
         extra_tests(root, check, what, nodes)

@@ -1,0 +1,9 @@
+# The match limit for 'iriskey verify --demo' ONLY (Sprint 14, A36).
+# Nobody has tested it on enough people: it does not say how often a stranger is accepted.
+# Every result made with it says "demo: true" in its signed event.
+# The real limit (threshold.yaml) comes from about 30 people (Sprint 17) and does not exist yet.
+schema: iriskey.threshold-demo/v1
+threshold: 0.32
+code_format: iris-a24-v1
+matcher: hdnorm-v1-s8-n10000-m2048
+source: "usual value in published work on iris codes (about 0.32); not from our own data"

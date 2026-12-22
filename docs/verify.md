@@ -1,0 +1,117 @@
+# Enrol and verify (Sprint 14)
+
+Two commands on the Pi:
+
+```
+.venv/bin/python -m iriskey enrol  --subject s001    # save the iris code of one person
+.venv/bin/python -m iriskey verify --subject s001    # compare the eye with the saved code
+```
+
+`s001` is a pseudonym, never a name. The words for the person ("Come closer.", "Hold still.")
+go to stderr, the events to stdout. **The exit code of `verify` never says whether the eye
+matched**: read the signed `verify_result` event (or use the screen program, Sprint 16).
+
+**Evidence so far: synthetic only** (drawn eyes, `tests/replay/test_live_path.py`). No real eye
+has been enrolled or verified.
+
+## What `verify` does
+
+1. **Checks what it needs before the camera opens.** If something is missing it says so and ends
+   with `no_decision`. Nobody is filmed for nothing.
+2. **Aims.** It uses the newest picture only and says one thing at a time: closer, further, hold
+   still, open your eye. Limit: 20 seconds.
+3. **Waits 1.5 to 4 seconds.** Nobody can know how long. The eye must stay in place.
+4. **Flashes the visible LED** for 0.2 s and records 4 seconds: a living pupil gets smaller.
+5. **Decides.** It takes the **sharpest** good picture of the half second before the flash,
+   checks that the frames after the flash show the same iris, checks the reaction of the
+   pupil, and only then compares with the saved code.
+
+`enrol` aims the same way, takes the sharpest picture of each of 5 short parts of 2 seconds,
+checks that they agree with each other, and saves **one** encrypted code. It does not flash.
+
+## The three files it decides with (`config/verify/`)
+
+| File | Holds | Exists? | Made in |
+|---|---|---|---|
+| `threshold.yaml` | the match limit, with the number of people it was tested on | **no** | Sprint 17 (about 30 people) |
+| `liveness.yaml` | the normal range of the pupil reaction | **no** | Sprint 15 (own recordings, `docs/reports/p8-t3-plan.md`) |
+| `threshold-demo.yaml` | a limit from published work, **not tested by us** | yes | used only with `--demo` |
+
+A missing file gives `no_decision`. A file with a mistake stops the program with a message.
+`--demo` changes the match limit only. It never skips the liveness check. Every result then says
+`demo: true` in the signed event.
+
+Format (the program refuses unknown or missing keys):
+
+```yaml
+# threshold.yaml
+schema: iriskey.threshold/v1
+threshold: 0.30            # from the evaluation report
+code_format: iris-a24-v1   # must be the version in use
+matcher: hdnorm-v1-s8-n10000-m2048
+target_fmr: 0.01           # must be supported by the number of pairs of people
+subjects: 30
+genuine: 90
+impostor: 435
+report: docs/reports/p7-t7.md
+```
+
+```yaml
+# liveness.yaml
+schema: iriskey.liveness/v1
+ca_bpd_min: 0.08           # example numbers, not measured
+lat_min_s: 0.10
+lat_max_s: 0.60
+cv_min_mm_s: 0.5
+subjects: 1
+attempts: 5
+source: docs/reports/p8-t3.md
+onset_offset_ns: 0         # delay from the LED to the picture (P2-T5)
+scale_source: calculated   # or configured: must be the same as in use
+```
+
+## Reasons for `no_decision`
+
+| Reason | Meaning |
+|---|---|
+| `too_many_tries` | the limit of tries is used up (see below) |
+| `no_templates`, `gallery_error` | nothing saved for this code / the saved file is damaged |
+| `no_threshold`, `not_calibrated` | a file of the table above is missing |
+| `no_stimulus` | the flash LED is not confirmed (`stimulus.wiring_confirmed: false`), or it refused |
+| `aim_timeout` | the eye was not right within 20 seconds |
+| `frames_ended`, `quality` | the pictures stopped / none was good enough |
+| `liveness` | the reaction was missing, wrong, or of another eye; the `liveness_result` event names the check |
+
+## Limits that protect
+
+- **Tries:** 5 flashes in 10 minutes for the whole device (`verify.max_tries`,
+  `verify.window_minutes`). The count is written before the flash, so ending the program does not
+  hide it, and it survives a restart. A match clears it.
+- **Fixed exposure:** a profile with auto exposure is refused, and only pictures that really have
+  the exposure of the profile count (the camera reports it with every picture).
+- **Flash LED:** GPIO 27 is never touched while `stimulus.wiring_confirmed` is `false`.
+- **Infrared:** neither command switches infrared on. The reminder stays until the safety document
+  is approved.
+- **Nothing secret in the events or on the screen:** no distance, no score, no value of the pupil
+  reaction, no subject code.
+
+## Known limits
+
+- **One flash is a weak test against a video.** A video whose pupil reacts at the right moment by
+  luck passes. The chance is about the width of the accepted latency range divided by the waiting
+  range of 2.5 s: with the example numbers above about 20 % for each try. A second flash at another
+  random time would bring it down to about 4 %. Proposal for Sprint 15, when the real range is known.
+- The hint "closer / further" uses the size of the iris, which is a little different for every
+  person. It is **not** a safety device: the smallest distance to a lamp needs a real spacer.
+- An attempt needs more light time than one infrared pulse may last (ISSUE-082).
+- The LED flash and the camera clock are the same clock on the Pi; the small delay between the
+  LED and the picture is not measured yet (P2-T5).
+
+## On a recording (tests, demo)
+
+```
+python -m iriskey verify --subject s001 --source replay --recording <folder> \
+    --lock-dir <private folder> --onset-ns <time of the flash> --demo
+```
+
+The events then say `input: replay`. The recording must be sealed with the same data key.

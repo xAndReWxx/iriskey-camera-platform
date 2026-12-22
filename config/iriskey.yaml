@@ -26,3 +26,10 @@ modules:                  # P4-T1: names from iriskey.modules.AVAILABLE only (no
 ir:                       # Sprint 8: IR illuminator. OFF. Never switched on by config alone:
   enabled: false          # also needs hardware_ready, an APPROVED docs/safety/ir-exposure.md
   hardware_ready: false   # (SHA-256 in exposure_doc_sha256) and a run-time arm (iriskey.safety.ir)
+verify:                   # Sprint 14: enrol and verify (A36)
+  files_dir: config/verify  # threshold.yaml, threshold-demo.yaml, liveness.yaml; missing = no_decision
+  max_tries: 5            # flashes in window_minutes; the count survives a restart
+  window_minutes: 10
+stimulus:                 # visible flash LED on BCM 27
+  wiring_confirmed: false # true only after a person has checked the wiring; until then it never lights
+  flash_ms: 200

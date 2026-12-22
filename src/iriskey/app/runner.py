@@ -123,6 +123,7 @@ class RunRequest:
 
 
 SourceFactory = Callable[[AppConfig], CameraSource]
+Task = Callable[[CaptureManager], int]  # returns an exit code
 
 
 class Runner:
@@ -153,6 +154,7 @@ class Runner:
         self._module_events: EventBus | None = None
         self._lost_recording = False
         self._result: int | None = None  # exit code of a session that ran to its end
+        self._task: Task | None = None
 
     # --- checks before the camera opens -------------------------------------------------
 
@@ -200,7 +202,11 @@ class Runner:
     def _supervisor_gone(self) -> bool:
         return self._supervisor_pid is not None and os.getppid() != self._supervisor_pid
 
-    def run(self, request: RunRequest) -> int:
+    def run(self, request: RunRequest, task: Task | None = None) -> int:
+        """``task`` (Sprint 14: enrol, verify): runs instead of the recording work, on the
+        main thread, with the camera owned and capturing. Its errors, signals and exit
+        codes are handled like those of a recording session; no modules are started."""
+        self._task = task
         if self._config.ir.enabled:
             # Sprint 8 review: never accept IR in the config while nothing wires the
             # interlock (Sprint 12 does, with an operator arm at run time).
@@ -352,6 +358,8 @@ class Runner:
 
     def _work(self, manager: CaptureManager, data: DataDir | None, request: RunRequest) -> int:
         cfg = self._config
+        if self._task is not None:
+            return self._task(manager)
         self._start_modules(manager)
         recorder = None
         if request.burst_seconds is not None:

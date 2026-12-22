@@ -17,6 +17,8 @@ Example (all keys optional)::
     preview: {enabled: false, host: 127.0.0.1, port: 8090}
     modules: {frame_stats: {enabled: false, settings: {every_n: 60}}}
     ir: {enabled: false}   # Sprint 8: see iriskey.safety.ir (never on by config alone)
+    verify: {files_dir: config/verify, max_tries: 5, window_minutes: 10}  # Sprint 14
+    stimulus: {wiring_confirmed: false, flash_ms: 200}
 
 ``keys_dir`` (S7-T1) holds ``data.key`` (seals every recording) and ``preview.token``
 (S7-T2); create them with ``python -m iriskey init-keys``. It must be outside the data
@@ -24,6 +26,11 @@ directory and outside the repository (checked when the app starts).
 
 ``modules`` (P4-T1): keys must be names in ``iriskey.modules.AVAILABLE`` (never import
 paths); ``settings`` are checked against the module's declared ``SETTINGS``.
+
+``verify`` (Sprint 14, A36): where the match limit and the liveness ranges are read from (a
+relative folder is inside the checkout) and how many tries are allowed in a time window.
+``stimulus.wiring_confirmed``: the flash LED (BCM 27) is never switched on while this is
+false. Set it only after a person has checked the wiring.
 """
 
 from __future__ import annotations
@@ -69,6 +76,23 @@ class ModuleConfig:
 
 
 @dataclass(frozen=True)
+class VerifyConfig:
+    files_dir: str = "config/verify"
+    max_tries: int = 5
+    window_minutes: float = 10.0
+
+    @property
+    def files_path(self) -> Path:
+        return CHECKOUT / Path(self.files_dir).expanduser()  # an absolute one stays
+
+
+@dataclass(frozen=True)
+class StimulusConfig:
+    wiring_confirmed: bool = False
+    flash_ms: int = 200
+
+
+@dataclass(frozen=True)
 class AppConfig:
     profile: str = "eye-60"  # D18
     still_profile: str | None = "full-14"
@@ -80,6 +104,8 @@ class AppConfig:
     preview: PreviewSettings = field(default_factory=PreviewSettings)
     modules: tuple[ModuleConfig, ...] = ()
     ir: IrConfig = field(default_factory=IrConfig)
+    verify: VerifyConfig = field(default_factory=VerifyConfig)
+    stimulus: StimulusConfig = field(default_factory=StimulusConfig)
 
     @property
     def enabled_modules(self) -> tuple[ModuleConfig, ...]:
@@ -173,6 +199,8 @@ def parse_config(data: object) -> AppConfig:
             "preview",
             "modules",
             "ir",
+            "verify",
+            "stimulus",
         },
     )
     kwargs: dict[str, Any] = {}
@@ -203,7 +231,37 @@ def parse_config(data: object) -> AppConfig:
             kwargs["ir"] = IrConfig.from_mapping(data["ir"])
         except IrSafetyError as exc:
             raise ConfigError(str(exc)) from None
+    if "verify" in data:
+        kwargs["verify"] = _verify(data["verify"])
+    if "stimulus" in data:
+        kwargs["stimulus"] = _stimulus(data["stimulus"])
     return AppConfig(**kwargs)
+
+
+def _verify(data: object) -> VerifyConfig:
+    if not isinstance(data, Mapping):
+        raise ConfigError("verify must be a mapping")
+    _check_keys("verify", data, {"files_dir", "max_tries", "window_minutes"})
+    default = VerifyConfig()
+    return VerifyConfig(
+        files_dir=check_data_dir(data.get("files_dir", default.files_dir), "verify.files_dir"),
+        max_tries=_int("verify.max_tries", data.get("max_tries", default.max_tries), 1, 20),
+        window_minutes=_number(
+            "verify.window_minutes", data.get("window_minutes", default.window_minutes), 1, 1440
+        ),
+    )
+
+
+def _stimulus(data: object) -> StimulusConfig:
+    if not isinstance(data, Mapping):
+        raise ConfigError("stimulus must be a mapping")
+    _check_keys("stimulus", data, {"wiring_confirmed", "flash_ms"})
+    confirmed = data.get("wiring_confirmed", False)
+    if not isinstance(confirmed, bool):
+        raise ConfigError("stimulus.wiring_confirmed must be true or false")
+    # The controller has its own fixed limits; this is only the usual length.
+    flash_ms = _int("stimulus.flash_ms", data.get("flash_ms", 200), 20, 1000)
+    return StimulusConfig(wiring_confirmed=confirmed, flash_ms=flash_ms)
 
 
 def _modules(data: object) -> tuple[ModuleConfig, ...]:

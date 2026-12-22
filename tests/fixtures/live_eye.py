@@ -1,0 +1,158 @@
+"""A drawn eye in front of a simulated camera, for the live path (Sprint 14).
+
+``LiveEye`` makes frames on its own clock: the pupil reacts to ``flash()`` like the
+``synth_plr`` model, and a ``script`` can move, blur, hide or replace the eye over time.
+``LiveEyeCamera`` gives the same frames in real time as a ``CameraSource``.
+
+Evidence: **synthetic**.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from fixtures.eye_cache import drawn_eye, with_noise
+from fixtures.synth_eye import EyeParams
+from fixtures.synth_plr import PlrParams, model
+from iriskey.camera.source import (
+    CameraSource,
+    SourceInfo,
+    SourceNotStartedError,
+    SourceStoppedError,
+)
+from iriskey.core.frame import Frame
+from iriskey.modules.eye.calibration import scale_for
+
+W, H = 1536, 864
+SCALE = scale_for(W, 125.0)
+REFLEX = PlrParams(bpd=5.0, ca=1.2)
+METADATA = {"ExposureTime": 3995, "AnalogueGain": 2.0}  # eye-60, as the sensor rounds it
+
+
+@dataclass(frozen=True)
+class Scene:
+    """What is in front of the camera at one moment."""
+
+    person: int | None = 7  # None: nobody
+    size: float = 1.0  # x the iris size at the rig distance (closer = larger)
+    dx: float = 0.0  # px, whole eye
+    blur: float = 0.8
+    reflex: bool = True  # False: a print or a screen
+    lid: float | None = None  # upper lid, px from the iris centre
+    level: int | None = None  # a flat picture of this grey level
+
+
+Script = Callable[[float], Scene]
+
+
+def draw(scene: Scene, pupil_mm: float) -> np.ndarray:
+    if scene.level is not None:
+        return np.full((H, W), scene.level, np.uint8)
+    if scene.person is None:
+        return np.full((H, W), 128, np.uint8)
+    px = round(pupil_mm * SCALE.px_per_mm * scene.size * 2) / 2  # 0.5 px steps (cached)
+    img = drawn_eye(
+        EyeParams(
+            iris_pattern=scene.person,
+            iris_texture=14.0,
+            noise_sigma=0.0,
+            pupil_axes=(px, px),
+            iris_diameter=166.0 * scene.size,
+            blur_sigma=scene.blur,
+            upper_lid=scene.lid,
+        )
+    )
+    return np.roll(img, round(scene.dx), axis=1) if scene.dx else img
+
+
+class LiveEye:
+    def __init__(
+        self,
+        script: Script | None = None,
+        *,
+        fps: float = 30.0,
+        seconds: float = 60.0,
+        start_ns: int = 7_000_000_000,
+        lost: Callable[[int], bool] = lambda _i: False,
+    ) -> None:
+        self._script = script or (lambda _t: Scene())
+        self.fps = fps
+        self._count = int(seconds * fps)
+        self._start = start_ns
+        self._lost = lost
+        self.now = start_ns
+        self.onset: int | None = None
+        self.flashes = 0
+        self._rng = np.random.default_rng(1)
+
+    def flash(self) -> int:
+        self.flashes += 1
+        self.onset = self.now + 3_000_000
+        return self.onset
+
+    def picture(self, ts_ns: int) -> np.ndarray:
+        scene = self._script((ts_ns - self._start) / 1e9)
+        mm = REFLEX.bpd
+        if self.onset is not None and scene.reflex:
+            mm = float(model(np.array([(ts_ns - self.onset) / 1e9]), REFLEX)[0])
+        return with_noise(draw(scene, mm), self._rng)
+
+    def __iter__(self) -> Iterator[Frame]:
+        for i in range(self._count):
+            if self._lost(i):
+                continue
+            self.now = self._start + round(i * 1e9 / self.fps)
+            yield Frame(i, self.now, self.picture(self.now), METADATA)
+
+
+def only(**changes: object) -> Script:
+    """The same scene all the time."""
+    scene = replace(Scene(), **changes)  # type: ignore[arg-type]
+    return lambda _t: scene
+
+
+class LiveEyeCamera(CameraSource):
+    """The drawn eye in real time on the monotonic clock. It sees a GPIO pin: ``lit``
+    returns the time the LED went on, or None."""
+
+    def __init__(self, lit: Callable[[], int | None], script: Script | None = None) -> None:
+        self._info = SourceInfo("drawn-eye", W, H, 30.0)
+        self._lit = lit
+        self._script = script
+        self._running = False
+        self._eye: LiveEye | None = None
+        self._i = 0
+        self.metadata: dict[str, object] = dict(METADATA)
+
+    @property
+    def info(self) -> SourceInfo:
+        return self._info
+
+    @property
+    def is_running(self) -> bool:
+        return self._running
+
+    def start(self) -> None:
+        self._running = True
+        self._start = time.monotonic_ns()
+        self._eye = LiveEye(self._script, start_ns=self._start)
+
+    def stop(self) -> None:
+        self._running = False
+
+    def read(self, timeout: float | None = None) -> Frame:
+        if self._eye is None:
+            raise SourceNotStartedError("start() first")
+        due = self._start + round(self._i * 1e9 / self._info.fps)
+        while time.monotonic_ns() < due:
+            if not self._running:
+                raise SourceStoppedError("stopped")
+            time.sleep(0.002)
+        self._eye.onset = self._lit()
+        frame = Frame(self._i, due, self._eye.picture(due), self.metadata)
+        self._i += 1
+        return frame

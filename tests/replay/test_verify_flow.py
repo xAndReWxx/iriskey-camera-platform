@@ -9,7 +9,6 @@ the stimulus onset is on the same clock. Upper bound only: no real eye, no IR.
 from __future__ import annotations
 
 import dataclasses
-import functools
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +16,7 @@ import pytest
 
 pytest.importorskip("cv2")
 
+from fixtures.eye_cache import drawn_eye, with_noise  # noqa: E402
 from fixtures.synth_eye import EyeParams, make_eye  # noqa: E402
 from fixtures.synth_plr import PlrParams, model  # noqa: E402
 from iriskey.app.biometrics import Gallery, ThresholdSpec, enroll  # noqa: E402
@@ -46,26 +46,34 @@ SPEC = ThresholdSpec(0.32, CODE_FORMAT, MATCHER_VERSION, 0.05, 20, 60, 1710, "do
 CAL = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/test.md")
 
 
-@functools.lru_cache(maxsize=256)
-def _eye(person: int, px_half_steps: int) -> np.ndarray:
+def _eye(person: int, px_half_steps: int, blur: float = 0.8) -> np.ndarray:
     """The noise-free eye for a pupil size (0.5 px steps): drawing is slow, so frames
     reuse it and get their own sensor noise below."""
     px = px_half_steps / 2
-    img, _ = make_eye(
-        EyeParams(iris_pattern=person, iris_texture=14.0, noise_sigma=0.0, pupil_axes=(px, px))
+    return drawn_eye(
+        EyeParams(
+            iris_pattern=person,
+            iris_texture=14.0,
+            noise_sigma=0.0,
+            pupil_axes=(px, px),
+            blur_sigma=blur,
+        )
     )
-    img.setflags(write=False)
-    return img
 
 
-def _frames(person: int, plr: PlrParams | None, start: float = -0.7, end: float = 4.3):
+def _frames(
+    person: int,
+    plr: PlrParams | None,
+    start: float = -0.7,
+    end: float = 4.3,
+    blur: float = 0.8,
+):
     t = np.arange(start, end, 1.0 / FPS)
     d_mm = model(t, plr) if plr is not None else np.full(t.size, 5.0)
     rng = np.random.default_rng(person)
     for i, (ti, d) in enumerate(zip(t, d_mm, strict=True)):
-        base = _eye(person, round(float(d) * SCALE.px_per_mm * 2))
-        noisy = base.astype(np.float32) + rng.normal(0, 2.0, base.shape).astype(np.float32)
-        img = np.clip(np.rint(noisy), 0, 255).astype(np.uint8)
+        base = _eye(person, round(float(d) * SCALE.px_per_mm * 2), blur)
+        img = with_noise(base, rng)
         yield Frame(index=i, sensor_ts_ns=ONSET + int(round(ti * 1e9)), pixels=img)
 
 
@@ -120,6 +128,7 @@ def test_a_live_genuine_attempt_matches(setup) -> None:  # type: ignore[no-untyp
         "decision": "match",
         "reason": "",
         "templates": 1,
+        "demo": False,
         "attempt_id": "",
         "input": "replay",
     }
@@ -195,11 +204,58 @@ def _flow(setup, frames):  # type: ignore[no-untyped-def]
 @pytest.mark.parametrize("swap", [-0.3, -0.1, 0.05, 0.2])
 def test_a_print_followed_by_another_live_eye_never_matches(setup, swap: float) -> None:  # type: ignore[no-untyped-def]
     """A print of the enrolled eye until ``swap`` s, then a live impostor. Only the swap
-    at -0.6 s (before the baseline) was refused before."""
-    frames = _renumbered([*_frames(7, None, end=swap), *_frames(8, LIVE, start=swap)])
+    at -0.6 s (before the baseline) was refused before. The print is the sharper one, so
+    it is the picture that is compared (Sprint 14: the sharpest of the baseline)."""
+    live = _frames(8, LIVE, start=swap, blur=1.5)
+    frames = _renumbered([*_frames(7, None, end=swap), *live])
     out = _flow(setup, frames)
     assert out.verify.decision == "no_decision" and out.verify.reason == "liveness"
     assert out.liveness.decision == "invalid" and out.liveness.reasons == ("eye_changed",)
+
+
+@pytest.mark.parametrize("swap", [-0.3, -0.1])
+def test_a_blurred_print_before_a_sharp_live_eye_never_matches(setup, swap: float) -> None:  # type: ignore[no-untyped-def]
+    """The same swap, but now the living impostor is sharper and is compared itself."""
+    print_frames = _frames(7, None, end=swap, blur=1.5)
+    out = _flow(setup, _renumbered([*print_frames, *_frames(8, LIVE, start=swap)]))
+    assert out.verify.decision == "no_match"
+
+
+def test_the_sharpest_picture_of_the_baseline_is_compared(setup, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from iriskey.app import attempt
+
+    seen = []
+    real = attempt.code_of
+    monkeypatch.setattr(attempt, "code_of", lambda s, shot: seen.append(shot) or real(s, shot))
+    frames = [*_frames(7, LIVE, end=-0.2, blur=1.5), *_frames(7, LIVE, start=-0.2, end=-0.1)]
+    frames += _frames(7, LIVE, start=-0.1, blur=1.5)
+    out = _flow(setup, _renumbered(frames))
+    assert out.verify.decision == "match"
+    assert -0.2 <= (seen[0].ts_ns - ONSET) / 1e9 < -0.1
+
+
+def test_without_a_match_limit_there_is_no_decision(setup) -> None:  # type: ignore[no-untyped-def]
+    events: list = []
+    flow = VerifyFlow(setup[0], None, CAL, SCALE, FPS)
+    out = flow.run(_frames(7, LIVE), ONSET, "s001", emit=lambda n, f: events.append(dict(f)))
+    assert (out.verify.decision, out.verify.reason) == ("no_decision", "no_threshold")
+    assert not out.liveness.passed
+
+
+def test_liveness_ranges_made_with_another_scale_do_not_count(setup) -> None:  # type: ignore[no-untyped-def]
+    other = dataclasses.replace(CAL, scale_source="configured")
+    out = VerifyFlow(setup[0], SPEC, other, SCALE, FPS).run(_frames(7, LIVE), ONSET, "s001")
+    assert out.liveness.decision == "not_calibrated" and out.verify.decision == "no_decision"
+
+
+def test_a_demo_limit_marks_every_result(setup) -> None:  # type: ignore[no-untyped-def]
+    from iriskey.app.biometrics import DemoThreshold
+
+    demo = DemoThreshold(0.32, CODE_FORMAT, MATCHER_VERSION, "a test")
+    good = VerifyFlow(setup[0], demo, CAL, SCALE, FPS).run(_frames(7, LIVE), ONSET, "s001")
+    assert good.verify.decision == "match" and good.verify.event_fields()["demo"] is True
+    bad = VerifyFlow(setup[0], demo, None, SCALE, FPS).run(_frames(7, LIVE), ONSET, "s001")
+    assert bad.verify.decision == "no_decision" and bad.verify.event_fields()["demo"] is True
 
 
 @pytest.mark.parametrize("hole", [(-0.35, -0.05), (0.5, 0.75)])
