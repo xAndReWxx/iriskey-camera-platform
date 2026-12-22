@@ -22,9 +22,16 @@ off or delete them when done.
   card for a while; if that matters, write a new card later. After this restart also run
   `vcgencmd get_rsts` once and note the value (it helps with ISSUE-080).
 - [ ] **Power of the Pi (ISSUE-080):** it restarted by itself on 2026-12-22 at about 08:07, under test
-  load, and nobody had unplugged it. Check that the power supply is the official one (5.1 V 3 A,
-  USB-C), plugged directly into the wall, and that its plug sits tight. Try another supply if you
-  have one. Add a heat sink or a fan before any 24-hour run (83 °C under full test load).
+  load. Nobody had unplugged it, and the supply is the official one. Do these two lines **before**
+  the restart of the swap step: they keep the system log over a restart (at most 100 MB), so the
+  next case can be explained:
+  ```
+  sudo mkdir -p /etc/systemd/journald.conf.d
+  printf '[Journal]\nStorage=persistent\nSystemMaxUse=100M\n' | sudo tee /etc/systemd/journald.conf.d/90-iriskey-persistent.conf
+  ```
+  Also check that the supply is plugged directly into the wall (no USB hub, no loose power strip)
+  and that the USB-C plug sits tight. Add a heat sink or a fan before any 24-hour run (83 °C under
+  full test load).
 - [ ] Approve or change the new decisions A32 (1 % limit for searches), A33 (exit codes) and A34
   (same eye before and after the flash), and read the recommendations for A20–A31 in
   `docs/DECISIONS.md`.
