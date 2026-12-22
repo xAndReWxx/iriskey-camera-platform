@@ -6,12 +6,15 @@ ending the program in the middle does not hide it. Aiming without a flash costs 
 and tells nothing, so it is not counted.
 
 At most ``max_tries`` in ``window_s``; then ``blocked_s`` says how long to wait. A match
-clears the list. The limit is for the whole device, not per person, so the file holds
-only times: no subject code.
+takes back **its own** try only: the tries of somebody else before it still count, so an
+enrolled person cannot give an attacker new tries. The limit is for the whole device, not
+per person, so the file holds only times: no subject code.
 
-The Pi has no hardware clock, so the clock may jump. A time in the future counts as now:
-that can make a block at most ``window_s`` long, never longer. A damaged file counts as
-"all tries used" (fail closed) and is written new.
+**Time since boot, not the clock (ISSUE-085):** the Pi has no hardware clock, so its clock can
+jump by hours, and a jump would make all tries look old. The times here count from the start
+of the computer. Tries from before a restart count as made at the start: with all tries used,
+a restart means waiting the whole window again. A damaged file counts as "all tries used"
+(fail closed) and is written new.
 """
 
 from __future__ import annotations
@@ -25,6 +28,15 @@ from pathlib import Path
 
 FILE_NAME = "verify-tries.json"
 MAX_BYTES = 64 * 1024
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+
+
+def boot_id() -> str:
+    """Names this start of the computer; "" where there is no such name (the laptop)."""
+    try:
+        return BOOT_ID.read_text(encoding="ascii").strip()
+    except OSError:
+        return ""
 
 
 class TryLimit:
@@ -35,7 +47,8 @@ class TryLimit:
         path: Path,
         max_tries: int,
         window_s: float,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] = time.monotonic,
+        boot: Callable[[], str] = boot_id,
     ) -> None:
         if isinstance(max_tries, bool) or not isinstance(max_tries, int) or max_tries < 1:
             raise ValueError("max_tries must be an int >= 1")
@@ -45,6 +58,7 @@ class TryLimit:
         self._max = max_tries
         self._window = float(window_s)
         self._clock = clock
+        self._boot = boot()
 
     def blocked_s(self) -> float:
         """Seconds until the next try is allowed; 0 = now."""
@@ -59,9 +73,9 @@ class TryLimit:
         now = self._clock()
         self._save([*self._load(now), now][-self._max :])
 
-    def clear(self) -> None:
-        """After a match."""
-        self._save([])
+    def forgive(self) -> None:
+        """After a match: take back the newest try, and only that one."""
+        self._save(self._load(self._clock())[:-1])
 
     def _load(self, now: float) -> list[float]:
         try:
@@ -71,16 +85,18 @@ class TryLimit:
             return []
         try:
             data = json.loads(raw)
-            if not isinstance(data, list) or len(raw) > MAX_BYTES:
-                raise ValueError("not a list of times")
-            times = [float(v) for v in data]
+            if len(raw) > MAX_BYTES or not isinstance(data, dict) or set(data) != {"boot", "times"}:
+                raise ValueError("not a list of tries")
+            times = [float(v) for v in data["times"]]
             if not all(math.isfinite(v) for v in times):
                 raise ValueError("not a time")
         except (TypeError, ValueError, RecursionError):
             times = [now] * self._max
             self._save(times)  # else the block would start again at every look
             return times
-        if any(t > now for t in times):  # the clock went back
+        if data["boot"] != self._boot:
+            times = [0.0] * len(times)  # before this start of the computer
+        elif any(t > now for t in times):  # a restart that has no name
             times = [min(t, now) for t in times]
             self._save(times)
         return sorted(t for t in times if t > now - self._window)
@@ -90,7 +106,13 @@ class TryLimit:
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(tmp, flags, 0o600)
         with os.fdopen(fd, "w", encoding="ascii") as stream:
-            json.dump(times, stream)
+            json.dump({"boot": self._boot, "times": times}, stream)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(tmp, self._path)
+        if os.name == "posix":  # the new name must survive a power cut too
+            folder = os.open(self._path.parent, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)

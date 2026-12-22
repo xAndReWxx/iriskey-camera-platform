@@ -313,7 +313,7 @@ class PupilDetector:
         view = y[y0:y1, x0:x1]
         first_try: Diagnosis | None = None
         for cand in self.candidates(view, limit):
-            d = self._try(view, cand)
+            d = self._try(view, cand, y, (x0, y0))
             if d.stage == "found":
                 return _shifted(d, x0, y0)
             first_try = first_try or d
@@ -344,7 +344,17 @@ class PupilDetector:
         x0, y0, x1, y1 = self.roi
         return x0 <= result.cx < x1 and y0 <= result.cy < y1
 
-    def _try(self, y: np.ndarray, cand: Candidate) -> Diagnosis:
+    def _try(
+        self,
+        y: np.ndarray,
+        cand: Candidate,
+        frame: np.ndarray | None = None,
+        origin: tuple[int, int] = (0, 0),
+    ) -> Diagnosis:
+        """Stages 2 to 5 for one place. ``y`` may be a part of ``frame`` that starts at
+        ``origin``: the iris can reach outside that part, so its check uses the frame."""
+        whole = y if frame is None else frame
+        ox, oy = origin
         if cand.contrast < self.needed_contrast(cand.surround):
             return Diagnosis("low_contrast", cand, None, None)
         best = Diagnosis("first_ellipse_failed", cand, None, None)
@@ -353,13 +363,13 @@ class PupilDetector:
         ):
             first = FirstEllipse(*found)
             # The quick look for an iris (0.1 ms) comes before the ray fit (0.7 ms).
-            if not self._has_iris(y, first.cx, first.cy, first.r):
+            if not self._has_iris(whole, first.cx + ox, first.cy + oy, first.r):
                 best = Diagnosis("no_iris", cand, first, None)
                 continue
             result = self.fit_rays(y, first)
             if result is None:
                 best = Diagnosis("ray_fit_failed", cand, first, None)
-            elif self._has_iris(y, result.cx, result.cy, result.diameter / 2):
+            elif self._has_iris(whole, result.cx + ox, result.cy + oy, result.diameter / 2):
                 return Diagnosis("found", cand, first, result)
             else:
                 best = Diagnosis("no_iris", cand, first, None)

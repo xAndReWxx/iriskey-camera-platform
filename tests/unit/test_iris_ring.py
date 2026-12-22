@@ -83,6 +83,22 @@ def test_any_place_in_the_picture_is_safe_to_ask(cx: float, cy: float, r: float)
     assert CHECK.iris_around(noise, cx, cy, r) is None
 
 
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -5.0, 9999.0])
+def test_a_place_outside_the_picture_is_no_iris(bad: float) -> None:
+    img = np.zeros((864, 1536), np.uint8)
+    assert CHECK.iris_around(img, bad, 400.0, 20.0) is None
+    assert CHECK.iris_around(img, 700.0, bad, 20.0) is None
+    if bad != 9999.0:
+        assert CHECK.iris_around(img, 700.0, 400.0, bad) is None
+
+
+def test_the_roi_may_be_smaller_than_the_iris() -> None:
+    """The roi says where the pupil is. The iris check must still see the whole iris."""
+    img, _ = make_eye(EyeParams())
+    found = PupilDetector(roi=(708, 372, 828, 492)).detect(img)
+    assert found is not None and abs(found.cx - 768) < 1
+
+
 def test_a_clean_oval_pupil_is_kept() -> None:
     """An eye that looks to the side: flat, but nearly every ray agrees."""
     img, _ = make_eye(EyeParams(pupil_axes=(64.0, 46.0), pupil_angle=20.0))

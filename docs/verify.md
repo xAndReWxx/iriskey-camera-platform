@@ -23,8 +23,8 @@ has been enrolled or verified.
 3. **Waits 1.5 to 4 seconds.** Nobody can know how long. The eye must stay in place.
 4. **Flashes the visible LED** for 0.2 s and records 4 seconds: a living pupil gets smaller.
 5. **Decides.** It takes the **sharpest** good picture of the half second before the flash,
-   checks that the frames after the flash show the same iris, checks the reaction of the
-   pupil, and only then compares with the saved code.
+   checks that the picture with the smallest pupil after the flash shows the same iris at the
+   same size, checks the reaction of the pupil, and only then compares with the saved code.
 
 `enrol` aims the same way, takes the sharpest picture of each of 5 short parts of 2 seconds,
 checks that they agree with each other, and saves **one** encrypted code. It does not flash.
@@ -86,7 +86,8 @@ scale_source: calculated   # or configured: must be the same as in use
 
 - **Tries:** 5 flashes in 10 minutes for the whole device (`verify.max_tries`,
   `verify.window_minutes`). The count is written before the flash, so ending the program does not
-  hide it, and it survives a restart. A match clears it.
+  hide it. A match takes back only its own try. The time is counted from the start of the Pi, not
+  from its clock; after a restart the tries from before count as new ones.
 - **Fixed exposure:** a profile with auto exposure is refused, and only pictures that really have
   the exposure of the profile count (the camera reports it with every picture).
 - **Flash LED:** GPIO 27 is never touched while `stimulus.wiring_confirmed` is `false`.
@@ -122,6 +123,8 @@ python examples/consumer/iriskey_screen.py --key-file events.key -- \
   keep it private, never commit it. Who has this key can make a false MATCH.
 - It shows an answer only if the signature is right, the event is at most 10 seconds old
   (`--max-age`), was not used before, and carries the `attempt_id` of **this** attempt.
+- ESC or the time limit ends only this program. An attempt that runs on the Pi through `ssh` goes on
+  to its own end (at most about half a minute); until then the camera is busy.
 - No answer, or an answer it does not trust, is NO DECISION. The answer goes away after 5 seconds.
 - Without `--demo` it never shows a demo or replay result as MATCH. With `--demo` the word DEMO
   stays on the screen all the time. For a live demo **both** programs need `--demo`: this one and

@@ -3,10 +3,13 @@
 This file joins the parts: config and files, the camera (through the ``Runner``, so there
 is one owner and the usual exit codes), the flash LED, the try limit and the events.
 
-``verify`` always ends with exactly one ``verify_result`` event, signed, with the caller's
-``attempt_id``; the exit code says only whether the program worked, **never** whether the
-eye matched (an exit code is not signed). Everything that makes a match impossible is
-checked **before the camera opens**, so nobody is filmed for nothing:
+``verify`` gives one ``verify_result`` event, signed, with the caller's ``attempt_id``. If the
+program cannot do its work (camera busy or lost, a signal, a storage or config error) there
+is **none**: the caller must treat silence as "no decision". The exit code says only whether
+the program worked, **never** whether the eye matched (an exit code is not signed).
+
+Everything that makes a match impossible is checked **before the camera opens**, so nobody
+is filmed for nothing:
 ``too_many_tries``, ``no_templates``, ``gallery_error``, ``no_threshold``,
 ``not_calibrated`` and ``no_stimulus`` (the wiring of the flash LED is not confirmed).
 
@@ -208,13 +211,16 @@ class Recogniser:
     ) -> int:
         assert request.onset_ns is not None  # noqa: S101
         with self._replay(request) as source:
+            if tries.blocked_s() > 0:  # again, now under the lock
+                self._result(request, refused("too_many_tries"))
+                return EXIT_OK
             tries.start()
             flow = VerifyFlow(
                 gallery, limit, calibration, self._scale(source.info.width), source.info.fps
             )
             outcome = flow.run(source, request.onset_ns, request.subject)
             if outcome.verify.decision == "match":
-                tries.clear()
+                tries.forgive()
         self._result(request, outcome)
         return EXIT_OK
 

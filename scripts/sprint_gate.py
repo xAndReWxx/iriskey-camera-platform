@@ -1102,8 +1102,16 @@ SPRINT14_EXTRAS = {
             f"{FLOW_TESTS}::test_without_a_match_limit_there_is_no_decision",
         ],
     ),
+    "X14-attacks": (
+        "never a match: a swap that only bad pictures show, a print that moves away",
+        [
+            f"{FLOW_TESTS}::test_a_reflex_that_only_bad_pictures_show_is_refused",
+            f"{LIVE_TESTS}::test_a_print_that_moves_away_after_the_flash_is_refused",
+            f"{LIVE_TESTS}::test_a_video_with_its_reflex_at_the_wrong_time_is_refused",
+        ],
+    ),
     "X14-tries": (
-        "the limit on tries survives a restart",
+        "the limit on tries survives a restart, a clock jump and the match of somebody else",
         [
             "tests/unit/test_tries.py",
             f"{LIVE_TESTS}::test_the_commands_on_recordings",

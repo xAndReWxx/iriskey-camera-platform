@@ -13,7 +13,11 @@ it before the first frame, the live path (``app.live``) in the middle.
 - the pupil must be tracked in **every** frame of the baseline, near the compared one, so
   nobody can swap a print for an eye there;
 - lost frames, or a changed exposure, make the liveness ``invalid``;
-- the frame that shows the reflex must show the same iris as the compared picture;
+- the frame that shows the reflex must show the same iris as the compared picture, and it
+  must really show the smallest pupil: a reflex that only bad pictures show may belong to
+  another eye (ISSUE-083);
+- the pupil must get smaller **compared with its iris**: a print that is pulled back gets
+  smaller too, but as a whole (ISSUE-084);
 - without a match limit or without liveness ranges there is **never** a match.
 
 Pictures stay in memory and are gone when the attempt ends.
@@ -40,7 +44,15 @@ from iriskey.modules.eye.calibration import Scale
 from iriskey.modules.eye.detector import PupilResult
 from iriskey.modules.eye.quality import IrisQuality, QualityResult
 from iriskey.modules.eye.tracker import PupilTracker
-from iriskey.vision.iris import Circle, IrisCode, IrisSegmenter, encode, hamming, normalize
+from iriskey.vision.iris import (
+    Circle,
+    IrisCode,
+    IrisSegmentation,
+    IrisSegmenter,
+    encode,
+    hamming,
+    normalize,
+)
 from iriskey.vision.liveness import Calibration, LivenessResult, evaluate
 from iriskey.vision.plr import (
     BASELINE_S,
@@ -53,6 +65,9 @@ from iriskey.vision.plr import (
 
 MAX_DRIFT = 0.5  # x pupil diameter: the tracked pupil must stay this close to the picture
 AFTER_WINDOW_S = 0.2  # a little more than the PLR window
+NEAR_SMALLEST = 1.03  # x the smallest pupil: only such a frame can show whose reflex it was.
+# Must stay well below any constriction that counts (``Calibration.ca_bpd_min``).
+MAX_SIZE_CHANGE = 0.05  # iris size, compared picture to reflex frame (about 6 mm of distance)
 _NOT_LOOKED = QualityResult(False, ())
 
 
@@ -98,7 +113,8 @@ class AttemptAnalysis:
         self.diameters: list[float | None] = []
         self._shots: deque[Shot] = deque()  # good pictures, at most BASELINE_S old
         self._path: deque[tuple[int, Circle | None]] = deque()  # the pupil in each frame
-        self.reflex: Shot | None = None  # smallest pupil in the response
+        self.reflex: Shot | None = None  # good picture with the smallest pupil after the flash
+        self.smallest_r: float | None = None  # px, smallest pupil after the flash, any picture
         self._last_index: int | None = None
 
     def set_onset(self, onset_ns: int) -> None:
@@ -157,7 +173,10 @@ class AttemptAnalysis:
                 if pupil is not None and usable and quality.passed:
                     self._shots.append(self._shot(frame, pupil))
         elif usable and pupil is not None and now <= onset + RESPONSE_S * 1e9:
-            if self.reflex is None or pupil.diameter / 2 < self.reflex.pupil.r:
+            r_px = pupil.diameter / 2
+            if self.smallest_r is None or r_px < self.smallest_r:
+                self.smallest_r = r_px
+            if self.reflex is None or r_px < self.reflex.pupil.r:
                 quality = self._quality.assess(frame.pixels, pupil)
                 if quality.passed:
                     self.reflex = self._shot(frame, pupil)
@@ -190,9 +209,14 @@ class AttemptAnalysis:
         return True
 
 
-def code_of(segmenter: IrisSegmenter, shot: Shot) -> IrisCode | None:
+def read_iris(segmenter: IrisSegmenter, shot: Shot) -> tuple[IrisCode, IrisSegmentation] | None:
     seg = segmenter.segment(shot.pixels, shot.pupil)
-    return None if seg is None else encode(normalize(shot.pixels, seg))
+    return None if seg is None else (encode(normalize(shot.pixels, seg)), seg)
+
+
+def code_of(segmenter: IrisSegmenter, shot: Shot) -> IrisCode | None:
+    found = read_iris(segmenter, shot)
+    return None if found is None else found[0]
 
 
 def conclude(
@@ -209,41 +233,53 @@ def conclude(
         calibration = None  # ranges in other millimetres say nothing here
     segmenter = IrisSegmenter()
     shot = analysis.probe()
-    code = code_of(segmenter, shot) if shot is not None else None
+    seen = read_iris(segmenter, shot) if shot is not None else None
     if analysis.hole:
         liveness = LivenessResult("invalid", ("dropped_frames",))
     else:
         tracked = shot is not None and analysis.tracked_around(shot)
         liveness = _liveness(analysis, calibration, shot.ts_ns if shot and tracked else None)
-    if code is not None and liveness.passed:
-        liveness = _same_eye(segmenter, code, analysis.reflex, liveness, limit)
+    if seen is not None and calibration is not None and liveness.passed:
+        liveness = _same_eye(segmenter, seen, analysis, liveness, limit, calibration)
     demo = isinstance(limit, DemoThreshold)
-    if code is None or shot is None:
+    if seen is None or shot is None:
         result = VerifyResult("no_decision", None, None, 0, "quality")
     elif limit is None:
         result = VerifyResult("no_decision", None, None, 0, "no_threshold")
     else:
-        attempt = Attempt(code, quality_passed=True, liveness=liveness, probe_ts_ns=shot.ts_ns)
+        attempt = Attempt(seen[0], quality_passed=True, liveness=liveness, probe_ts_ns=shot.ts_ns)
         result = verify_attempt(gallery, subject, attempt, limit)
     return FlowOutcome(replace(result, demo=demo), liveness, analysis.frames, analysis.pupil_found)
 
 
 def _same_eye(
     segmenter: IrisSegmenter,
-    probe: IrisCode,
-    reflex: Shot | None,
+    probe: tuple[IrisCode, IrisSegmentation],
+    analysis: AttemptAnalysis,
     live: LivenessResult,
     limit: AnyThreshold | None,
+    calibration: Calibration,
 ) -> LivenessResult:
-    """``live`` if the reflex frame shows the probe's iris, else invalid (ISSUE-069)."""
-    code = code_of(segmenter, reflex) if reflex is not None else None
-    if code is None:
+    """``live`` if the frame with the reflex shows the compared iris (ISSUE-069, 083), at the
+    same size, with a pupil that is smaller **within that iris** (ISSUE-084); else invalid."""
+    reflex, smallest = analysis.reflex, analysis.smallest_r
+    if reflex is None or smallest is None or reflex.pupil.r > NEAR_SMALLEST * smallest:
+        return LivenessResult("invalid", ("no_reflex_frame",))
+    seen = read_iris(segmenter, reflex)
+    if seen is None:
         return LivenessResult("invalid", ("no_reflex_frame",))
     if limit is None:
         return LivenessResult("invalid", ("no_threshold",))  # nothing to compare with
-    same = hamming(probe, code)
+    same = hamming(probe[0], seen[0])
     if same is None or same.hd_norm > limit.threshold:
         return LivenessResult("invalid", ("eye_changed",))
+    before, after = probe[1], seen[1]
+    constriction = 1.0 - after.dilation / before.dilation
+    if (
+        abs(after.iris.r / before.iris.r - 1.0) > MAX_SIZE_CHANGE
+        or constriction < calibration.ca_bpd_min
+    ):
+        return LivenessResult("invalid", ("size_changed",))
     return live
 
 

@@ -46,7 +46,13 @@ SPEC = ThresholdSpec(0.32, CODE_FORMAT, MATCHER_VERSION, 0.05, 20, 60, 1710, "do
 CAL = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/test.md")
 
 
-def _eye(person: int, px_half_steps: int, blur: float = 0.8) -> np.ndarray:
+# Reflections on the iris: the pupil is tracked well, but no picture passes the quality check.
+GLINTS = ((50.0, 25.0, 11.0), (-52.0, 20.0, 11.0), (5.0, 58.0, 11.0))
+
+
+def _eye(
+    person: int, px_half_steps: int, blur: float = 0.8, glints: tuple | None = None
+) -> np.ndarray:
     """The noise-free eye for a pupil size (0.5 px steps): drawing is slow, so frames
     reuse it and get their own sensor noise below."""
     px = px_half_steps / 2
@@ -57,6 +63,7 @@ def _eye(person: int, px_half_steps: int, blur: float = 0.8) -> np.ndarray:
             noise_sigma=0.0,
             pupil_axes=(px, px),
             blur_sigma=blur,
+            **({} if glints is None else {"glints": glints}),
         )
     )
 
@@ -67,12 +74,13 @@ def _frames(
     start: float = -0.7,
     end: float = 4.3,
     blur: float = 0.8,
+    glints: tuple | None = None,
 ):
     t = np.arange(start, end, 1.0 / FPS)
     d_mm = model(t, plr) if plr is not None else np.full(t.size, 5.0)
     rng = np.random.default_rng(person)
     for i, (ti, d) in enumerate(zip(t, d_mm, strict=True)):
-        base = _eye(person, round(float(d) * SCALE.px_per_mm * 2), blur)
+        base = _eye(person, round(float(d) * SCALE.px_per_mm * 2), blur, glints)
         img = with_noise(base, rng)
         yield Frame(index=i, sensor_ts_ns=ONSET + int(round(ti * 1e9)), pixels=img)
 
@@ -213,6 +221,17 @@ def test_a_print_followed_by_another_live_eye_never_matches(setup, swap: float) 
     assert out.liveness.decision == "invalid" and out.liveness.reasons == ("eye_changed",)
 
 
+@pytest.mark.parametrize("swap", [0.05, 0.1])
+def test_a_reflex_that_only_bad_pictures_show_is_refused(setup, swap: float) -> None:  # type: ignore[no-untyped-def]
+    """ISSUE-083: a print until just after the flash, then another living eye that never gives
+    a picture good enough to compare. Its reflex must not count for the print."""
+    live = _frames(8, LIVE, start=swap, glints=GLINTS)
+    out = _flow(setup, _renumbered([*_frames(7, None, end=swap), *live]))
+    assert out.pupil_found > 100  # the second eye was tracked: only the pictures are bad
+    assert out.verify.decision == "no_decision" and out.verify.reason == "liveness"
+    assert out.liveness.reasons == ("no_reflex_frame",)
+
+
 @pytest.mark.parametrize("swap", [-0.3, -0.1])
 def test_a_blurred_print_before_a_sharp_live_eye_never_matches(setup, swap: float) -> None:  # type: ignore[no-untyped-def]
     """The same swap, but now the living impostor is sharper and is compared itself."""
@@ -225,8 +244,8 @@ def test_the_sharpest_picture_of_the_baseline_is_compared(setup, monkeypatch) ->
     from iriskey.app import attempt
 
     seen = []
-    real = attempt.code_of
-    monkeypatch.setattr(attempt, "code_of", lambda s, shot: seen.append(shot) or real(s, shot))
+    real = attempt.read_iris
+    monkeypatch.setattr(attempt, "read_iris", lambda s, shot: seen.append(shot) or real(s, shot))
     frames = [*_frames(7, LIVE, end=-0.2, blur=1.5), *_frames(7, LIVE, start=-0.2, end=-0.1)]
     frames += _frames(7, LIVE, start=-0.1, blur=1.5)
     out = _flow(setup, _renumbered(frames))

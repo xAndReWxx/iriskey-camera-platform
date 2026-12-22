@@ -161,6 +161,8 @@ class LiveSession:
         flash: Flash,
         tries: TryLimit,
     ) -> FlowOutcome:
+        if tries.blocked_s() > 0:  # again, now that this process holds the camera lock
+            return refused("too_many_tries")
         while True:
             reason = self._aim(AIM_TIMEOUT_S)
             if reason:
@@ -185,7 +187,7 @@ class LiveSession:
         self._say("done")
         outcome = conclude(analysis, gallery, subject, limit, calibration, self._scale)
         if outcome.verify.decision == "match":
-            tries.clear()
+            tries.forgive()
         return outcome
 
     def _wait_for_flash(self, analysis: AttemptAnalysis) -> str:

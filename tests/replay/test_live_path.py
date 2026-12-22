@@ -113,7 +113,7 @@ def _verify(store: TemplateStore, tmp_path: Path, eye: LiveEye, flash=None, **kw
     return (
         out,
         bench,
-        json.loads((tmp_path / "tries.json").read_text())
+        json.loads((tmp_path / "tries.json").read_text())["times"]
         if (tmp_path / "tries.json").exists()
         else None,
     )
@@ -124,7 +124,7 @@ def test_the_right_living_eye_matches(store: TemplateStore, tmp_path: Path) -> N
     assert out.liveness.decision == "live"
     assert out.verify.decision == "match" and out.verify.demo is True
     assert bench.eye.flashes == 1
-    assert tries == []  # a match clears the count
+    assert tries == []  # a match takes back its own try
 
 
 def test_another_living_eye_does_not_match_and_counts_as_a_try(
@@ -155,6 +155,31 @@ def test_a_video_with_its_reflex_at_the_wrong_time_is_refused(
 
     out, _, _ = _verify(store, tmp_path, eye, late)
     assert out.verify.decision == "no_decision" and out.verify.reason == "liveness"
+
+
+@pytest.mark.parametrize("shrink", [0.10, 0.20])
+def test_a_print_that_moves_away_after_the_flash_is_refused(
+    store: TemplateStore, tmp_path: Path, shrink: float
+) -> None:
+    """ISSUE-084: a print pulled back after the flash looks like a pupil that gets smaller.
+    The iris gets smaller too, and that gives it away."""
+
+    def scene(t: float) -> Scene:
+        after = 0.0 if eye.onset is None else t - (eye.onset - 7_000_000_000) / 1e9 - 0.25
+        return Scene(reflex=False, size=1.0 - shrink * min(1.0, max(0.0, after / 0.5)))
+
+    eye = LiveEye(scene)
+    out, _, _ = _verify(store, tmp_path, eye)
+    assert (out.verify.decision, out.verify.reason) == ("no_decision", "liveness")
+    assert out.liveness.reasons == ("size_changed",)
+
+
+def test_a_living_eye_that_moves_a_little_still_matches(
+    store: TemplateStore, tmp_path: Path
+) -> None:
+    eye = LiveEye(lambda t: Scene(size=1.0 + 0.015 * min(1.0, t / 5)))  # about 2 mm nearer
+    out, _, _ = _verify(store, tmp_path, eye)
+    assert out.verify.decision == "match", out
 
 
 def test_the_flash_comes_at_a_time_nobody_can_know(store: TemplateStore, tmp_path: Path) -> None:
@@ -448,7 +473,7 @@ def test_an_unsafe_data_folder_is_a_storage_error(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "bad",
     [
-        {"subject": "Andrew B"},
+        {"subject": "Real Name"},
         {"subject": "../x"},
         {"attempt_id": "short"},
         {"attempt_id": "x" * 65},

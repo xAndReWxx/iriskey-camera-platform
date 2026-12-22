@@ -49,6 +49,8 @@ class IrisCheck:
     def iris_around(self, y: np.ndarray, cx: float, cy: float, r: float) -> IrisRing | None:
         """The ring around a dark spot of radius ``r``, or None: no iris there."""
         h, w = y.shape
+        if not (all(map(math.isfinite, (cx, cy, r))) and 0 <= cx < w and 0 <= cy < h and r > 0):
+            return None  # a first outline can lie outside the picture (ISSUE-055)
         low = max(MIN_RATIO * r, IRIS_PX[0]) - WINDOW_PX
         high = min(MAX_RATIO * r, IRIS_PX[1]) + WINDOW_PX
         t = np.arange(max(low, 1.1 * r), high, STEP_PX, dtype=np.float32)

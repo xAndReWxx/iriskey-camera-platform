@@ -37,6 +37,7 @@ whether it is free; do not run it while a supervised restart is due.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -351,8 +352,9 @@ def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter)
 
 def _tell(text: str) -> None:
     """Words for the person at the camera: stderr, because stdout holds the events."""
-    sys.stderr.write(f"{text}\n")
-    sys.stderr.flush()
+    with contextlib.suppress(OSError, ValueError):  # nobody reads it: go on (ISSUE-067)
+        sys.stderr.write(f"{text}\n")
+        sys.stderr.flush()
 
 
 def _until_stopped(work: Callable[[], int], events: EventWriter) -> int:

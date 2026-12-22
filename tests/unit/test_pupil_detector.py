@@ -296,7 +296,10 @@ def test_diagnose_and_detect_agree(roi: tuple[int, int, int, int] | None) -> Non
     det = PupilDetector(roi=roi)
     for seed, centre in enumerate([(768.0, 432.0), (790.0, 440.0), (600.0, 300.0)]):
         img, _ = _real_like(pupil_center=centre, seed=seed)
-        assert det.diagnose(img).result == det.detect(img), (roi, centre)
+        found = det.detect(img)
+        # Found when the whole pupil (radius 28) is in the roi; the iris may reach outside.
+        assert (found is not None) == (roi is None or centre[0] + 28 < roi[2]), (roi, centre)
+        assert det.diagnose(img).result == found, (roi, centre)
 
 
 def test_the_roi_limits_the_tracker_window_and_the_hint() -> None:

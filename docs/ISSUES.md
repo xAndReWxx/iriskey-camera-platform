@@ -20,8 +20,38 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-086 — Smaller findings of the Sprint 14/16 review
+- Date: 2026-12-22 · Sprint/Task: S14, S16 (code review) · Severity: low to medium · Status: fixed, one documented
+- Symptom / fix: (1) the new iris check looked at the cropped search window, so an eye whose iris reaches outside a configured `roi` was never found: it uses the whole frame now. (2) A first outline outside the picture could crash the iris check: refused now. (3) The try limit was checked only before the camera lock: checked again under the lock. (4) A closed stderr ended `verify` with a storage error: ignored now. (5) A docstring said there is always one `verify_result`; if the program cannot work there is none, and silence means "no decision". (6) Documented, not changed: ESC on the screen program does not stop an attempt that runs through `ssh`.
+- Regression test: `tests/unit/test_iris_ring.py::test_the_roi_may_be_smaller_than_the_iris`, `::test_a_place_outside_the_picture_is_no_iris`; `tests/unit/test_pupil_detector.py::test_diagnose_and_detect_agree`
+- Evidence: synthetic
+
+### ISSUE-085 — The limit on tries could be reset
+- Date: 2026-12-22 · Sprint/Task: S14-T5 (code review) · Severity: medium · Status: fixed
+- Symptom: (1) any match cleared the count, so an enrolled person could give an attacker new tries without end. (2) The times came from the clock of the Pi, which has no battery: after a jump forward all tries looked old.
+- Fix: a match takes back only its own try; the times count from the start of the computer, and tries from before a restart count as made at the start.
+- Regression test: `tests/unit/test_tries.py::test_a_match_takes_back_only_its_own_try`, `::test_a_restart_never_gives_new_tries`, `::test_the_clock_of_the_computer_does_not_matter`
+- Evidence: synthetic
+
+### ISSUE-084 — A print pulled back after the flash was a `match`
+- Date: 2026-12-22 · Sprint/Task: S14-T5 (code review) · Severity: high · Status: fixed on synthetic replay
+- Symptom: a print of the enrolled eye that moves 10 % away 0.25 s after the (visible) flash gave `live` and `match`. Shown with a test before the fix. No real match was possible at any time: the liveness and limit files do not exist.
+- Root cause: the pupil is measured with a fixed number of pixels per mm, and nobody compared the size of the iris before and after the flash.
+- Fix: the iris must keep its size (within 5 %), and the pupil must get smaller **within its iris** by at least the calibrated minimum; else `size_changed`.
+- Limit: a video or a screen that shows a real reflex at the right moment still passes this check (`docs/verify.md`, known limits).
+- Regression test: `tests/replay/test_live_path.py::test_a_print_that_moves_away_after_the_flash_is_refused`, `::test_a_living_eye_that_moves_a_little_still_matches`
+- Evidence: synthetic
+
+### ISSUE-083 — The reflex of another eye counted if its pictures were bad
+- Date: 2026-12-22 · Sprint/Task: S14-T5 (code review), rest of ISSUE-069 · Severity: high · Status: fixed on synthetic replay
+- Symptom: a print of the enrolled eye until 0.05 or 0.1 s after the flash, then another living eye with strong reflections: `live` and `match`. Shown with a test before the fix.
+- Root cause: the "same eye" check used the smallest pupil **of the good pictures**. All pictures of the second eye were bad, so the check used the print, while the reflex came from the second eye.
+- Fix: the good picture must show the smallest pupil of the whole reaction (within 3 %); else `no_reflex_frame`.
+- Regression test: `tests/replay/test_verify_flow.py::test_a_reflex_that_only_bad_pictures_show_is_refused`
+- Evidence: synthetic
+
 ### ISSUE-082 — One attempt needs more infrared time than the limits allow
-- Date: 2026-12-22 · Sprint/Task: S14-T5 · Severity: medium (blocks Sprint 15, no danger: infrared is off) · Status: open (design, then user + supervisor)
+- Date: 2026-12-22 · Sprint/Task: S14-T5 · Severity: medium (blocks Sprint 15; harmless now, infrared is off) · Status: open (design, then user + supervisor)
 - Symptom (calculated): `verify` may aim for up to 20 s, waits 1.5 to 4 s and then records 4 s. The code allows infrared for at most 5 s at a time and 25 % of any minute (`safety.ir.HARD_LIMITS`), and the hardware timer in `docs/safety/ir-exposure.md` ends a pulse after 5 to 6 s. The light would go off in the middle of an attempt.
 - Root cause: the limits were set before the attempt was designed.
 - Proposal: do **not** raise the limits. Use one pulse to aim (at most 5 s, repeated if needed) and one pulse for the measurement: 0.5 s before + random wait of at most 2.5 s + 1.5 s after the flash = 4.5 s. That works because the liveness rules use only the first 1.5 s after the flash; the other 2.5 s are recorded for the re-dilation time, which is only reported.
@@ -264,7 +294,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Symptom (replay of the 4 real-eye bursts on the Pi): frames where the pupil is not found cost 20–45 ms (p95 31–49 ms); found frames 3–5 ms. D20 budget: p95 < 8 ms. Synthetic on the Pi: candidate search ~5 ms, a whole-frame `detect` on noise ~6.5 ms.
 - Root cause: a missed frame runs the hint, the window search and (every 2nd missed frame during a blink, every frame once lost) the whole-frame search, each with up to 3 candidates; each candidate that passes the contrast rule costs a first ellipse and a ray fit (~4 ms each on the Pi, mostly numpy overhead). On the real eye in visible light many candidates pass the contrast rule but fail the ray fit (weak edges).
 - Fix / workaround so far: uint8 search (18 → 5 ms), larger scales on a reduced image, full search rationed during a blink (`full_search_every=2`), measured trade-off (every 4th: lower found rate). Options left: cheaper rejection before the ray fit, a whole-frame search at a lower rate when lost (e.g. every 3rd frame), or accept skipped frames (the module runner's `latest` queue drops frames, the camera never waits). Re-measure under IR (Sprint 8): with real contrast far fewer candidates reach the ray fit.
-- 2026-12-22 (S14-T2): the quick iris check (0.2 ms on the laptop) now comes before the ray fit, so a false place no longer costs a ray fit, but more places are tried (8, before 3). Laptop, one process, scene without an eye: about 11 to 12 ms per frame, before about 10 ms. Measure on the Pi at the gate.
+- 2026-12-22 (S14-T2): the quick iris check (0.2 ms on the laptop) now comes before the ray fit, so a false place no longer costs a ray fit, but more places are tried (8, before 3). Laptop, one process, scene without an eye: about 11 to 12 ms per frame, before about 10 ms. **Pi (replay of the 4 real bursts): 48 to 65 ms per missed frame, before 22 to 26 ms**; drawn scenes without an eye 47 ms, with an eye 19 to 20 ms. Accepted for now: right finds matter more than speed, aiming uses only the newest picture, and the measurement queue holds more than 2 s. Next, if a live run needs it: search the whole picture at a lower rate, or fewer places.
 - Regression test: `tests/unit/test_eye_tracking.py::test_a_blink_searches_the_whole_frame_only_every_nth_missed_frame` (the rationing); timing is measured on the Pi, not in unit tests.
 - Evidence: replay of physical camera recordings (timing only), synthetic.
 
@@ -292,7 +322,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Fix / workaround: `scripts/eye_capture.py` (window on the Pi screen, start 16 ms / gain 8, brightness keys) replaced the VLC preview for aiming. Detection: not fixed; recommendations in the report (IR in Sprint 8; eye ROI or local-contrast candidate; relative threshold; eye-30 profile for visible tests; lighter window).
 - Follow-up 2026-12-21 (branch `sprint7/p6-followups`): (1) local-contrast eye-region search + optional ROI, contrast relative to the local surround: found on the same 4 bursts 2/0/0/0 % → 29/85/99/49 % (replay, final code; "found" is not verified correct, see `docs/reports/p5-t5.md`). (3) auto exposure: profile `eye-60-auto` (AE on, lens 7.74), key A in `eye_capture.py`, per-burst exposure/gain from the metadata. (4) window shows every 3rd frame: 0 frames lost with a burst recording vs 11 % with every frame (physical camera, no person). Still open: visible-light contrast and weak edges (IR, Sprint 8), time on missed frames (ISSUE-056), a new recording with auto exposure (user).
 - **Correction 2026-12-22 (full audit, replay on the Pi, numbers only):** the finds are mostly **wrong**. The size jumps by an impossible amount in 87/65/53/76 % of the neighbouring frames, the median size differs between clips of the same eye (113/105/29/132 px), a second method agrees in 0/60/0/18 %, and the iris edge is found in 0 %. These recordings do not show that pupil tracking works on a real eye.
-- **2026-12-22 (S14-T2, synthetic):** the detector now asks for an iris around the pupil. Drawn hard scenes with known truth: wrong finds 102 → 1 of 200 (infrared), 122 → 4 (visible), 151 → 1 (no eye); `docs/reports/s14-t2.md`, `tests/unit/test_iris_ring.py`. Still open: a real eye under infrared.
+- **2026-12-22 (S14-T2, synthetic):** the detector now asks for an iris around the pupil. Drawn hard scenes with known truth: wrong finds 102 → 1 of 200 (infrared), 122 → 4 (visible), 151 → 1 (no eye); `docs/reports/s14-t2.md`, `tests/unit/test_iris_ring.py`. Replay of the 4 real bursts (visible light): "found" went from 62 to 4 of 164 frames; 11 of the 15 old neighbouring pairs were impossible. Still open: a real eye under infrared.
 - Regression test: `tests/unit/test_pupil_detector.py::test_dark_hair_at_the_frame_edge_does_not_hide_the_pupil`, `::test_shadowed_corners_and_hair_with_a_low_contrast_eye`, `::test_the_contrast_rule_is_relative_to_the_surround`, `::test_a_configured_roi_ignores_a_dark_spot_outside_it`; `tests/unit/test_eye_capture_script.py::test_capture_gaps_count_frames_the_sensor_made_but_the_capture_lost`.
 - Evidence: replay of physical camera recordings (numbers only; images never left the Pi).
 
