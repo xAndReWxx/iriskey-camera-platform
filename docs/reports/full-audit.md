@@ -452,12 +452,12 @@ small, tested and documented as such.
 | Laptop, all tests | **1535 passed, 49 skipped, 0 failed**. Skipped: 22 camera tests, the rest needs Linux | synthetic |
 | Laptop, `sprint_gate.py --sprint 13` | **GATE PASS**: 31 PASS, 5 PARTIAL, 0 FAIL, 3 INFO, 7 only on the Pi | synthetic |
 | Pi, tests without camera | **1563 passed, 0 failed** | synthetic |
-| Pi, camera tests (`-m hw`) | **22 passed**, run twice, on `269c240` and `abdbded` (`src/` is the same in all three). eye-60: 60.06 fps, 0 % drops. eye-120: 79 to 89 fps, 25 to 34 % drops. No camera process left behind | physical camera, nobody in front |
-| Pi, `sprint_gate.py --sprint 13` | **GATE FAIL**: 41 PASS, 1 FAIL (`S5-swap`), 4 INFO | synthetic, physical, physical camera |
+| Pi, camera tests (`-m hw`) | **22 passed**, run three times, on `269c240`, `abdbded` and last on `6fb9e65` (`src/` is the same in all). eye-60: 60.06 fps, 0 % drops. eye-120: 79 to 94 fps, 22 to 34 % drops. No camera process left behind | physical camera, nobody in front |
+| Pi, `sprint_gate.py --sprint 13` | first **FAIL** (only `S5-swap`); after the user changed the swap setting, on `6fb9e65`: **GATE PASS**, 42 PASS, 0 FAIL, 4 INFO | synthetic, physical, physical camera |
 
-- **The one FAIL is solved.** The user changed the swap setting later that day (ISSUE-075). After
-  it the basic gate (`sprint_gate.py --skip-tests`, S1–S9) is **PASS** on the Pi, `S5-swap`
-  included. The extras with the camera were not repeated after this change.
+- **The one FAIL is solved.** The user changed the swap setting later that day (ISSUE-075). The
+  full gate and the camera tests were then run again, one after the other: all pass, 64 °C at
+  most, no warning from the firmware, swap not used.
 - `PARTIAL` on the laptop means: passed, but a few tests need Linux and were skipped. The same
   lines are `PASS` on the Pi.
 - Only reported, not judged: SSH password login is on (`X0-ssh`). Not run, because they need
@@ -467,7 +467,7 @@ small, tested and documented as such.
   (ISSUE-079); the program was not changed.
 - **The Pi restarted by itself once** during these runs, after the tests had passed and before the gate
   was finished. The cause is not known (ISSUE-080). The recordings are intact. The gate was then
-  run again alone and finished. The camera tests were not run a third time.
+  run again alone and finished.
 - Three test processes at once heated the Pi to 83 °C, and the firmware reported its soft
   temperature limit. The gate alone stayed below 70 °C, earlier 5-minute runs of the platform
   below 62 °C. Check the temperature in the 24 h run, above all in a closed box.

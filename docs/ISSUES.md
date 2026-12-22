@@ -82,7 +82,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Root cause: Raspberry Pi OS Trixie sets up zram **with a write-back file** by default. `MemorySwapMax=0` in the service file does not help: this kernel starts with the memory controller off (`cgroup_disable=memory`), so systemd cannot apply it.
 - Risk: raw frames, decrypted templates or the data key in plain text on the card, against A17. In the boot that was checked 0 pages had been written; earlier boots are unknown.
 - Fix / workaround: user step in `docs/todo-for-user.md` (compressed RAM only, no file). Until then do not run eye sessions longer than about 2.5 hours after a boot. New gate line `S5-swap`: it **fails** on the Pi until this is done.
-- Done 2026-12-22 (physical, read after the restart at 21:37): `backing_dev` is `none`, `/var/swap` is gone, the write-back timer is gone, zram is still active (2 GiB, compressed RAM). `S5-swap` is PASS and so is the basic gate (S1–S9) on the Pi. Not known: whether an earlier boot wrote pages to the old file; the free space of the card was not erased.
+- Done 2026-12-22 (physical, read after the restart at 21:37): `backing_dev` is `none`, `/var/swap` is gone, the write-back timer is gone, zram is still active (2 GiB, compressed RAM). `S5-swap` is PASS, and so are the full gate (`--sprint 13`) and the 22 camera tests on the Pi (physical camera, 21:45 to 21:56). Not known: whether an earlier boot wrote pages to the old file; the free space of the card was not erased.
 - Regression test: `tests/unit/test_sprint_gate.py::test_swap_that_can_reach_the_card_is_found`; the gate on the Pi
 - Evidence: physical (settings read on the Pi, nothing changed)
 
