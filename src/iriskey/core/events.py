@@ -34,7 +34,9 @@ came from a holder of the key; it does not hide the payload.
 
 Two ways to emit:
 
-- ``EventWriter.emit()``: synchronous, for the main thread (the runner, the supervisor).
+- ``EventWriter.emit()``: for the main thread (the runner, the supervisor). The event is
+  on the stream when it returns, but a reader that stopped reading holds it at most
+  ``STALL_S`` seconds, once (ISSUE-067: the camera must always be released).
 - ``EventBus.publish()``: for the capture thread and module threads. It checks the
   event in the caller's thread, then puts it in a bounded queue and returns at once; a
   writer thread hands it to the sinks (stream, ``JsonlSink``, ``CallbackSink``). A full
@@ -52,6 +54,7 @@ import hashlib
 import hmac
 import json
 import math
+import os
 import re
 import secrets
 import sys
@@ -66,6 +69,8 @@ MAX_TEXT = 200
 CUT_FIELDS = frozenset({"error"})  # cut to MAX_TEXT instead of refused
 FIELD_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 INT_MIN, INT_MAX = -(2**63), 2**63 - 1
+STALL_S = 2.0  # longest wait for a reader of stdout that does not read
+STALL_LINES = 1024  # kept while it is stuck; more are dropped and counted
 CORE_LANE_SIZE = 4096  # lifecycle/error events: far more than a session emits
 
 _MODULE = frozenset({"module"})
@@ -239,9 +244,75 @@ def to_line(record: Record) -> str:
     return json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n"
 
 
+class _FdLines:
+    """Writes lines to a file descriptor on its own thread (ISSUE-067).
+
+    ``put`` waits until its line is written, at most ``stall_s``. After one such timeout
+    the stream counts as stalled and ``put`` only queues (bounded) until the reader has
+    caught up. The raw descriptor is used, not the text stream: a blocked or broken pipe
+    then leaves nothing in Python's buffers, which would block the exit of the process
+    or change its exit code to 120.
+    """
+
+    def __init__(self, stream: TextIO, stall_s: float) -> None:
+        self._stream = stream
+        self._stall_s = stall_s
+        self._cond = threading.Condition()
+        self._lines: deque[bytes] = deque()
+        self._accepted = 0
+        self._written = 0
+        self._thread: threading.Thread | None = None
+        self.stalled = False
+        self.failed = 0
+
+    def put(self, line: str) -> None:
+        with self._cond:
+            if len(self._lines) >= STALL_LINES:
+                self.failed += 1
+                return
+            if self._thread is None:
+                # daemon: a write that never returns must not keep the process alive
+                self._thread = threading.Thread(target=self._loop, name="iriskey-event-out")
+                self._thread.daemon = True
+                self._thread.start()
+            self._lines.append(line.encode("utf-8"))
+            self._accepted += 1
+            ticket = self._accepted
+            self._cond.notify_all()
+            if not self.stalled:
+                self.stalled = not self._cond.wait_for(
+                    lambda: self._written >= ticket, self._stall_s
+                )
+
+    def flush(self, timeout: float) -> bool:
+        with self._cond:
+            return self._cond.wait_for(lambda: self._written >= self._accepted, timeout)
+
+    def _loop(self) -> None:
+        while True:
+            with self._cond:
+                while not self._lines:
+                    self._cond.wait()
+                rest = memoryview(self._lines.popleft())
+            ok = True
+            try:
+                while rest:
+                    # asked each time: a closed stream's number may belong to another file
+                    rest = rest[os.write(self._stream.fileno(), rest) :]
+            except (OSError, ValueError):
+                ok = False
+            with self._cond:
+                self._written += 1
+                self.failed += int(not ok)
+                if not self._lines:
+                    self.stalled = False
+                self._cond.notify_all()
+
+
 class EventWriter:
-    """Thread-safe synchronous JSONL writer. A failed write (closed stdout) is counted,
-    never raised: events must not take the camera process down."""
+    """Thread-safe JSONL writer. The event is written when ``emit`` returns, except when
+    the reader of the stream does not read: see ``STALL_S``. A failed or dropped write is
+    counted, never raised: events must not take the camera process down."""
 
     def __init__(
         self,
@@ -250,11 +321,17 @@ class EventWriter:
         source: str = "iriskey",
         attempt: int = 0,
         sign_key: bytes | None = None,
+        stall_s: float = STALL_S,
     ) -> None:
         self._stream = stream if stream is not None else sys.stdout
         self._id = _Identity(source, None, attempt, sign_key)
         self._lock = threading.Lock()
-        self.failed_writes = 0
+        self._failed = 0
+        try:
+            self._stream.fileno()
+            self._out: _FdLines | None = _FdLines(self._stream, stall_s)
+        except (AttributeError, OSError, ValueError):  # in memory: a write cannot block
+            self._out = None
 
     @property
     def run_id(self) -> str:
@@ -272,6 +349,15 @@ class EventWriter:
     def sign_key(self) -> bytes | None:
         return self._id.sign_key
 
+    @property
+    def failed_writes(self) -> int:
+        return self._failed + (self._out.failed if self._out is not None else 0)
+
+    @property
+    def stalled(self) -> bool:
+        """The reader stopped reading; events are queued, not waited for."""
+        return self._out is not None and self._out.stalled
+
     def emit(self, event_type: str, /, **payload: object) -> Record:
         record = self._id.record(event_type, check_payload(event_type, payload))
         self.write_record(record)
@@ -279,12 +365,19 @@ class EventWriter:
 
     def write_record(self, record: Record) -> None:
         line = to_line(record)
+        if self._out is not None:
+            self._out.put(line)
+            return
         with self._lock:
             try:
                 self._stream.write(line)
                 self._stream.flush()
             except (OSError, ValueError):
-                self.failed_writes += 1
+                self._failed += 1
+
+    def flush(self, timeout: float = STALL_S) -> bool:
+        """Wait for queued events (after a stall); False if some are still not written."""
+        return self._out is None or self._out.flush(timeout)
 
 
 class Sink(Protocol):

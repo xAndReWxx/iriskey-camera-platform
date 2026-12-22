@@ -20,6 +20,22 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-067 — A stuck or dead reader of the events kept the camera or changed the exit code
+- Date: 2026-12-22 · Sprint/Task: full audit (F-04, F-15) · Severity: high · Status: fixed
+- Symptom: `run --seconds 5` whose stdout nobody read was still running after 35 s, camera not released; with a reader it ended after 5.9 s. A session that lost the camera after its reader had died ended with exit 120, not 3, so the supervisor did not restart it.
+- Root cause: `EventWriter` wrote to stdout directly, also during cleanup, before the camera closes: a full pipe blocks that write forever. After a broken pipe Python fails again when it flushes stdout at exit and replaces the exit code with 120.
+- Fix / workaround: a small writer thread on the raw file descriptor. `emit` still returns only when the event is written, but waits at most 2 s, once, for a reader that does not read; later events are queued (1024), then dropped and counted. The CLI flushes at the end (2 s at most).
+- Regression test: `tests/unit/test_events.py::test_a_reader_that_stops_reading_blocks_an_event_only_for_a_short_time`, `::test_an_event_is_on_the_stream_when_emit_returns`, `::test_a_closed_reader_is_counted_and_never_raises`; `tests/unit/test_app.py::test_a_session_ends_although_nobody_reads_its_events`, `::test_a_camera_error_keeps_its_exit_code_when_the_reader_is_gone`
+- Evidence: synthetic
+
+### ISSUE-066 — The service could never start, and the offline install failed
+- Date: 2026-12-22 · Sprint/Task: full audit (F-01, F-02) · Severity: high · Status: fixed (still not installed: user step)
+- Symptom: the unit's command ended with `unrecognized arguments: --config`, exit 2, which the unit never retries. `pip install --no-index --no-deps -e .` ended with `No matching distribution found for setuptools>=69`.
+- Root cause: `--config` is an option of the main command and must come before `run`. Without a network, pip cannot build an isolated build environment. The gate line X13-service only compared settings and never looked at the command.
+- Fix / workaround: `python -m iriskey --config <file> run`; `--no-build-isolation` in the guide.
+- Regression test: `tests/unit/test_deploy_files.py::test_the_service_command_is_accepted_by_the_real_command_line`, `::test_the_offline_install_never_needs_an_isolated_build`
+- Evidence: synthetic (both commands run in a scratch folder); not run as a service
+
 ### ISSUE-065 — Final (Sprint 13) reviews: install would fail as written; live path not wired; open hardening items
 - Date: 2026-12-21 · Sprint/Task: S13 final gate (full-codebase code + architecture review) · Severity: medium · Status: partly fixed (open items below)
 - Symptom (review, code reading): (1) `docs/install-offline.md` installed a normal wheel, but `config/profiles` and the default config are found next to the source: the service would exit 2 and stay down. (2) the unit had a separate service user, but keys, data root and camera lock belong to one user. (3) `~/.local/state/iriskey` must exist before the unit starts. (4) the logrotate file covered a JSONL file nothing writes. (5) the final gate did not re-run the preview-port and Sprint 0 checks; S5 claimed an owner check that does not exist. (6) frames could reach the card through swap. Architecture: the Sprint 8–12 pieces (verify flow, gallery, stimulus, results channel, GPIO) are not wired into the runner/CLI; pupil stages still in `modules/eye` (A25); `ModuleContext` has no channel handles (A16/A27); one GPIO backend per process; HMAC shared key (A31). Low: operator signals restart under `on-failure`; lgpio needs a writable working dir (`LG_WD`); an `ExecStopPost` GPIO-low helper when GPIO is wired; a restored deleted template or a reused subject code still authenticates; `identify_result` has no `attempt_id`; `quality_passed` is a bare flag; `requirements.lock` has no hashes and only dev tools.

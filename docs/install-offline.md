@@ -25,10 +25,14 @@ Copy the folder to the Pi: `scp -r wheelhouse <pi-user>@<pi-host>:~/`.
 cd ~/iriskey-camera-platform
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install --no-index --find-links ~/wheelhouse -r requirements.lock
-.venv/bin/pip install --no-index --no-deps -e .
+.venv/bin/pip install --no-index --no-deps --no-build-isolation -e .
 .venv/bin/python -m iriskey.envcheck
 .venv/bin/python -m iriskey init-keys
 ```
+
+`--no-build-isolation` is needed: without the internet pip cannot fetch the build tool
+(`setuptools`), so it must use the one from apt (`python3-setuptools`, already on the Pi;
+ISSUE-066).
 
 Install **editable from the checkout** (`-e .`): the camera profiles and the default
 config are found next to the source (`config/`); a normal wheel install cannot find

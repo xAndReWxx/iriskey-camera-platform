@@ -241,3 +241,55 @@ def test_module_event_types_are_registered_on_the_bus() -> None:
 def test_module_events_are_unknown_to_the_synchronous_writer() -> None:
     with pytest.raises(EventError):
         EventWriter(io.StringIO()).emit("frame_stats", frames=1)
+
+
+# --- ISSUE-067: a stuck or dead reader of stdout never holds the camera -----------------
+
+
+def _pipe_writer(**kwargs):  # type: ignore[no-untyped-def]
+    r, w = os.pipe()
+    return r, w, EventWriter(os.fdopen(w, "w", encoding="utf-8"), source="t", **kwargs)
+
+
+def test_a_reader_that_stops_reading_blocks_an_event_only_for_a_short_time() -> None:
+    r, _w, writer = _pipe_writer(stall_s=0.3)
+    t0 = time.monotonic()
+    for _ in range(3000):  # about 0.9 MB: far more than any pipe buffer
+        writer.emit("camera_error", reason="x" * 100, error="y" * 100)
+    took = time.monotonic() - t0
+    assert took < 5.0
+    assert writer.stalled and writer.failed_writes > 0  # dropped events are counted
+    # The reader comes back: the queued events arrive, whole and in order.
+    chunks: list[bytes] = []
+    done = threading.Event()
+
+    def drain() -> None:
+        while not done.is_set():
+            chunks.append(os.read(r, 65536))
+
+    t = threading.Thread(target=drain, daemon=True)
+    t.start()
+    assert writer.flush(10.0) and not writer.stalled
+    writer.emit("camera_stopped", exit_code=0, frames=1)
+    deadline = time.monotonic() + 5
+    while b"camera_stopped" not in b"".join(chunks) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    done.set()
+    lines = b"".join(chunks).decode().strip().split("\n")
+    assert json.loads(lines[-1])["event_type"] == "camera_stopped"
+    assert all(json.loads(x)["schema"] == SCHEMA for x in lines)
+
+
+def test_an_event_is_on_the_stream_when_emit_returns() -> None:
+    r, _w, writer = _pipe_writer()
+    for i in range(50):
+        writer.emit("events_dropped", count=i)
+        assert json.loads(os.read(r, 65536))["payload"] == {"count": i}
+
+
+def test_a_closed_reader_is_counted_and_never_raises() -> None:
+    r, _w, writer = _pipe_writer()
+    os.close(r)
+    writer.emit("events_dropped", count=1)
+    writer.emit("events_dropped", count=2)
+    assert writer.failed_writes == 2 and not writer.stalled

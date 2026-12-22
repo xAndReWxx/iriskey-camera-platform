@@ -24,7 +24,7 @@ User=<service-user>
 Group=<service-user>
 SupplementaryGroups=video gpio
 WorkingDirectory=<pi-project-path>
-ExecStart=<pi-project-path>/.venv/bin/python -m iriskey run --config <pi-project-path>/config/iriskey.yaml
+ExecStart=<pi-project-path>/.venv/bin/python -m iriskey --config <pi-project-path>/config/iriskey.yaml run
 Environment=PYTHONUNBUFFERED=1
 # lgpio writes notification files in its working dir; keep them in the private /tmp
 Environment=LG_WD=/tmp

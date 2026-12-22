@@ -383,6 +383,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 - a bug: one event, exit 1, no restart (A14)
         events.emit("internal_error", error=error_text(exc))
         return EXIT_INTERNAL
+    finally:
+        events.flush()  # only waits (briefly) if the reader of the events was stuck
 
 
 if __name__ == "__main__":

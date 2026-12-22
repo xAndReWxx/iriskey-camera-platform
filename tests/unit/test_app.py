@@ -800,3 +800,41 @@ def test_ir_enabled_in_the_config_is_refused_until_the_runner_drives_it(tmp_path
     runner = _runner(tmp_path, out, _synthetic, ir=IrConfig(enabled=True))
     with pytest.raises(UsageError, match="ir.enabled"):
         runner.run(RunRequest(seconds=0.2))
+
+
+# --- ISSUE-067: what a stuck or dead reader of the events does to the process -----------
+
+
+def _cli_child(tmp_path: Path, *options: str) -> subprocess.Popen[bytes]:
+    config = tmp_path / "stats.yaml"
+    config.write_text(
+        "modules:\n  frame_stats:\n    enabled: true\n    settings: {every_n: 1}\n",
+        encoding="utf-8",
+    )
+    command = [
+        sys.executable, "-m", "iriskey", "--config", str(config), "run",
+        "--source", "synthetic", "--lock-dir", str(tmp_path), *options,
+    ]  # fmt: skip
+    env = {**os.environ, "IRISKEY_FAULT_INJECTION": "1"}
+    return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)  # noqa: S603
+
+
+def test_a_session_ends_although_nobody_reads_its_events(tmp_path: Path) -> None:
+    child = _cli_child(tmp_path, "--seconds", "4")
+    try:
+        assert child.wait(timeout=40) == 0  # before the fix: never (only a kill helped)
+    finally:
+        child.terminate()
+        child.communicate(timeout=20)
+
+
+def test_a_camera_error_keeps_its_exit_code_when_the_reader_is_gone(tmp_path: Path) -> None:
+    child = _cli_child(tmp_path, "--simulate-camera-loss-after", "60")
+    try:
+        assert child.stdout is not None
+        child.stdout.readline()
+        child.stdout.close()  # the reader dies
+        assert child.wait(timeout=40) == 3  # before the fix: 120, so never restarted
+    finally:
+        child.terminate()
+        child.wait(timeout=20)
