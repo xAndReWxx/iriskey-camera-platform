@@ -30,8 +30,9 @@ import json
 import re
 import sys
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
+from typing import TextIO
 
 SCHEMA = "iriskey.event/v1"
 MAX_LINE = 64 * 1024
@@ -118,6 +119,15 @@ class Consumer:
             self._seen.popitem(last=False)
 
 
+def bounded_lines(stream: TextIO) -> Iterator[str]:
+    """Lines of ``stream``; of a line that is too long only the first part (which ``check``
+    refuses), so a sender can not fill the memory."""
+    while part := stream.readline(MAX_LINE + 1):
+        yield part
+        while part and not part.endswith("\n"):
+            part = stream.readline(MAX_LINE + 1)  # skip the rest of that line
+
+
 def run(lines: Iterable[str], consumer: Consumer) -> dict[str, int]:
     counts: dict[str, int] = {}
     for line in lines:
@@ -139,10 +149,10 @@ def main(argv: list[str] | None = None) -> int:
     consumer = Consumer(load_key(args.key_file), args.max_age)
     if args.events is None:
         sys.stdin.reconfigure(errors="replace")  # type: ignore[union-attr]
-        counts = run(sys.stdin, consumer)
+        counts = run(bounded_lines(sys.stdin), consumer)
     else:
         with args.events.open(encoding="utf-8", errors="replace") as stream:
-            counts = run(stream, consumer)
+            counts = run(bounded_lines(stream), consumer)
     print(json.dumps(counts, sort_keys=True))
     return 0
 

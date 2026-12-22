@@ -76,7 +76,7 @@ CORE_LANE_SIZE = 4096  # lifecycle/error events: far more than a session emits
 _MODULE = frozenset({"module"})
 EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     "camera_started": frozenset({"profile", "camera", "width", "height", "fps"}),
-    "camera_stopped": frozenset({"exit_code", "frames"}),
+    "camera_stopped": frozenset({"exit_code", "frames", "sensor_gaps"}),
     "camera_error": frozenset({"reason", "error"}),
     "storage_error": frozenset({"error"}),
     "internal_error": frozenset({"error"}),

@@ -47,14 +47,19 @@ MAX_STILL_BYTES = 64 * 1024 * 1024
 
 
 def _write_new(path: Path, data: bytes, key: DataKey | None) -> None:
-    stream = writer_for(os.fdopen(open_new_private(path), "wb"), key, path)
+    fd = open_new_private(path)  # an existing file is refused here, and never removed
     try:
-        stream.write(data)
-        stream.flush()
-        if key is None:
-            os.fsync(stream.fileno())
-    finally:
-        stream.close()  # sealed: final record, flush, fsync, close
+        stream = writer_for(os.fdopen(fd, "wb"), key, path)
+        try:
+            stream.write(data)
+            stream.flush()
+            if key is None:
+                os.fsync(stream.fileno())
+        finally:
+            stream.close()  # sealed: final record, flush, fsync, close
+    except BaseException:
+        path.unlink(missing_ok=True)  # ours, and torn
+        raise
 
 
 def _read(path: Path, key: DataKey | None) -> bytes:
@@ -66,7 +71,8 @@ def _read(path: Path, key: DataKey | None) -> bytes:
 
 
 def write_still(image: Path, meta: Path, still: Frame, key: DataKey | None = None) -> None:
-    """Write ``still`` as PGM + JSON (new files, 0600; sealed with ``key``)."""
+    """Write ``still`` as PGM + JSON (new files, 0600; sealed with ``key``). If one of
+    them fails (full card), neither is left behind."""
     header = f"P5\n{still.width} {still.height}\n255\n".encode("ascii")
     _write_new(image, header + np.ascontiguousarray(still.pixels).tobytes(), key)
     kept, skipped = safe_metadata(still.metadata)
@@ -79,7 +85,11 @@ def write_still(image: Path, meta: Path, still: Frame, key: DataKey | None = Non
         "metadata": kept,
         "skipped": skipped,
     }
-    _write_new(meta, (dumps(record) + "\n").encode("utf-8"), key)
+    try:
+        _write_new(meta, (dumps(record) + "\n").encode("utf-8"), key)
+    except BaseException:
+        image.unlink(missing_ok=True)
+        raise
 
 
 def read_still_meta(path: Path, key: DataKey | None = None) -> dict:

@@ -5,7 +5,14 @@ video / raw burst / stills / preview, events, and an exit code from ``app.exit_c
 is the watchdog (no frame for ``stall_timeout_s`` = camera stalled; any source failure
 ends its loop). The runner then emits ``camera_error`` and returns ``EXIT_CAMERA_ERROR``;
 the process exits, and the supervisor (``app.supervisor``, systemd in P10-T1) starts it
-again, which opens the camera fresh. Other endings are not restarted (A14).
+again, which opens the camera fresh. Other endings are not restarted (A14). The runner
+itself watches the capture thread: a camera library call that never returns stops the
+CaptureManager's own watchdog too (ISSUE-077).
+
+**A lost recording is exit 4 (ISSUE-076):** a burst or video that could not be written
+completely never ends with exit 0, also when the error is found only in the cleanup.
+**A session that finished keeps its exit code** when only the camera close fails
+(``close_failed`` is still emitted): a restart would record the same person again (A33).
 
 **Checks before the camera opens:** a request the source or config cannot serve (video
 without an encoder, stills without a still profile, a burst over the limit) is a usage
@@ -75,6 +82,7 @@ from iriskey.sinks.video import VideoRecorder
 KEY_HINT = "create it with 'python -m iriskey init-keys'"
 STORAGE_STOPS = frozenset({"disk_space", "write_error"})
 BURST_WRITE_TIMEOUT = 120.0  # a 5 s burst needs ~8 s on the SD card
+HANG_ALLOWANCE_S = 15.0  # over stall_timeout_s: a still or encoder start may take ~11 s
 
 
 def _exit_code(exc: SystemExit) -> int:
@@ -150,12 +158,19 @@ class Runner:
         self._modules: list[ModuleRunner] = []
         self._token: bytes | None = None
         self._module_events: EventBus | None = None
+        self._lost_recording = False
+        self._result: int | None = None  # exit code of a session that ran to its end
 
     # --- checks before the camera opens -------------------------------------------------
 
     def _check(self, source: CameraSource, data: DataDir | None, request: RunRequest) -> None:
         if (request.video or request.preview) and not isinstance(source, EncoderCapable):
             raise UsageError(f"{source.info.name} has no hardware encoder (video, preview)")
+        limit = self._config.video.max_minutes * 60
+        if request.video and request.seconds is not None and request.seconds > limit:
+            raise UsageError(
+                f"a video of {request.seconds:g} s is over video.max_minutes ({limit:g} s)"
+            )
         if request.stills:
             if not isinstance(source, StillCapable) or self._config.still_profile is None:
                 raise UsageError("stills need a camera with still_profile set in the config")
@@ -224,10 +239,11 @@ class Runner:
             self._events.emit("camera_error", reason="busy", error=error_text(exc))
             return EXIT_CAMERA_ERROR
         except CameraCloseError as exc:
-            self._events.emit("camera_error", reason="close_failed", error=error_text(exc))
             if isinstance(exc.__context__, KeyboardInterrupt | SystemExit):
-                raise exc.__context__ from exc  # the operator's stop wins: no restart
-            return EXIT_CAMERA_ERROR
+                # The operator's stop wins: no restart. The CLI reports the close failure.
+                raise exc.__context__ from exc
+            self._events.emit("camera_error", reason="close_failed", error=error_text(exc))
+            return EXIT_CAMERA_ERROR if self._result is None else self._result
         except SourceError as exc:  # the camera did not start
             self._events.emit("camera_error", reason="start_failed", error=error_text(exc))
             return EXIT_CAMERA_ERROR
@@ -290,6 +306,8 @@ class Runner:
                 if code == EXIT_OK and manager.error is None:
                     self._events.emit("internal_error", error=error_text(exc))
                     code = EXIT_INTERNAL
+        if code == EXIT_OK and self._lost_recording:
+            code = EXIT_STORAGE
         error = manager.error
         if error is not None and code in (EXIT_OK, EXIT_STORAGE) and stopped_by_signal is None:
             if isinstance(error, SourceError):
@@ -299,9 +317,13 @@ class Runner:
             else:  # a bug on the capture thread is not a camera failure
                 self._events.emit("internal_error", error=error_text(error))
                 code = EXIT_INTERNAL
-        self._events.emit("camera_stopped", exit_code=code, frames=manager.stats().frames)
+        stats = manager.stats()
+        self._events.emit(
+            "camera_stopped", exit_code=code, frames=stats.frames, sensor_gaps=stats.sensor_gaps
+        )
         if stopped_by_signal is not None:
             raise stopped_by_signal  # owned_camera closes the camera, the CLI reports it
+        self._result = code
         return code
 
     def _storage(self, manager: CaptureManager, exc: BaseException) -> int:
@@ -390,9 +412,13 @@ class Runner:
             try:
                 manager.wait(timeout=self._poll)
             except TimeoutError:
-                pass
+                if manager.silent_s > cfg.stall_timeout_s + HANG_ALLOWANCE_S:
+                    raise SourceFailedError(  # noqa: B904 - the timeout says nothing more
+                        "the capture thread is stuck in the camera library"
+                    )
             else:
                 break  # the capture loop ended (failure or end of stream)
+            self._check_preview()
             burst = self._burst
             if burst is not None and burst.done:
                 self._burst = None
@@ -406,6 +432,7 @@ class Runner:
         return code
 
     def _burst_event(self, result: Any) -> None:
+        self._lost_recording |= not result.complete
         self._events.emit(
             "burst_written",
             name=result.name,
@@ -425,7 +452,27 @@ class Runner:
         self._video_event(video.result)
         return EXIT_STORAGE if video.result.stopped_by in STORAGE_STOPS else EXIT_OK
 
+    def _check_preview(self) -> None:
+        """A preview that ended by itself is reported now, not at the end of the session."""
+        if self._preview is not None and self._preview.stats().stopped_by is not None:
+            self._stop_preview()
+
+    def _stop_preview(self) -> None:
+        preview, self._preview = self._preview, None
+        if preview is None:
+            return
+        stats = preview.stop()
+        self._events.emit(
+            "preview_stopped",
+            stopped_by=stats.stopped_by,
+            clients_total=stats.clients_total,
+            clients_dropped_slow=stats.clients_dropped_slow,
+            encoder_errors=stats.encoder_errors,
+            clients_auth_failed=stats.clients_auth_failed,
+        )
+
     def _video_event(self, result: Any) -> None:
+        self._lost_recording |= result.error is not None or result.stopped_by in STORAGE_STOPS
         self._events.emit(
             "recording_stopped",
             kind="video",
@@ -453,6 +500,7 @@ class Runner:
                 try:
                     self._burst_event(burst.wait(BURST_WRITE_TIMEOUT))
                 except TimeoutError:
+                    self._lost_recording = True
                     self._events.emit(
                         "storage_error", error="burst not written within the time limit"
                     )
@@ -465,16 +513,6 @@ class Runner:
                         self._video_event(result)
             finally:
                 try:
-                    preview, self._preview = self._preview, None
-                    if preview is not None:
-                        stats = preview.stop()
-                        self._events.emit(
-                            "preview_stopped",
-                            stopped_by=stats.stopped_by,
-                            clients_total=stats.clients_total,
-                            clients_dropped_slow=stats.clients_dropped_slow,
-                            encoder_errors=stats.encoder_errors,
-                            clients_auth_failed=stats.clients_auth_failed,
-                        )
+                    self._stop_preview()
                 finally:
                     manager.stop()

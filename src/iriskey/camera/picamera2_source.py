@@ -158,7 +158,8 @@ def _forget_camera_manager() -> None:
     gc.collect()  # the failed Picamera2 object is in a reference cycle; free it now
 
 
-def _close_steps(camera: Any) -> None:
+def _close_steps(camera: Any) -> bool:
+    """False if ``camera.close()`` failed: then the camera is not free (A8, ISSUE-077)."""
     try:
         stop_encoder = getattr(camera, "stop_encoder", None)
         if stop_encoder is not None and getattr(camera, "encoders", None):
@@ -177,22 +178,26 @@ def _close_steps(camera: Any) -> None:
         pass
     try:
         camera.close()
-    except Exception:  # noqa: BLE001, S110 - nothing more to release
-        pass
+    except Exception:  # noqa: BLE001 - e.g. "Failed to release camera"
+        return False
+    return True
 
 
 def _close_camera(camera: Any) -> bool:
-    """Stop and close the camera in a helper thread; False if it took over CLOSE_WAIT_S."""
+    """Stop and close the camera in a helper thread; False if it took over CLOSE_WAIT_S
+    or the close failed."""
     done = threading.Event()
+    closed = False
 
     def run() -> None:
+        nonlocal closed
         try:
-            _close_steps(camera)
+            closed = _close_steps(camera)
         finally:
             done.set()
 
     threading.Thread(target=run, name="iriskey-camera-close", daemon=True).start()
-    return done.wait(CLOSE_WAIT_S)
+    return done.wait(CLOSE_WAIT_S) and closed
 
 
 def _open_error(exc: Exception, step: str) -> SourceFailedError:
@@ -394,7 +399,8 @@ class Picamera2Source(CameraSource):
             self._running = False
             if self._busy_thread == threading.get_ident():
                 # Called from the reader's own thread (signal handler): it closes on exit.
-                self._close_on_exit, self._camera = self._camera, None
+                if self._camera is not None:  # a second stop() must not drop it
+                    self._close_on_exit, self._camera = self._camera, None
                 return
             deadline = time.monotonic() + STOP_WAIT_S
             while self._busy_thread is not None:
@@ -419,7 +425,7 @@ class Picamera2Source(CameraSource):
         with self._cond:
             failed = self._close_failed
         if failed:
-            raise CameraCloseError(f"camera did not close within {CLOSE_WAIT_S} s")
+            raise CameraCloseError(f"camera did not close within {CLOSE_WAIT_S} s or failed to")
 
     # --- reading --------------------------------------------------------------------
 

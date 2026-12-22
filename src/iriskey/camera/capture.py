@@ -100,6 +100,7 @@ class CaptureManager:
         self._frames = 0
         self._gaps = 0
         self._stills = 0
+        self._beat = time.monotonic()  # last step of the loop, see silent_s
         self._last_ts: int | None = None
         self._last_frame: tuple[int, int] | None = None  # (index, sensor ts) last read
         self._still_lock = threading.Lock()
@@ -155,6 +156,13 @@ class CaptureManager:
         """The failure that ended the loop, or None."""
         return self._error
 
+    @property
+    def silent_s(self) -> float:
+        """Seconds since the loop last made a step. Reads have a short timeout, so a large
+        value means the thread is inside a long call, or stuck in the camera library where
+        its own stall check can not run (ISSUE-077). For the owner to watch."""
+        return time.monotonic() - self._beat
+
     def stats(self) -> CaptureStats:
         return CaptureStats(self._frames, self._gaps, self._stills, self.running)
 
@@ -171,7 +179,7 @@ class CaptureManager:
         last_frame = time.monotonic()
         try:
             while not self._stop.is_set():
-                t_calls = time.monotonic()
+                t_calls = self._beat = time.monotonic()
                 if self._serve_calls():
                     # A still or encoder start may take seconds: that time is not a stall
                     # (ISSUE-024). Only the time spent in calls is excused, so many short

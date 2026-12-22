@@ -7,7 +7,7 @@ the CLI and later the systemd unit (P10-T1) share this contract.
 | 1 | internal error (a bug, not the camera) | no |
 | 2 | usage or config error | no |
 | 3 | camera error (`camera_error`) | **yes** (A12) |
-| 4 | storage: disk full, write error, data dir unsafe | no (no crash loop) |
+| 4 | storage: disk full, write error, incomplete recording, data dir unsafe | no (no crash loop) |
 | 128+n | ended by signal n | only native crashes: SIGABRT 134, SIGBUS 135, SIGSEGV 139 |
 
 A native crash is most likely inside libcamera (C code), so it is treated like a camera

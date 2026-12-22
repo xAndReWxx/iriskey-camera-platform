@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -681,10 +682,15 @@ def test_cli_stops_cleanly_on_a_signal(tmp_path: Path, sig_name: str, expected: 
         env=env,
     )
     assert proc.stdout is not None
-    first = proc.stdout.readline()  # camera_started
-    assert json.loads(first)["event_type"] == "camera_started"
-    proc.send_signal(getattr(signal, sig_name))
-    rest, _err = proc.communicate(timeout=30)
+    try:
+        first = proc.stdout.readline()  # camera_started
+        assert json.loads(first)["event_type"] == "camera_started"
+        proc.send_signal(getattr(signal, sig_name))
+        rest, _err = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:  # a failing test never leaves its child running
+            proc.kill()
+            proc.wait(10)
     assert proc.returncode == expected
     names = [e["event"] for e in _lines(rest)]
     assert names == ["camera_stopped", "process_stopped"]
@@ -838,3 +844,161 @@ def test_a_camera_error_keeps_its_exit_code_when_the_reader_is_gone(tmp_path: Pa
     finally:
         child.terminate()
         child.wait(timeout=20)
+
+
+# --- ISSUE-076: a lost recording is never reported as success ---------------------------
+
+
+def _full_after(monkeypatch: pytest.MonkeyPatch, module: object, name: str) -> None:
+    """The card is full when the recording ``name`` writes its data."""
+
+    def fail(*_a: object, **_k: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(module, name, fail)
+
+
+def test_a_raw_burst_that_could_not_be_written_is_a_storage_exit(
+    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iriskey.sinks import burst as burst_module
+
+    _full_after(monkeypatch, burst_module.ReplayWriter, "write")
+    for seconds in (1.0, 0.1):  # the burst ends during the session, or in the cleanup
+        out = io.StringIO()
+        runner = _runner(tmp_path, out, lambda _c: StreamingSource(), data_root)
+        code = runner.run(RunRequest(seconds=seconds, burst_seconds=0.3))
+        assert _find(out, "burst_written")["complete"] is False
+        assert code == EXIT_STORAGE and _events(out)[-1]["exit_code"] == EXIT_STORAGE
+
+
+def test_a_video_write_error_found_at_the_end_is_a_storage_exit(
+    tmp_path: Path, data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iriskey.core import background_file
+
+    _full_after(monkeypatch, background_file.SealedWriter, "write")
+    out = io.StringIO()
+    runner = _runner(tmp_path, out, lambda _c: StreamingSource(), data_root)
+    code = runner.run(RunRequest(seconds=0.3, video=True))  # shorter than the video watcher
+    assert _find(out, "recording_stopped")["error"]
+    assert code == EXIT_STORAGE
+
+
+def test_a_video_longer_than_the_limit_is_refused_before_the_camera_opens(
+    tmp_path: Path, data_root: Path
+) -> None:
+    """It used to stop at ``max_minutes`` and still end with exit 0."""
+    config = {"video": VideoConfig(max_minutes=1.0)}
+    out = io.StringIO()
+    runner = _runner(tmp_path, out, lambda _c: StreamingSource(), data_root, **config)
+    with pytest.raises(UsageError, match="max_minutes"):
+        runner.run(RunRequest(seconds=61, video=True))
+    assert _names(out) == []
+
+
+# --- ISSUE-077: the camera did not close, or the camera library is stuck -----------------
+
+
+class CloseFails(SyntheticSource):
+    def __init__(self) -> None:
+        super().__init__(64, 32, 120.0, realtime=True)
+
+    def stop(self) -> None:
+        from iriskey.camera.ownership import CameraCloseError
+
+        super().stop()
+        raise CameraCloseError("camera did not close")
+
+
+def test_a_finished_session_is_not_repeated_because_the_close_failed(tmp_path: Path) -> None:
+    """Exit 3 made the supervisor record the same person again."""
+    out = io.StringIO()
+    code = _runner(tmp_path, out, lambda _c: CloseFails()).run(RunRequest(seconds=0.2))
+    assert _names(out) == ["camera_started", "camera_stopped", "camera_error"]
+    assert _events(out)[-1]["reason"] == "close_failed" and code == EXIT_OK
+    out = io.StringIO()
+    request = RunRequest(seconds=5, simulate_loss_after=5)
+    assert _runner(tmp_path, out, lambda _c: CloseFails()).run(request) == EXIT_CAMERA_ERROR
+
+
+class HangingSource(SyntheticSource):
+    """The camera library never comes back from a read (it ignores the timeout)."""
+
+    def __init__(self) -> None:
+        super().__init__(64, 32, 120.0, realtime=True)
+        self.left = 10
+        self.release = threading.Event()
+
+    def read(self, timeout: float | None = None):  # type: ignore[no-untyped-def]
+        self.left -= 1
+        if self.left <= 0:
+            self.release.wait(20)
+        return super().read(timeout)
+
+    def stop(self) -> None:
+        self.release.set()
+        super().stop()
+
+
+def test_a_capture_thread_stuck_in_the_camera_library_is_noticed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stall watchdog runs on that same thread, so it can not see this."""
+    from iriskey.app import runner as runner_module
+
+    monkeypatch.setattr(runner_module, "HANG_ALLOWANCE_S", 0.5, raising=False)
+    out = io.StringIO()
+    code = _runner(tmp_path, out, lambda _c: HangingSource()).run(RunRequest(seconds=4))
+    assert code == EXIT_CAMERA_ERROR
+    assert _find(out, "camera_error")["reason"] == "unresponsive"
+
+
+def test_a_signal_with_a_failed_close_reports_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from iriskey import cli
+
+    class Interrupted(CloseFails):
+        def read(self, timeout: float | None = None):  # type: ignore[no-untyped-def]
+            return super().read(timeout)
+
+    monkeypatch.setattr(cli, "synthetic_source", lambda _c: Interrupted())
+    monkeypatch.setattr(cli.Runner, "_work", lambda *_a: (_ for _ in ()).throw(KeyboardInterrupt()))
+    assert cli.main(["run", "--source", "synthetic", "--lock-dir", str(tmp_path)]) == 130
+    names = [e["event"] for e in _lines(capsys.readouterr().out)]
+    assert names == ["camera_started", "camera_stopped", "camera_error", "process_stopped"]
+
+
+# --- small ones (ISSUE-078) ---------------------------------------------------------------
+
+
+def test_a_config_that_can_not_be_read_is_a_usage_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="cannot be read"):
+        load_config(tmp_path)  # a folder: PermissionError or IsADirectoryError
+
+
+def test_a_preview_that_ends_by_itself_is_reported_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from iriskey.sinks import preview_stream
+
+    def die(self) -> None:  # type: ignore[no-untyped-def]
+        self._stopped_by = "encoder_failed"
+        self._stop.set()
+
+    monkeypatch.setattr(preview_stream.PreviewStream, "_reconcile", die)
+    out = io.StringIO()
+    settings = PreviewSettings(enabled=True, host="127.0.0.1", port=0)
+    runner = _runner(tmp_path, out, lambda _c: StreamingSource(), preview=settings)
+    seen: list[list[object]] = []
+    threading.Timer(1.0, lambda: seen.append(_names(out))).start()
+    assert runner.run(RunRequest(seconds=1.6, preview=True)) == EXIT_OK
+    assert "preview_stopped" in seen[0] and _names(out).count("preview_stopped") == 1
+    assert _find(out, "preview_stopped")["stopped_by"] == "encoder_failed"
+
+
+def test_frames_the_sensor_lost_are_reported(tmp_path: Path) -> None:
+    out = io.StringIO()
+    _runner(tmp_path, out, _synthetic).run(RunRequest(seconds=0.2))
+    assert isinstance(_events(out)[-1]["sensor_gaps"], int)

@@ -259,6 +259,10 @@ def load_config(path: Path | None = None) -> AppConfig:
         if path is None:
             return AppConfig()
         raise ConfigError(f"config file {target.name!r} not found") from None
+    except OSError as exc:
+        raise ConfigError(
+            f"config file {target.name!r} cannot be read: {type(exc).__name__}"
+        ) from None
     if len(raw) > MAX_CONFIG_BYTES:
         raise ConfigError("config file is too large")
     try:

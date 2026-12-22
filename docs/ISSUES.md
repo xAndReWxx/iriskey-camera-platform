@@ -20,6 +20,38 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-078 — Small faults in failure paths
+- Date: 2026-12-22 · Sprint/Task: full audit (F-27, F-29 to F-34, F-36) · Severity: low · Status: fixed
+- Symptom and fix:
+  - A second `stop()` on the reader thread (two Ctrl+C) lost the camera object. It is kept now.
+  - The background file writer caught only `OSError`; any other error ended its thread and the file was sealed as complete. Every error now marks the file as broken.
+  - A signal together with a failed close reported `close_failed` twice. Now once.
+  - A config file that cannot be read ended with exit 1 (a bug) instead of 2 (usage).
+  - A preview that ended by itself was reported only when the session ended. Now at once.
+  - A still on a full card left half an image under its final name. Now both files are removed; a file that was there before is never touched.
+  - The example consumer read a whole line before it checked the length. Now it reads at most 64 KiB of it.
+  - Lost sensor frames were counted but never reported: `camera_stopped` now has `sensor_gaps` (new field, nothing removed).
+  - A signal test left its child process running when it failed.
+- Still open (accepted): a signal in the very short moment before the cleanup begins can skip closing a recording (F-28). The file is then cut off but readable with `cat --salvage`.
+- Regression test: `tests/unit/test_app.py` (last section), `test_picamera2_source.py::test_two_stops_on_the_reader_thread_still_close_the_camera`, `test_background_file.py::test_any_error_in_the_writer_thread_marks_the_file_broken`, `test_sinks.py` (two `test_a_still_…`), `test_signed_events.py::test_a_line_without_an_end_is_never_read_into_memory`
+- Evidence: synthetic
+
+### ISSUE-077 — A failed camera close was reported as closed, repeated the session, and a stuck camera library was not noticed
+- Date: 2026-12-22 · Sprint/Task: full audit (F-16, F-17, F-18) · Severity: medium · Status: fixed
+- Symptom (reading, then shown by tests): (1) an error from `camera.close()` was dropped and the lock was freed, although the camera was not free (against A8). (2) When a finished session could not close the camera it ended with exit 3, so the supervisor started it again and recorded the same person twice. (3) The stall watchdog runs on the capture thread; if that thread never comes back from the camera library, nothing noticed.
+- Fix / workaround: (1) a failed close is `CameraCloseError` and the lock is kept. (2) A session that ran to its end keeps its own exit code; `close_failed` is still emitted (**A33**, provisional). (3) The capture loop leaves a time mark on every step and the runner checks it: no step for `stall_timeout_s` + 15 s → `camera_error: unresponsive`, exit 3.
+- Limit: a call that blocks the whole Python process cannot be seen from inside it. Only an outside watchdog can (proposal: `WatchdogSec` in the service, after the live wiring).
+- Regression test: `tests/unit/test_picamera2_source.py::test_a_close_that_fails_is_never_reported_as_closed`; `tests/unit/test_app.py::test_a_finished_session_is_not_repeated_because_the_close_failed`, `::test_a_capture_thread_stuck_in_the_camera_library_is_noticed`
+- Evidence: synthetic
+
+### ISSUE-076 — A lost or shortened recording ended with exit 0
+- Date: 2026-12-22 · Sprint/Task: full audit (F-11, F-12) · Severity: medium · Status: fixed
+- Symptom: with a full card a raw burst was reported `complete: false`, but the session ended with exit 0 = success. The same for a video error found only while closing the file. `record --seconds 3600` stopped the video after `video.max_minutes` (30) and also ended with 0.
+- Root cause: only the check inside the main loop looked at the video result; the burst result and the results of the cleanup were only printed.
+- Fix / workaround: any burst or video that was not written completely ends the session with exit 4 (A14: storage, no restart). A video longer than `max_minutes` is refused before the camera opens (exit 2).
+- Regression test: `tests/unit/test_app.py::test_a_raw_burst_that_could_not_be_written_is_a_storage_exit`, `::test_a_video_write_error_found_at_the_end_is_a_storage_exit`, `::test_a_video_longer_than_the_limit_is_refused_before_the_camera_opens`
+- Evidence: synthetic
+
 ### ISSUE-075 — Eye frames in memory can reach the SD card unencrypted through swap
 - Date: 2026-12-22 · Sprint/Task: full audit (F-03) · Severity: high · Status: **open, needs the user** (`sudo`, reboot); the gate now reports it
 - Symptom: `/sys/block/zram0/backing_dev` on the Pi is `/dev/loop0`, which is the file `/var/swap` on the SD card. A system timer writes idle memory pages there 3 hours after boot and then every 24 hours. ISSUE-050 looked only at `/proc/swaps`, saw zram, and concluded "never the card". That was wrong.

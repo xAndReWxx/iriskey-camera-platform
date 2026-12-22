@@ -169,6 +169,8 @@ class BackgroundFile:
                     n = os.write(self._fd, view)
                     view = view[n:]
                 self.bytes_written += len(chunk)
-            except OSError as exc:
+            except Exception as exc:  # noqa: BLE001 - any error: the file is broken, say so
+                if not isinstance(exc, OSError):
+                    exc = BackgroundFileError(f"{type(exc).__name__}: {exc}")
                 with self._cond:
                     self.error = self.error or exc

@@ -911,6 +911,38 @@ def test_interrupted_close_is_never_reported_as_closed(monkeypatch: pytest.Monke
         source.stop()
 
 
+def test_a_close_that_fails_is_never_reported_as_closed() -> None:
+    """ISSUE-077: the error of ``camera.close()`` was dropped, and the lock was freed (A8)."""
+    fake = FakePicamera2()
+
+    def close() -> None:
+        raise RuntimeError("Failed to release camera")
+
+    fake.close = close  # type: ignore[method-assign]
+    source = _source(fake)
+    source.start()
+    for _ in range(2):  # permanent
+        with pytest.raises(CameraCloseError):
+            source.stop()
+
+
+def test_two_stops_on_the_reader_thread_still_close_the_camera() -> None:
+    """ISSUE-078: the second one (a second Ctrl+C) lost the camera object."""
+    fake = FakePicamera2(stall=True)
+    source = _source(fake, poll_interval=0.01)
+    source.start()
+
+    def wait_then_stop(job: FakeJob, timeout: float | None = None) -> FakeRequest:
+        source.stop()
+        source.stop()
+        raise TimeoutError
+
+    fake.wait = wait_then_stop  # type: ignore[method-assign]
+    with pytest.raises(SourceStoppedError):
+        source.read(timeout=1)
+    assert fake.closed
+
+
 # --- capabilities (P1-T6, A11) ---------------------------------------------------------
 
 STILL = load_profile("full-14")

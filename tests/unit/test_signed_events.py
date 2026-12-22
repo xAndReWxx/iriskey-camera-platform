@@ -163,3 +163,26 @@ def test_signature_check_refuses_non_hex() -> None:
     record = json.loads(_events(1)[0])
     record["sig"] = "é" * 64
     assert not verify_signature(record, KEY)
+
+
+def test_a_line_without_an_end_is_never_read_into_memory() -> None:
+    """ISSUE-078: the length was checked only after the whole line had been read."""
+    import io
+
+    class Counting(io.StringIO):
+        longest = 0
+
+        def readline(self, size: int = -1) -> str:  # type: ignore[override]
+            text = super().readline(size)
+            self.longest = max(self.longest, len(text))
+            return text
+
+        def __next__(self) -> str:
+            text = super().__next__()
+            self.longest = max(self.longest, len(text))
+            return text
+
+    stream = Counting("x" * (5 * cons.MAX_LINE) + "\n" + "{}\n")
+    counts = cons.run(cons.bounded_lines(stream), cons.Consumer(b"k" * 32))
+    assert counts == {"refused:too_long": 1, "refused:schema": 1}
+    assert stream.longest <= cons.MAX_LINE + 1

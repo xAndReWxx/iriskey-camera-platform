@@ -537,3 +537,41 @@ def test_failed_start_leaves_no_orphan_file(data: DataDir) -> None:
         manager.stop()
         source.stop()
     assert not (data.root / "b.ts").exists()
+
+
+@pytest.mark.parametrize("fail_at", [1, 2])
+def test_a_still_that_fails_leaves_no_torn_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_at: int
+) -> None:
+    """ISSUE-078: a full card left half an image (or an image without its metadata)."""
+    from iriskey.camera.synthetic_source import SyntheticSource
+    from iriskey.sinks import stills
+
+    with SyntheticSource(64, 32, 30.0) as source:
+        frame = source.read(timeout=1)
+    real, calls = stills.os.fsync, {"n": 0}
+
+    def fsync(fd: int) -> None:
+        calls["n"] += 1
+        if calls["n"] == fail_at:
+            raise OSError(28, "No space left on device")
+        real(fd)
+
+    monkeypatch.setattr(stills.os, "fsync", fsync)
+    image, meta = tmp_path / "a.pgm", tmp_path / "a.json"
+    with pytest.raises(OSError, match="No space"):
+        stills.write_still(image, meta, frame)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_still_never_removes_a_file_that_was_there_before(tmp_path: Path) -> None:
+    from iriskey.camera.synthetic_source import SyntheticSource
+    from iriskey.sinks import stills
+
+    with SyntheticSource(64, 32, 30.0) as source:
+        frame = source.read(timeout=1)
+    image, meta = tmp_path / "a.pgm", tmp_path / "a.json"
+    meta.write_text("older", encoding="utf-8")
+    with pytest.raises(FileExistsError):
+        stills.write_still(image, meta, frame)
+    assert meta.read_text(encoding="utf-8") == "older"

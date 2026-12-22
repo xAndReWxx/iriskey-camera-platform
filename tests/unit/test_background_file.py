@@ -111,3 +111,18 @@ def test_writer_syncs_every_n_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_sync_every_is_validated(tmp_path: Path, value: object) -> None:
     with pytest.raises(ValueError):
         ReplayWriter(tmp_path / "r", width=4, height=4, fps=1.0, sync_every_bytes=value)  # type: ignore[arg-type]
+
+
+def test_any_error_in_the_writer_thread_marks_the_file_broken(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-078: only OSError was caught; the thread ended and the file looked complete."""
+
+    def fail(*_a: object) -> int:
+        raise ValueError("not an OSError")
+
+    f = _file(tmp_path / "f")
+    monkeypatch.setattr(bg.os, "write", fail)
+    f.write(b"x")
+    with pytest.raises(BackgroundFileError, match="ValueError"):
+        f.close()
