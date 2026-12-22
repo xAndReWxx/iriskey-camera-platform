@@ -13,9 +13,9 @@ off or delete them when done.
 - [ ] **Old infrared videos (ISSUE-081):** name the files in `~/iriskey-data/ir-test` that show
   **only your eye**. Decide with your supervisor about the videos of other people (recommended:
   delete them). Until then nobody opens them.
-- [ ] **Infrared light (S8):** the shop gives no light data for the 3 W boards, so no safe distance can
-  be calculated. Either measure them (850 nm power meter) or, recommended, buy two LEDs with a full
-  datasheet (example with numbers: `docs/safety/ir-exposure.md`, case B).
+- [ ] **Infrared light (S8):** the user wants to use the 3 W boards (2026-12-23). The shop gives no light data, so
+  they must be measured (850 nm power meter). Other way: two LEDs with a full datasheet
+  (`docs/safety/ir-exposure.md`, case B).
 - [ ] **Hardware time limit (S8):** build the one-shot timer from `docs/safety/ir-exposure.md` and test it
   with a **visible** LED.
 - [ ] Read `docs/safety/ir-exposure.md` with your supervisor. Only you two approve it.
@@ -28,7 +28,15 @@ off or delete them when done.
 - [ ] **Known hole (ISSUE-087):** a device that sees the flash and then plays a video of your eye would
   pass. Idea for Sprint 15: an 850 nm filter on the lens, because screens give almost no infrared
   light. Not tested. Decide with your supervisor whether the project should test it.
-- [ ] Print an eye for the infrared set-up (S14-T4), after the light is safe to use.
+
+### Sprint 15, part 1: infrared set-up with a printed eye (can start now, no human eye)
+
+- [ ] One 5 V supply for each infrared board (at least 3 A, with a switch in the cable). No wire to the Pi.
+- [ ] Cover the light sensor of each board with black tape.
+- [ ] Print the test eye with a **laser** printer on matt paper (Claude makes the page).
+- [ ] Two small stands, so that the lamps can stand 50 cm or more from the print, left and right of the camera.
+- [ ] Ask the physics or optics lab for a power meter for 850 nm (30 minutes are enough).
+- [ ] Rules while the light is on: `docs/safety/ir-exposure.md`, section 5.5.
 
 ## First: from the full audit (branch `audit/refactor`, 2026-12-22)
 

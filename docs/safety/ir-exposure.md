@@ -86,6 +86,33 @@ For comparison, the paper gives about 10 W/m² of infrared at the cornea outdoor
 
 At 0 cm the light of such an LED is thousands of W/m². **Without a spacer no time is short enough.**
 
+### "Only 3 to 4 seconds" (question of the user, 2026-12-23)
+
+Short light helps, but less than one would think, because the retina limit falls slowly with time
+(synthetic: calculated with `safety/exposure.py`):
+
+| Light on for | Allowed with the margin of 10 | The ICNIRP limit itself |
+|---|---|---|
+| 3 s | 26 W/m² | 262 W/m² |
+| 4 s | 24 W/m² | 244 W/m² |
+| 16 recordings of 4 s in one session (64 s, they add up) | 12 W/m² | 122 W/m² |
+| always | 10 W/m² | 100 W/m² |
+
+- For the recordings of a data set the total counts, so the target stays **10 W/m²**.
+- Even the brightest similar board (87 W/m² at 12.5 cm) would be under the ICNIRP limit itself for one flash
+  of 4 s. So an injury at 12.5 cm is **not likely**, but it is **not shown** either: the real boards are not
+  measured, at 5 cm the same light is 544 W/m², and question 2 in section 6 can make the limit much lower.
+- **Distance helps far more than time.** The lamps need not be as close as the camera:
+
+| Both boards, estimate | 12.5 cm | 30 cm | **50 cm** | 100 cm |
+|---|---|---|---|---|
+| 400 mW, 90° | 28 | 4.9 | **1.8** | 0.4 W/m² |
+| 1250 mW, 90° | 87 | 15 | **5.4** | 1.4 W/m² |
+
+**Proposal: camera at 12.5 cm, lamps at least 50 cm from the eye**, left and right of the camera. The estimates
+are then below the target, and a head that moves 5 cm changes the light by about 20 % instead of 180 %.
+This is still an estimate: the measurement in section 4 and the approval in section 8 stay necessary.
+
 ### Result for B (calculated from the datasheet maximum)
 
 Both LEDs at the maximum, straight at the eye: 2 × 0.025 = 0.050 W/sr. E = 0.050 / d².
@@ -135,8 +162,8 @@ specified at 2.5 V gate voltage, resistors 10 kΩ and 100 kΩ, and the timing pa
 Each board has a light sensor that switches the LED on in the dark. A face near the camera also makes it dark
 (ISSUE-036).
 
-1. **Switch the Pi off and unplug both boards from the 5 V pin.** Do not plug them in again before
-   approval. This is the only step that is needed now.
+1. **Switch the Pi off and unplug both boards from the 5 V pin.** Never plug them into the Pi again. Before the
+   approval they may only be used as in section 5.5: printed eye, nobody in front.
 2. Later, if the boards are used: cover the light sensor completely with black tape or black heat-shrink
    tube. The board then "sees" dark all the time and is on **whenever it has power**. So the power switch
    in 5.2 is the only thing that decides.
@@ -193,6 +220,22 @@ bring an eye closer than the smallest distance. Today nothing stops the head.
 - [ ] Timer without power: dark.
 
 Claude writes the test script after the user has confirmed the wiring. No GPIO output is switched on before that.
+
+### 5.5 Set-up with a printed eye, nobody in front (allowed before the approval)
+
+This finds the best place for the lamps, the focus and the exposure. **No human eye, also not "only for a
+second".**
+
+1. Each board gets its **own 5 V supply** (at least 3 A, with a switch in the cable). **No wire to the Pi.** Start with one
+   board. The Pi and its GPIO have nothing to do with the light here.
+2. Light sensor covered (5.1), so only the switch decides. Check through the camera that "off" is dark.
+3. Everybody stays **behind** the lamps or at least **1 m** in front of them, and nobody looks into them. The light is
+   faint red or not visible at all, so the eye does not protect itself.
+4. Switch off **before** anybody moves a lamp, the print or the camera.
+5. On for at most 1 minute at a time, then let the board cool. It can get hot enough to burn: do not touch it, no
+   paper or plastic on it.
+6. Print the eye with a **laser** printer on matt paper. Much ink of inkjet printers is nearly invisible in infrared
+   (from general knowledge, check it with the camera).
 
 ## 6. Questions for the supervisor
 
