@@ -219,6 +219,25 @@ def test_the_interval_grows_when_the_scores_of_one_pair_belong_together() -> Non
     assert width(together) > 2 * width(alone)
 
 
+def test_the_interval_grows_when_one_person_affects_all_their_pairs() -> None:
+    """Some people look like many others. Drawing pairs instead of people hides that."""
+    rng = np.random.default_rng(6)
+    own = rng.normal(0.0, 1.5, 12)
+    genuine = [Comparison(f"s{k}", f"s{k}", -9.0 - 0.01 * k) for k in range(12)]
+    shared, separate = [], []
+    for a in range(12):
+        for b in range(a + 1, 12):
+            score = float(own[a] + own[b] + rng.normal(0.0, 0.1))
+            shared.append(Comparison(f"s{a}", f"s{b}", score))
+            separate.append(Comparison(f"p{a}-{b}", f"q{a}-{b}", score))
+
+    def width(comps: list[Comparison]) -> float:
+        t = bootstrap_ci(comps + genuine, target_fmr=0.3, n_boot=300, seed=1)["threshold"]
+        return t.high - t.low
+
+    assert width(shared) > 1.4 * width(separate)
+
+
 def test_the_fnmr_interval_can_be_asked_for_a_fixed_threshold() -> None:
     comps = _comparisons(20, 6, 2.5, seed=4)
     genuine, _ = split(comps)

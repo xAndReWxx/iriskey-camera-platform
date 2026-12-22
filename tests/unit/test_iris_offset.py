@@ -108,3 +108,18 @@ def test_codes_with_too_few_common_bits_are_not_compared() -> None:
 
     assert hamming(only(MIN_BITS + 200), code) is not None
     assert hamming(only(MIN_BITS - 200), code) is None
+
+
+def test_a_glint_is_masked_on_a_bright_strongly_textured_iris_too() -> None:
+    """There the grey level spread alone would accept a glint: the fixed level must not."""
+    plain, pupil, iris = rubber_eye(7, pupil_mm=4.0, seed=3, texture=30.0)
+    img = np.clip(plain.astype(np.int16) + 75, 0, 255).astype(np.uint8)
+    cy, cx = round(iris[1]), round(iris[0] + 55)
+    img[cy - 7 : cy + 8, cx - 7 : cx + 8] = 240  # a glint that is not fully saturated
+    seg = _segment(plain, pupil)
+    assert seg is not None
+    strip = normalize(img, seg)
+    spread = 1.4826 * np.median(np.abs(strip.strip - np.median(strip.strip)))
+    assert np.median(strip.strip) + 3.5 * spread > 240  # the spread rule accepts it
+    glint = strip.strip >= 239
+    assert glint.sum() > 20 and not strip.mask[glint].any()
