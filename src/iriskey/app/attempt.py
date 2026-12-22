@@ -104,9 +104,13 @@ def circle_of(pupil: PupilResult) -> Circle:
 
 
 class AttemptAnalysis:
-    def __init__(self, tracker: PupilTracker, quality: IrisQuality) -> None:
+    def __init__(
+        self, tracker: PupilTracker, quality: IrisQuality, window_s: float = WINDOW_S
+    ) -> None:
+        """``window_s``: how long the pupil is watched after the flash (``vision.plr``)."""
         self._tracker = tracker
         self._quality = quality
+        self.window_s = window_s
         self.onset_ns: int | None = None
         self.frames = 0
         self.pupil_found = 0
@@ -132,7 +136,7 @@ class AttemptAnalysis:
     @property
     def end_ns(self) -> int:
         assert self.onset_ns is not None  # noqa: S101
-        return self.onset_ns + int((WINDOW_S + AFTER_WINDOW_S) * 1e9)
+        return self.onset_ns + int((self.window_s + AFTER_WINDOW_S) * 1e9)
 
     @property
     def baseline_ready(self) -> bool:
@@ -298,7 +302,9 @@ def _liveness(
     offset = 0 if calibration is None else calibration.onset_offset_ns
     assert analysis.onset_ns is not None  # noqa: S101
     try:
-        plr = features(analysis.ts, analysis.diameters, analysis.onset_ns, offset)
+        plr = features(
+            analysis.ts, analysis.diameters, analysis.onset_ns, offset, analysis.window_s
+        )
     except PlrError:
         return LivenessResult("invalid", ("plr",))
     # Bound to the compared picture and the frames after it (A28): without an unbroken

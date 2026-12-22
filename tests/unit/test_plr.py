@@ -215,6 +215,24 @@ def test_features_are_recovered_within_tolerance(params: PlrParams) -> None:
     assert f.coverage > 0.9
 
 
+@pytest.mark.parametrize("fps", [30.0, 60.0])
+@pytest.mark.parametrize("ca", [0.4, 1.2, 2.0])
+def test_a_shorter_window_changes_nothing_that_the_rules_use(fps: float, ca: float) -> None:
+    """S15-P5: with infrared the light ends 1.75 s after the flash. The re-dilation is then
+    not measured; size, latency and speed of the reflex are the same."""
+    params = PlrParams(bpd=5.0, ca=ca, fps=fps)
+    (ts, d, _), onset = make_plr(params), params.onset_ns
+    n = sum(t <= onset + 1_700_000_000 for t in ts)
+    long, short = features(ts, d, onset), features(ts[:n], d[:n], onset, window_s=1.5)
+    for name in ("bpd", "ca", "ca_bpd", "lat", "cv", "jump"):
+        assert getattr(short, name) == pytest.approx(getattr(long, name), abs=1e-6), name
+    with pytest.raises(PlrError):  # the long window needs the long recording
+        features(ts[:n], d[:n], onset)
+    for wrong in (0.5, 1.4, 4.1):
+        with pytest.raises(ValueError, match="window_s"):
+            features(ts, d, onset, window_s=wrong)
+
+
 def test_no_reflex_gives_no_constriction() -> None:
     ts, d, _ = make_plr(PlrParams(ca=0.0, seed=5))
     f = features(ts, d, PlrParams().onset_ns)

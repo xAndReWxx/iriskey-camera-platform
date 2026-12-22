@@ -60,6 +60,7 @@ from iriskey.app.exit_codes import (
     EXIT_USAGE,
     from_system_exit,
 )
+from iriskey.app.light import ask_phrase
 from iriskey.app.recognise import Recogniser, RecogniseRequest
 from iriskey.app.runner import Runner, RunRequest, UsageError
 from iriskey.app.supervisor import ATTEMPT_ENV, SUPERVISOR_ENV, supervise
@@ -348,7 +349,7 @@ def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter)
         onset_ns=getattr(args, "onset_ns", None),
     )
     words = _Words()
-    app = Recogniser(config, events, camera_source, words)
+    app = Recogniser(config, events, camera_source, words, ask=ask_phrase)
     work = app.verify if args.command == "verify" else app.enrol
     try:
         return _until_stopped(lambda: work(request), events)

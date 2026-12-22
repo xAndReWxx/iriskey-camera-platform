@@ -19,24 +19,15 @@ a restart means waiting the whole window again. A damaged file counts as "all tr
 
 from __future__ import annotations
 
-import json
 import math
-import os
 import time
 from collections.abc import Callable
 from pathlib import Path
 
+from iriskey.app.state_file import boot_id, load_state, save_state
+
 FILE_NAME = "verify-tries.json"
 MAX_BYTES = 64 * 1024
-BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
-
-
-def boot_id() -> str:
-    """Names this start of the computer; "" where there is no such name (the laptop)."""
-    try:
-        return BOOT_ID.read_text(encoding="ascii").strip()
-    except OSError:
-        return ""
 
 
 class TryLimit:
@@ -79,18 +70,15 @@ class TryLimit:
 
     def _load(self, now: float) -> list[float]:
         try:
-            with self._path.open("rb") as stream:
-                raw = stream.read(MAX_BYTES + 1)
-        except FileNotFoundError:
-            return []
-        try:
-            data = json.loads(raw)
-            if len(raw) > MAX_BYTES or not isinstance(data, dict) or set(data) != {"boot", "times"}:
+            data = load_state(self._path, MAX_BYTES)
+            if data is None:
+                return []
+            if not isinstance(data, dict) or set(data) != {"boot", "times"}:
                 raise ValueError("not a list of tries")
             times = [float(v) for v in data["times"]]
             if not all(math.isfinite(v) for v in times):
                 raise ValueError("not a time")
-        except (TypeError, ValueError, RecursionError):
+        except (TypeError, ValueError):
             times = [now] * self._max
             self._save(times)  # else the block would start again at every look
             return times
@@ -102,17 +90,4 @@ class TryLimit:
         return sorted(t for t in times if t > now - self._window)
 
     def _save(self, times: list[float]) -> None:
-        tmp = self._path.with_name(f".{self._path.name}.tmp")
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(tmp, flags, 0o600)
-        with os.fdopen(fd, "w", encoding="ascii") as stream:
-            json.dump({"boot": self._boot, "times": times}, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp, self._path)
-        if os.name == "posix":  # the new name must survive a power cut too
-            folder = os.open(self._path.parent, os.O_RDONLY)
-            try:
-                os.fsync(folder)
-            finally:
-                os.close(folder)
+        save_state(self._path, {"boot": self._boot, "times": times})

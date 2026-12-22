@@ -3,6 +3,16 @@
     verify:  aim → wait a random time → flash → 4 s of frames → ``conclude``
     enrol:   aim → collect the sharpest pictures of 2 s → check they agree → store one
 
+**With infrared (S15-P5, A38, ISSUE-082)** the light may be on for 5 s at a time and 15 s in any
+minute, so an attempt has two parts with a dark rest of 1 s between them::
+
+    aim: a pulse of at most 5 s (a second one if needed) → dark →
+    measure: one pulse of 4.5 s = at least 0.5 s before the flash, 1.5 s + 0.2 s after it
+
+An aiming pulse starts only when enough light is left for the measurement after it. The flash
+comes at a random time inside the second pulse, and only when the light will last long
+enough after it. If the eye is lost, the light goes off at once.
+
 **Aim:** the newest frame only (older ones are skipped), a hint for the person, until the
 eye was right for ``READY_S``. **Wait:** from here every frame counts. The flash comes
 ``MIN_WAIT_S`` to ``MAX_WAIT_S`` later, at a time nobody can know (system random numbers),
@@ -22,6 +32,7 @@ the camera and on drawn eyes in the tests.
 
 from __future__ import annotations
 
+import math
 import random
 import secrets
 from collections.abc import Callable, Iterable, Mapping
@@ -31,6 +42,7 @@ from typing import Protocol
 import numpy as np
 
 from iriskey.app.attempt import (
+    AFTER_WINDOW_S,
     AttemptAnalysis,
     FlowOutcome,
     Shot,
@@ -40,6 +52,7 @@ from iriskey.app.attempt import (
 )
 from iriskey.app.biometrics import AnyThreshold, EnrollmentRefused, Gallery, VerifyResult, enroll
 from iriskey.app.guide import TEXTS, Guide
+from iriskey.app.light import Light, LightError, RoomLight
 from iriskey.app.tries import TryLimit
 from iriskey.app.verify_flow import MAX_BLINK_MS, Emit
 from iriskey.camera.capture import CaptureManager
@@ -53,6 +66,7 @@ from iriskey.sinks.templates import TemplateStore
 from iriskey.stimulus.controller import StimulusError
 from iriskey.vision.iris import IrisCode, IrisSegmenter, hamming
 from iriskey.vision.liveness import Calibration, LivenessResult
+from iriskey.vision.plr import RESPONSE_S, WINDOW_S
 
 AIM_TIMEOUT_S = 20.0  # verify: from the first frame to the flash
 ENROL_TIMEOUT_S = 40.0
@@ -61,6 +75,16 @@ LOST_S = 0.3  # shorter than this may be a blink
 SLOT_S, SLOTS, MIN_SHOTS = 0.4, 5, 3  # enrol: the sharpest picture of each slot
 SAME_EYE_HD = 0.30  # pictures of one enrolment must agree this well (provisional, A36)
 QUEUE_FRAMES = 600  # the bus also limits the memory (256 MB: about 3 s at 60 fps)
+
+# Infrared pulses (A38). They must fit ``safety.ir.HARD_LIMITS``; a test checks that.
+AIM_PULSE_S = 5.0
+MEASURE_PULSE_S = 4.5
+ENROL_PULSE_S = 2.5  # SLOT_S x SLOTS, and a little for the first frames
+SETTLE_S = 0.05  # frames of the first moment may be half dark
+AFTER_FLASH_S = RESPONSE_S + AFTER_WINDOW_S + 0.05  # light that is needed after the flash
+# The flash, counted from the light. The first good moment is about 0.6 s (half a second
+# before the flash must be complete).
+PULSE_MIN_WAIT_S, PULSE_MAX_WAIT_S = 0.8, MEASURE_PULSE_S - AFTER_FLASH_S
 
 Tell = Callable[[str], None]
 Flash = Callable[[], int]
@@ -134,16 +158,21 @@ class LiveSession:
         attempt_id: str,
         source: str,
         settled: Callable[[Frame], bool] = lambda _frame: True,
+        light: Light | None = None,
         rng: random.Random | None = None,
     ) -> None:
         """``settings``: the ``eye`` module's settings (detector). ``settled``: the frame
-        has the exposure that was asked for. ``rng``: tests only."""
+        has the exposure that was asked for. ``light``: None = the light of the room.
+        ``rng``: tests only."""
         self._feed = feed
         self._scale = scale
         self._emit = emit
         self._tell = tell
         self._tag = {"attempt_id": attempt_id, "input": source}
         self._settled = settled
+        self._light: Light = light if light is not None else RoomLight()
+        self._lit_from = 0  # ns: frames before this moment do not count
+        self._pulses = 0
         self._rng = rng if rng is not None else secrets.SystemRandom()
         self._tracker = make_tracker(make_detector(settings), scale, fps, MAX_BLINK_MS)
         self._quality = IrisQuality()
@@ -164,46 +193,65 @@ class LiveSession:
     ) -> FlowOutcome:
         if tries.blocked_s() > 0:  # again, now that this process holds the camera lock
             return refused("too_many_tries")
-        while True:
-            reason = self._aim(AIM_TIMEOUT_S)
-            if reason:
-                return refused(reason)
-            analysis = AttemptAnalysis(self._tracker, self._quality)
-            state = self._wait_for_flash(analysis)
-            if state == "flash":
-                break
-            if state != "lost":
-                return refused(state)
-        tries.start()  # before the flash: ending the program now does not hide the try
         try:
-            analysis.set_onset(flash())
-        except StimulusError:
-            return refused("no_stimulus")
-        while not analysis.done:
-            frame = self._feed.next()
-            if frame is None:
-                analysis.hole = True
-                break
-            analysis.add(frame, settled=self._settled(frame))
+            analysis = self._measure(flash, tries)
+        finally:
+            self._light.off()
+        if isinstance(analysis, str):
+            return refused(analysis)
         self._say("done")
         outcome = conclude(analysis, gallery, subject, limit, calibration, self._scale)
         if outcome.verify.decision == "match":
             tries.forgive()
         return outcome
 
+    def _measure(self, flash: Flash, tries: TryLimit) -> AttemptAnalysis | str:
+        """The frames around one flash, or the reason why there was none."""
+        window_s = RESPONSE_S if self._light.timed else WINDOW_S
+        while True:
+            reason = self._aim(AIM_TIMEOUT_S, MEASURE_PULSE_S)
+            reason = reason or self._light_on(MEASURE_PULSE_S)
+            if reason:
+                return reason
+            analysis = AttemptAnalysis(self._tracker, self._quality, window_s)
+            state = self._wait_for_flash(analysis)
+            if state == "flash":
+                break
+            self._light.off()
+            if state != "lost":
+                return state
+        tries.start()  # before the flash: ending the program now does not hide the try
+        try:
+            analysis.set_onset(flash())
+        except StimulusError:
+            return "no_stimulus"
+        while not analysis.done:
+            frame = self._next()
+            if frame is None:
+                analysis.hole = True
+                break
+            analysis.add(frame, settled=self._settled(frame))
+        return analysis
+
     def _wait_for_flash(self, analysis: AttemptAnalysis) -> str:
         """``flash``: now; ``lost``: aim again; anything else: the reason to stop."""
-        wait_ns = int(self._rng.uniform(MIN_WAIT_S, MAX_WAIT_S) * 1e9)
+        timed = self._light.timed
+        waits = (PULSE_MIN_WAIT_S, PULSE_MAX_WAIT_S) if timed else (MIN_WAIT_S, MAX_WAIT_S)
+        wait_ns = int(self._rng.uniform(*waits) * 1e9)
         first: int | None = None
         bad_since: int | None = None
         while True:
-            frame = self._feed.next()
+            frame = self._next()
             if frame is None:
                 return "frames_ended"
             now = frame.sensor_ts_ns
+            if now < self._lit_from:
+                continue
             first = now if first is None else first
             if self._late(now):
                 return "aim_timeout"
+            if self._light.lasting_s() < AFTER_FLASH_S:  # too late for a flash in this pulse
+                return "lost"
             look = analysis.add(frame, settled=self._settled(frame))
             hint = self._guide.update(now, frame.pixels, look.pupil, look.quality)
             self._say(self._guide.shown)
@@ -221,10 +269,14 @@ class LiveSession:
     def enrol(self, store: TemplateStore) -> EnrolOutcome:
         count = len(store.names())
         while True:
-            reason = self._aim(ENROL_TIMEOUT_S)
-            if reason:
-                return EnrolOutcome("refused", reason, count)
-            shots = self._collect()
+            try:
+                reason = self._aim(ENROL_TIMEOUT_S, ENROL_PULSE_S)
+                reason = reason or self._light_on(ENROL_PULSE_S)
+                if reason:
+                    return EnrolOutcome("refused", reason, count)
+                shots = self._collect()
+            finally:
+                self._light.off()
             if shots is not None:
                 break
         self._say("done")
@@ -248,10 +300,12 @@ class LiveSession:
         first: int | None = None
         bad_since: int | None = None
         while True:
-            frame = self._feed.next()
+            frame = self._next()
             if frame is None:
                 break
             now = frame.sensor_ts_ns
+            if now < self._lit_from:
+                continue
             first = now if first is None else first
             slot = int((now - first) / (SLOT_S * 1e9))
             if slot >= SLOTS:
@@ -273,11 +327,17 @@ class LiveSession:
 
     # --- shared -------------------------------------------------------------------------
 
-    def _aim(self, timeout_s: float) -> str:
-        """Guide the person until the eye is right. Returns "" or the reason to stop."""
+    def _aim(self, timeout_s: float, then_s: float) -> str:
+        """Guide the person until the eye is right. Returns "" or the reason to stop.
+        ``then_s``: the light that must be left for the pulse after the aiming."""
         self._guide.restart()
         while True:
-            frame = self._feed.next(newest=True)
+            if self._light.lasting_s() <= 0:  # infrared: the first pulse, or the last is over
+                reason = self._light_on(AIM_PULSE_S, then_s)
+                if reason:
+                    return reason
+                self._guide.restart()
+            frame = self._next(newest=True)
             if frame is None:
                 return "frames_ended"
             now = frame.sensor_ts_ns
@@ -285,11 +345,38 @@ class LiveSession:
                 self._deadline = now + int(timeout_s * 1e9)
             if self._late(now):
                 return "aim_timeout"
-            if not self._settled(frame):
+            if now < self._lit_from or not self._settled(frame):
                 continue
             self._look(frame)
             if self._guide.ready(now):
+                self._light.off()
                 return ""
+
+    def _next(self, *, newest: bool = False) -> Frame | None:
+        frame = self._feed.next(newest=newest)
+        self._light.beat()
+        return frame
+
+    def _light_on(self, seconds: float, then_s: float = 0.0) -> str:
+        """Infrared: wait for the rest between two pulses, then switch on. Returns "" or the
+        reason why there is no light. The light of the room needs nothing."""
+        if not self._light.timed:
+            return ""
+        self._light.off()  # a pulse at its end may still be "on" for a few milliseconds
+        if self._light.left_s() < seconds + then_s:
+            return "aim_timeout" if self._pulses else "light_limit"
+        while self._light.wait_s(seconds) > 0:  # frames go by in the dark
+            if math.isinf(self._light.wait_s(seconds)):
+                return "light_limit"
+            if self._next(newest=True) is None:
+                return "frames_ended"
+        try:
+            on_ns = self._light.pulse(seconds)
+        except LightError:
+            return "no_light"
+        self._pulses += 1
+        self._lit_from = on_ns + int(SETTLE_S * 1e9)
+        return ""
 
     def _late(self, now: int) -> bool:
         return self._deadline is not None and now > self._deadline

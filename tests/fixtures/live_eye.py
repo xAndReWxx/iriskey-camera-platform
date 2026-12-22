@@ -78,12 +78,16 @@ class LiveEye:
         seconds: float = 60.0,
         start_ns: int = 7_000_000_000,
         lost: Callable[[int], bool] = lambda _i: False,
+        lamp: Callable[[], bool] | None = None,
     ) -> None:
+        """``lamp``: the only light there is (infrared in a dark room). None: room light."""
         self._script = script or (lambda _t: Scene())
         self.fps = fps
         self._count = int(seconds * fps)
         self._start = start_ns
         self._lost = lost
+        self.lamp = lamp
+        self.lit: list[tuple[int, bool]] = []  # (time, lamp) of every picture
         self.now = start_ns
         self.onset: int | None = None
         self.flashes = 0
@@ -95,6 +99,10 @@ class LiveEye:
         return self.onset
 
     def picture(self, ts_ns: int) -> np.ndarray:
+        on = self.lamp is None or self.lamp()
+        self.lit.append((ts_ns, on))
+        if not on:
+            return with_noise(np.full((H, W), 4, np.uint8), self._rng)
         scene = self._script((ts_ns - self._start) / 1e9)
         mm = REFLEX.bpd
         if self.onset is not None and scene.reflex:
@@ -119,8 +127,14 @@ class LiveEyeCamera(CameraSource):
     """The drawn eye in real time on the monotonic clock. It sees a GPIO pin: ``lit``
     returns the time the LED went on, or None."""
 
-    def __init__(self, lit: Callable[[], int | None], script: Script | None = None) -> None:
+    def __init__(
+        self,
+        lit: Callable[[], int | None],
+        script: Script | None = None,
+        lamp: Callable[[], bool] | None = None,
+    ) -> None:
         self._info = SourceInfo("drawn-eye", W, H, 30.0)
+        self._lamp = lamp
         self._lit = lit
         self._script = script
         self._running = False
@@ -139,7 +153,7 @@ class LiveEyeCamera(CameraSource):
     def start(self) -> None:
         self._running = True
         self._start = time.monotonic_ns()
-        self._eye = LiveEye(self._script, start_ns=self._start)
+        self._eye = LiveEye(self._script, start_ns=self._start, lamp=self._lamp)
 
     def stop(self) -> None:
         self._running = False

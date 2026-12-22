@@ -202,15 +202,15 @@ class Runner:
     def _supervisor_gone(self) -> bool:
         return self._supervisor_pid is not None and os.getppid() != self._supervisor_pid
 
-    def run(self, request: RunRequest, task: Task | None = None) -> int:
+    def run(self, request: RunRequest, task: Task | None = None, *, drives_ir: bool = False) -> int:
         """``task`` (Sprint 14: enrol, verify): runs instead of the recording work, on the
         main thread, with the camera owned and capturing. Its errors, signals and exit
-        codes are handled like those of a recording session; no modules are started."""
+        codes are handled like those of a recording session; no modules are started.
+        ``drives_ir``: the task switches infrared itself (``app.light``)."""
         self._task = task
-        if self._config.ir.enabled:
-            # Sprint 8 review: never accept IR in the config while nothing wires the
-            # interlock (Sprint 12 does, with an operator arm at run time).
-            raise UsageError("ir.enabled: the runner does not drive IR yet; keep it false")
+        if self._config.ir.enabled and not (drives_ir and task is not None):
+            # Sprint 8 review: never accept IR in the config where nothing drives it.
+            raise UsageError("ir.enabled: this command does not drive infrared; keep it false")
         if self._supervisor_gone():  # the supervisor died while this process started
             self._events.emit("process_stopped", reason="supervisor_gone", exit_code=EXIT_OK)
             return EXIT_OK

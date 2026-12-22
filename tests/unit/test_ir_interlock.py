@@ -820,3 +820,64 @@ def test_a_failed_on_write_counts_until_the_off_write_works() -> None:
     again, _ = _interlock(clock=clock)
     assert again.on_time_in_window() == pytest.approx(3.0, abs=0.1)
     again.close()
+
+
+# --- S15-P5: questions for planning. They must agree with what ``pulse`` really allows ------
+
+
+def test_the_interlock_says_how_long_to_wait_and_is_right() -> None:
+    """At the moment that ``wait_s`` names the pulse is allowed, and just before it is not."""
+    import random
+
+    rng = random.Random(5)  # noqa: S311 - a test
+    for _ in range(40):
+        ir_module._HISTORY.clear()
+        clock = Clock()
+        il, _ = _interlock(clock=clock)
+        il.arm(ARM_PHRASE)
+        for _ in range(rng.randint(0, 6)):
+            wait = il.wait_s(length := rng.uniform(0.5, 5.0))
+            clock.t += wait + rng.uniform(0.001, 3.0)
+            il.pulse(length)
+            clock.t += rng.uniform(0.1, length)
+            il.off()
+        asked = rng.uniform(0.5, 5.0)
+        wait = il.wait_s(asked)
+        if wait > 0.02:
+            clock.t += wait - 0.01
+            with pytest.raises(IrSafetyError):
+                il.pulse(asked)
+            clock.t += 0.01
+        clock.t += 1e-6
+        il.pulse(asked)
+        il.close()
+
+
+def test_the_interlock_says_how_much_light_is_left() -> None:
+    clock = Clock()
+    il, _ = _interlock(clock=clock)
+    assert il.wait_s(1.0) == float("inf")  # not armed
+    il.arm(ARM_PHRASE)
+    assert (il.left_s(), il.wait_s(5.0), il.remaining_s(), il.session_s) == (15.0, 0.0, 0.0, 0.0)
+    il.pulse(5.0)
+    clock.t += 2.0
+    assert il.remaining_s() == pytest.approx(3.0) and il.left_s() == pytest.approx(13.0)
+    assert il.wait_s(1.0) == float("inf")  # one pulse at a time
+    il.off()
+    assert (il.remaining_s(), il.session_s) == (0.0, pytest.approx(2.0))
+    assert il.wait_s(5.0) == pytest.approx(1.0)  # the rest
+    assert il.wait_s(5.1) == float("inf")  # longer than any pulse may be
+    il.close()
+
+
+def test_the_interlock_says_when_the_session_is_used_up() -> None:
+    clock = Clock()
+    il, _ = _interlock(limits=IrLimits(max_session_s=6.0), clock=clock)
+    il.arm(ARM_PHRASE)
+    il.pulse(4.0)
+    clock.t += 4.0
+    il.off()
+    clock.t += 100.0
+    assert il.left_s() == pytest.approx(2.0)
+    assert il.wait_s(3.0) == float("inf") and il.wait_s(2.0) == 0.0
+    il.close()

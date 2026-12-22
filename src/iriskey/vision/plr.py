@@ -45,6 +45,8 @@ RATE_HZ = 120.0
 BASELINE_S = 0.5
 RESPONSE_S = 1.5  # the minimum is searched here
 WINDOW_S = 4.0  # analysis window after the onset (re-dilation)
+# With infrared the window ends at ``RESPONSE_S`` (S15-P5, A38): the rules need no more, and
+# the light may not stay on longer. ``t63`` is then usually None.
 MAX_GAP_S = 0.35  # longer gaps (a long blink) invalidate the attempt
 MAX_RESPONSE_GAP_S = 0.12  # inside the response, where LAT and CV are measured
 MIN_FPS = 25.0
@@ -89,10 +91,11 @@ def curve(
     diameter_mm: Sequence[float | None],
     onset_ns: int,
     onset_offset_ns: int = 0,
+    window_s: float = WINDOW_S,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """(t seconds from onset, smoothed diameter, coverage) on a uniform grid over
-    ``[-BASELINE_S, WINDOW_S]``. Raises PlrError for an invalid attempt."""
-    return _curves(ts_ns, diameter_mm, onset_ns, onset_offset_ns)[:3]
+    ``[-BASELINE_S, window_s]``. Raises PlrError for an invalid attempt."""
+    return _curves(ts_ns, diameter_mm, onset_ns, onset_offset_ns, window_s)[:3]
 
 
 def _curves(
@@ -100,8 +103,11 @@ def _curves(
     diameter_mm: Sequence[float | None],
     onset_ns: int,
     onset_offset_ns: int,
+    window_s: float,
 ) -> tuple[np.ndarray, np.ndarray, float, np.ndarray, np.ndarray]:
     """``curve``, and the raw samples (time, diameter after the running median)."""
+    if not RESPONSE_S <= window_s <= WINDOW_S:
+        raise ValueError(f"window_s must be {RESPONSE_S:g}..{WINDOW_S:g} s")
     if len(ts_ns) != len(diameter_mm):
         raise PlrError("timestamps and diameters differ in length")
     if len(ts_ns) < MIN_SAMPLES:
@@ -123,24 +129,24 @@ def _curves(
     d = np.array([np.nan if v is None else float(v) for v in diameter_mm], dtype=float)
     d[~np.isfinite(d)] = np.nan
     d[(d < MIN_BPD_MM / 4) | (d > MAX_BPD_MM * 1.5)] = np.nan  # impossible sizes
-    if t[0] > -BASELINE_S + 1 / RATE_HZ or t[-1] < WINDOW_S - 1 / RATE_HZ:
+    if t[0] > -BASELINE_S + 1 / RATE_HZ or t[-1] < window_s - 1 / RATE_HZ:
         raise PlrError("the frames do not cover the baseline and the response window")
-    inside = (t >= -BASELINE_S) & (t <= WINDOW_S)
+    inside = (t >= -BASELINE_S) & (t <= window_s)
     ok = inside & np.isfinite(d)
-    expected = (WINDOW_S + BASELINE_S) / period
+    expected = (window_s + BASELINE_S) / period
     coverage = float(min(1.0, ok.sum() / expected))
     if ok.sum() < MIN_SAMPLES:
         raise PlrError("too few frames with a pupil in the window")
     tv = t[ok]
     dv = running_median(d[ok], RAW_MEDIAN)  # on raw samples: a lone glitch goes here
-    edges = np.concatenate([[-BASELINE_S], tv, [WINDOW_S]])
+    edges = np.concatenate([[-BASELINE_S], tv, [window_s]])
     gaps = np.diff(edges)
     if np.max(gaps) > MAX_GAP_S:
         raise PlrError("a gap longer than a blink in the window: the attempt is invalid")
     in_response = (edges[1:] > 0) & (edges[:-1] < RESPONSE_S)
     if np.any(gaps[in_response] > MAX_RESPONSE_GAP_S):
         raise PlrError("a gap in the response (latency, velocity): the attempt is invalid")
-    grid = np.arange(-BASELINE_S, WINDOW_S + 1e-9, 1.0 / RATE_HZ)
+    grid = np.arange(-BASELINE_S, window_s + 1e-9, 1.0 / RATE_HZ)
     g = np.interp(grid, tv, dv)
     k = max(1, int(SMOOTH_S * RATE_HZ)) | 1
     g = running_median(g, k)
@@ -153,8 +159,9 @@ def features(
     diameter_mm: Sequence[float | None],
     onset_ns: int,
     onset_offset_ns: int = 0,
+    window_s: float = WINDOW_S,
 ) -> PlrFeatures:
-    t, d, coverage, t_raw, d_raw = _curves(ts_ns, diameter_mm, onset_ns, onset_offset_ns)
+    t, d, coverage, t_raw, d_raw = _curves(ts_ns, diameter_mm, onset_ns, onset_offset_ns, window_s)
     base = d[t < 0]
     bpd = float(np.median(base))
     if not MIN_BPD_MM <= bpd <= MAX_BPD_MM:

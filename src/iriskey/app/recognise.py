@@ -16,7 +16,9 @@ is filmed for nothing:
 ``--source replay`` runs the same decision on a recording with a known flash time
 (``--onset-ns``). Its events say ``input: replay``.
 
-Infrared light is never switched on here (``safety.ir`` stays refused, Sprint 8).
+**Infrared (S15-P5, A38):** only with ``ir.enabled`` in the config, and then only when the safety
+document is approved; ``app.light`` checks that before the camera opens, and somebody must type
+the safety phrase at the keyboard in every run. Without it the light of the room is used.
 """
 
 from __future__ import annotations
@@ -31,6 +33,7 @@ from pathlib import Path
 from iriskey.app.biometrics import AnyThreshold, Gallery
 from iriskey.app.config import AppConfig, ConfigError
 from iriskey.app.exit_codes import EXIT_OK, EXIT_STORAGE
+from iriskey.app.light import Light, LightError, RoomLight, check_infrared, day_light, open_infrared
 from iriskey.app.live import BusFeed, IterFeed, LiveSession, Tell, refused
 from iriskey.app.runner import HANG_ALLOWANCE_S, KEY_HINT, Runner, RunRequest, UsageError
 from iriskey.app.tries import FILE_NAME, TryLimit
@@ -51,7 +54,7 @@ from iriskey.gpio.lgpio_backend import LgpioBackend
 from iriskey.gpio.port import OutputBackend
 from iriskey.modules.eye import EyePipeline
 from iriskey.modules.eye.calibration import Scale, scale_for
-from iriskey.safety.ir import APPROVED_EXPOSURE_SHA256
+from iriskey.safety.ir import APPROVED_EXPOSURE_SHA256, ARM_PHRASE
 from iriskey.sinks.datadir import DataDir, DataDirError, subject_code
 from iriskey.sinks.templates import TemplateError, TemplateStore
 from iriskey.stimulus.controller import StimulusController, build_stimulus
@@ -68,6 +71,8 @@ WHY = {  # what the person at the keyboard can do about it
     "no_threshold": "There is no match limit yet (docs/verify.md).",
     "not_calibrated": "There are no liveness ranges yet (docs/verify.md).",
     "no_stimulus": "The flash LED is not confirmed in the config (stimulus.wiring_confirmed).",
+    "light_limit": "The infrared light has reached its limit. Wait a minute, or until tomorrow.",
+    "no_light": "The infrared light did not switch on.",
     "aim_timeout": "I did not see the eye well enough in time.",
     "frames_ended": "The pictures stopped too early.",
     "quality": "No picture was good enough.",
@@ -80,6 +85,14 @@ IR_REMINDER = (
     "Reminder: no infrared light on an eye before docs/safety/ir-exposure.md is approved. "
     "Keep the infrared boards unplugged."
 )
+
+
+Ask = Callable[[], str]
+
+
+def nobody_asked() -> str:
+    """No keyboard: the safety phrase is never typed, so infrared is refused."""
+    return ""
 
 
 @dataclass(frozen=True)
@@ -123,13 +136,17 @@ class Recogniser:
         tell: Tell,
         *,
         gpio: Callable[[], OutputBackend] = LgpioBackend,
+        ask: Ask = nobody_asked,
         check_processes: bool = True,
     ) -> None:
+        """``ask``: asks the person at the keyboard for the infrared safety phrase."""
         self._config = config
+        self._ask = ask
         self._events = events
         self._camera = camera
         self._tell = tell
         self._gpio = gpio
+        self._phrase = ""  # what was typed in this run
         self._check_processes = check_processes
         try:
             given = next((m.settings for m in config.modules if m.name == "eye"), {})
@@ -167,10 +184,13 @@ class Recogniser:
             self._result(request, outcome)
 
         def task(manager: CaptureManager) -> int:
-            stimulus = self._stimulus()
+            backend = self._gpio()
+            stimulus = self._stimulus(backend)
             try:
                 seconds = self._config.stimulus.flash_ms / 1000
-                self._live(manager, request, lambda s: attempt(s, lambda: stimulus.flash(seconds)))
+                self._live(
+                    manager, request, lambda s: attempt(s, lambda: stimulus.flash(seconds)), backend
+                )
             finally:
                 stimulus.close()
             return EXIT_OK
@@ -299,6 +319,7 @@ class Recogniser:
         width: int,
         source: CameraSource | CaptureManager,
         settled: Callable[[Frame], bool] = lambda _frame: True,
+        light: Light | None = None,
     ) -> LiveSession:
         return LiveSession(
             feed,
@@ -310,6 +331,7 @@ class Recogniser:
             attempt_id=request.attempt_id,
             source=request.input,
             settled=settled,
+            light=light,
         )
 
     def _live(
@@ -317,13 +339,32 @@ class Recogniser:
         manager: CaptureManager,
         request: RecogniseRequest,
         work: Callable[[LiveSession], None],
+        backend: OutputBackend | None = None,
     ) -> None:
         feed = BusFeed(manager, self._config.stall_timeout_s + HANG_ALLOWANCE_S)
         try:
             settled = manual_exposure(self._profile())
-            work(self._session(feed, request, manager.info.width, manager, settled))
+            with self._light(request, backend) as light:
+                work(self._session(feed, request, manager.info.width, manager, settled, light))
         finally:
             feed.close()
+
+    @contextlib.contextmanager
+    def _light(self, request: RecogniseRequest, backend: OutputBackend | None) -> Iterator[Light]:
+        if not self._config.ir.enabled:
+            yield RoomLight()
+            return
+        light = open_infrared(
+            self._config.ir,
+            backend if backend is not None else self._gpio(),
+            self._phrase,
+            day_light(request.lock().path.parent),
+            self._emit,
+        )
+        try:
+            yield light
+        finally:
+            light.close()
 
     def _profile(self) -> CameraProfile:
         try:
@@ -339,7 +380,15 @@ class Recogniser:
 
     def _run_camera(self, request: RecogniseRequest, task: Callable[[CaptureManager], int]) -> int:
         self._scale(self._profile().width)  # config errors before the camera opens
-        if not APPROVED_EXPOSURE_SHA256:
+        if self._config.ir.enabled:
+            try:
+                check_infrared(self._config.ir)
+            except LightError as exc:
+                raise UsageError(str(exc)) from None
+            self._phrase = self._ask()
+            if self._phrase != ARM_PHRASE:
+                raise UsageError("the safety phrase was not typed: no infrared light")
+        elif not APPROVED_EXPOSURE_SHA256:
             self._tell(IR_REMINDER)
         runner = Runner(
             self._config,
@@ -348,13 +397,13 @@ class Recogniser:
             lock=request.lock(),
             check_processes=self._check_processes,
         )
-        return runner.run(RunRequest(), task)
+        return runner.run(RunRequest(), task, drives_ir=True)
 
-    def _stimulus(self) -> StimulusController:
+    def _stimulus(self, backend: OutputBackend) -> StimulusController:
         """Only reached with ``stimulus.wiring_confirmed`` (``_impossible``)."""
         if not self._config.stimulus.wiring_confirmed:
             raise UsageError("the wiring of the flash LED is not confirmed")
-        return build_stimulus(self._gpio(), on_event=self._emit)
+        return build_stimulus(backend, on_event=self._emit)
 
     @contextlib.contextmanager
     def _replay(self, request: RecogniseRequest) -> Iterator[FileReplaySource]:

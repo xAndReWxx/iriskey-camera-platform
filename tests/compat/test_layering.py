@@ -148,6 +148,7 @@ def test_gpio_outputs_are_built_only_by_their_role_owners() -> None:
         "GpioOutput": {"safety", "stimulus", "gpio"},
         "LgpioBackend": {"app", "gpio"},
         "ARM_PHRASE": {"safety", "app"},
+        "build_ir_interlock": {"safety", "app/light.py"},  # S15-P5: one door to the light
     }
     for path in sorted(PKG.rglob("*.py")):
         rel = path.relative_to(PKG)
@@ -161,7 +162,7 @@ def test_gpio_outputs_are_built_only_by_their_role_owners() -> None:
             elif isinstance(node, ast.alias):
                 name = node.name
             if name in rules:
-                assert top in rules[name], f"{rel} uses {name}"
+                assert {top, rel.as_posix()} & rules[name], f"{rel} uses {name}"
 
 
 TESTS_ONLY = {  # builder -> keywords that switch a safety rule off (ISSUE-068)

@@ -421,6 +421,46 @@ class IrInterlock:
         with self._cond:
             return self._on_time(self._clock())
 
+    # Questions for planning (S15-P5). They change nothing; ``pulse`` checks again.
+
+    @property
+    def session_s(self) -> float:
+        """Finished on-time of this pin in this process."""
+        with self._cond:
+            return self._hist.session_on
+
+    def remaining_s(self) -> float:
+        """How long the running pulse still lasts; 0 when the light is off."""
+        with self._cond:
+            return max(0.0, self._deadline - self._clock()) if self.state == "on" else 0.0
+
+    def left_s(self) -> float:
+        """On-time that the window and the session still allow now."""
+        with self._cond:
+            limits = self.limits
+            window = limits.max_duty * limits.window_s - self._on_time(self._clock())
+            return max(0.0, min(window, limits.max_session_s - self._hist.session_on))
+
+    def wait_s(self, seconds: float) -> float:
+        """How long until a pulse of ``seconds`` is allowed: 0 = now, ``inf`` = never in this
+        process, or not while the light is on."""
+        with self._cond:
+            limits, now = self.limits, self._clock()
+            if self.state != "armed" or not 0 < seconds <= limits.max_on_s:
+                return math.inf
+            if self._hist.session_on + seconds > limits.max_session_s:
+                return math.inf
+            wait = max(0.0, self._hist.last_off + limits.min_off_s - now)
+            excess = self._on_time(now) + seconds - limits.max_duty * limits.window_s
+            for start, end in self._hist.pulses:  # the oldest light leaves the window first
+                if excess <= 0:
+                    break
+                start = max(start, now - limits.window_s)
+                if end - start >= excess:
+                    return max(wait, start + excess + limits.window_s - now)
+                excess -= end - start
+            return wait
+
     # --- internals (caller holds the lock unless said otherwise) ---------------------
 
     def _check_pulse(self, seconds: object) -> None:
