@@ -22,7 +22,7 @@ import yaml
 pytest.importorskip("cv2")
 
 from fixtures.approved_ir import approve  # noqa: E402
-from fixtures.live_eye import LiveEyeCamera, Scene, only  # noqa: E402
+from fixtures.live_eye import LiveEyeCamera, Scene, draw_before, only  # noqa: E402
 from iriskey import cli  # noqa: E402
 from iriskey.app import record_eye  # noqa: E402
 from iriskey.app.config import parse_config  # noqa: E402
@@ -199,9 +199,11 @@ def test_two_guided_recordings_of_the_right_eye(place: Place) -> None:
 
 
 def test_one_flash_at_a_time_that_leaves_enough_light(place: Place) -> None:
+    draw_before(Scene(), reflex=True)
     assert place.recorder().record(place.request("left", seconds=3.2, flash=True)) == EXIT_OK
     (path,) = place.recordings
     note = place.note(path)
+    assert note["problem"] == "" and 3.0 < note["light_s"] <= 3.25  # type: ignore[operator]
     after_on = (note["flash_on_ns"] - note["light_on_ns"]) / 1e9  # type: ignore[operator]
     assert 0.8 <= after_on <= 3.2 - AFTER_FLASH_S + 0.05
     assert [on for pin, on, _ in place.gpio.log if pin == LED].count(True) == 1

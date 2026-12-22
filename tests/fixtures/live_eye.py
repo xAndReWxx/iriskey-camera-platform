@@ -69,6 +69,14 @@ def draw(scene: Scene, pupil_mm: float) -> np.ndarray:
     return np.roll(img, round(scene.dx), axis=1) if scene.dx else img
 
 
+def draw_before(scene: Scene, *, reflex: bool = False) -> None:
+    """Make the drawings now. The first one of each size takes 0.5 to 0.9 s on the Pi; while an
+    infrared pulse runs, that long without a frame switches the light off (as it should)."""
+    sizes = np.arange(REFLEX.bpd - REFLEX.ca - 0.1, REFLEX.bpd + 0.05, 0.02) if reflex else ()
+    for mm in {round(float(v), 2) for v in (*sizes, REFLEX.bpd)}:
+        draw(scene, mm)
+
+
 class LiveEye:
     def __init__(
         self,
@@ -152,6 +160,7 @@ class LiveEyeCamera(CameraSource):
 
     def start(self) -> None:
         self._running = True
+        draw_before(self._script(0.0) if self._script else Scene())
         self._start = time.monotonic_ns()
         self._eye = LiveEye(self._script, start_ns=self._start, lamp=self._lamp)
 
