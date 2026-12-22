@@ -20,6 +20,16 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-080 — The Pi lost its power during the last test run
+- Date: 2026-12-22 · Sprint/Task: full audit, final gate run · Severity: medium · Status: open (cause not known)
+- Symptom (physical): the SSH connection dropped and the Pi started again at about 08:07, while the gate ran on it. The tests without camera had already passed; the gate and its log were lost.
+- What is known: the firmware's reset status is `0x1000`, which means a power-on reset (own reading of the bit): not a normal restart and not the watchdog. The clock saved on the card was 08:03:24, so there was no clean shutdown. At 08:05:22 the Pi reported 79 °C, full clock speed and `throttled=0x80000` (soft temperature limit reached earlier, **no** low voltage). No log of the old boot exists, because the journal is only in memory.
+- Load at that time: the audit had run three test processes at once for 11 minutes at 80–83 °C, more than before. In the last minutes only the gate was running.
+- Possible causes: the power plug was pulled or switched off, or the power supply or its cable failed under load. Not decided.
+- Damage: none found. All 8 sealed files of `s001` were read to the end and are intact, the project checkout is clean, no card errors in the kernel log.
+- Next: the user says whether somebody unplugged it. If not: check the power supply (official 5.1 V 3 A) and its cable, and add a heat sink or fan before the 24 h run. Run at most two heavy test processes at once on the Pi.
+- Regression test: none (hardware)
+
 ### ISSUE-079 — Two tests failed on a busy Pi: a lost signal in a test child, and event order
 - Date: 2026-12-22 · Sprint/Task: full audit, final gate run · Severity: low · Status: fixed (tests only, no program change)
 - Symptom (Pi, synthetic, 3 test processes at once, 77 °C): `test_the_led_is_off_when_the_process_ends[sigterm]`: the child did not end within 10 s after SIGTERM. `test_enabled_modules_run_beside_the_camera`: a `frame_stats` event came after `module_stopped`. Both had passed in every earlier run.

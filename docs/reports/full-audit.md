@@ -444,6 +444,41 @@ a frame and a still, one helper for signal exit codes, one constant for "the sen
 frame", and one unused error class removed. `FrameBus.on_drop` is still unused by the app; it is
 small, tested and documented as such.
 
+**Final test runs** (commit `26aae5d`; later commits change only documents). The gate ran with
+`--skip-tests`, because all tests were run beside it, split over several processes:
+
+| Where | Result | Evidence |
+|---|---|---|
+| Laptop, all tests | **1535 passed, 49 skipped, 0 failed**. Skipped: 22 camera tests, the rest needs Linux | synthetic |
+| Laptop, `sprint_gate.py --sprint 13` | **GATE PASS**: 31 PASS, 5 PARTIAL, 0 FAIL, 3 INFO, 7 only on the Pi | synthetic |
+| Pi, tests without camera | **1563 passed, 0 failed** | synthetic |
+| Pi, camera tests (`-m hw`) | **22 passed**, run twice, on `269c240` and `abdbded` (`src/` is the same in all three). eye-60: 60.06 fps, 0 % drops. eye-120: 79 to 89 fps, 25 to 34 % drops. No camera process left behind | physical camera, nobody in front |
+| Pi, `sprint_gate.py --sprint 13` | **GATE FAIL**: 41 PASS, 1 FAIL (`S5-swap`), 4 INFO | synthetic, physical, physical camera |
+
+- **The Pi gate fails on purpose.** `S5-swap` stays red until the user changes the swap setting
+  (ISSUE-075, first steps in `docs/todo-for-user.md`). Every other check passes.
+- `PARTIAL` on the laptop means: passed, but a few tests need Linux and were skipped. The same
+  lines are `PASS` on the Pi.
+- Only reported, not judged: SSH password login is on (`X0-ssh`). Not run, because they need
+  infrared pictures, the LED or a calibration: print and screen tests (`X9-print-screen`,
+  `X12-abuse-hw`).
+- An earlier run on `abdbded` had two failed tests on the busy Pi. Both tests depended on timing
+  (ISSUE-079); the program was not changed.
+- **The Pi lost its power once** during these runs, after the tests had passed and before the gate
+  was finished. The cause is not known (ISSUE-080). The recordings are intact. The gate was then
+  run again alone and finished. The camera tests were not run a third time.
+- Three test processes at once heated the Pi to 83 °C, and the firmware reported its soft
+  temperature limit. The gate alone stayed below 70 °C, earlier 5-minute runs of the platform
+  below 62 °C. Check the temperature in the 24 h run, above all in a closed box.
+- Two gate checks (`X2-preview-port` and the new `X7-network`) start the platform with the real
+  camera outside `pytest -m hw`. They store no picture.
+
+**Coverage since section 9.** The auditor has now read `bench/system.py`, `bench/workloads.py`,
+`test_picamera2_source.py` and `test_synthetic_source.py` completely, and a script looked at all
+936 test functions for tests that cannot fail: one has no check of its own (it tests that
+valid limits are accepted without an error), none is empty. The other 33 skimmed unit test files
+were covered by that script and by the runs, not read line by line.
+
 **Proposals waiting for a decision** (not done, in recommended order):
 
 1. Live path in steps, each with `no_decision` as the result until real data exists: an `enrol`
