@@ -9,7 +9,10 @@ Module 3 NoIR: pupil tracking, pupillary-light-reflex liveness and iris recognit
 The platform reports what it observes; it never controls doors or locks.
 
 ## Status
-Sprint 0 (setup) is done; Sprint 1 (camera core) is in progress. See
+The camera platform works on the Pi (capture, encrypted recording, preview, events). Pupil
+tracking, liveness and iris recognition exist as code and are tested **only on drawn eyes**: they
+are not proven on real people and not yet connected to the live camera. See
+[`docs/reports/full-audit.md`](docs/reports/full-audit.md),
 [`docs/PLAN.md`](docs/PLAN.md) and the "Current status" table in [`AGENTS.md`](AGENTS.md).
 
 ## Start here

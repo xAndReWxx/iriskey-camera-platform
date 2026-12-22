@@ -1,5 +1,10 @@
 # Sprint 12 gate report — Integration (synthetic replay)
 
+> **Corrected 2026-12-22 by the full audit** ([`full-audit.md`](full-audit.md)): "print spliced
+> before the baseline → refused" was true, but a print swapped for another living person **after**
+> the baseline gave a match (ISSUE-069, fixed). The random flash time of A29 is not built. All
+> eyes in these tests are drawn by a program.
+
 - Date: 2026-12-21
 - Branch: `sprint12/p9` (stack: … → `sprint11/p8` → `sprint12/p9`; nothing merged into `main`)
 - Gate command: `sh scripts/sprint_gate.sh --sprint 12`

@@ -1,5 +1,19 @@
 # Overnight run — summary (2026-12-21)
 
+> **Corrected 2026-12-22 by the full audit** ([`full-audit.md`](full-audit.md)). What this page
+> overstates:
+>
+> - **"Every sprint passed its gate on the laptop and on the Pi":** the last Pi gate ran on older
+>   code, and one check added later never ends on the Pi (ISSUE-073).
+> - **"Pupil found 29/85/99/49 %":** most of these finds are wrong (ISSUE-053). Pupil tracking is
+>   not shown on a real eye.
+> - **"Genuine and impostor fully separated":** only for eyes drawn with the same formula that the
+>   code reverses. It says nothing about real people.
+> - **Install, service, "PASS":** the service could not start and the offline install failed as
+>   written (ISSUE-066, fixed).
+> - Ten high findings were open that night; they are fixed on branch `audit/refactor`, except the
+>   swap setting (ISSUE-075) that needs you.
+
 Everything is on **stacked branches**, each made from the previous one; **nothing is
 merged into `main`**, no history was rewritten, no branch deleted. Every sprint passed
 its gate on the laptop and on the Pi and **waits for your approval**.

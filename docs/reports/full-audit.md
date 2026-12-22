@@ -408,3 +408,48 @@ by name. **No big refactor is justified.**
   auditor before being listed; "reading" in the tables means checked in the code, not run.
 - **Not covered:** a real eye under IR, any GPIO output, an installed service, long runs, the
   security of apt packages, and whether `/var/swap` already holds old data (needs `sudo`).
+
+## 10. After the audit: what was fixed (2026-12-22, branch `audit/refactor`)
+
+Sections 1–9 describe the code **before** the fixes and are left as they were.
+
+| Finding | Result | Issue |
+|---|---|---|
+| F-01, F-02 service and offline install | fixed; not installed on the Pi (needs the user) | ISSUE-066 |
+| F-03 swap | **open: user step**; the gate now reports it | ISSUE-075 |
+| F-04, F-15 stuck or closed event output | fixed | ISSUE-067 |
+| F-05 print swapped for a person | fixed; the random flash time is still missing | ISSUE-069 |
+| F-06 IR limits per object | fixed | ISSUE-068 |
+| F-07 false-match claims, searches | fixed; A32 to confirm | ISSUE-070 |
+| F-08 off-centre pupils | fixed | ISSUE-071 |
+| F-09, F-26 rules without a test | fixed: 15 of 15 deliberate faults are noticed now (8 of 9 were missed before) | ISSUE-072 |
+| F-10 gate | fixed | ISSUE-073 |
+| F-11, F-12 lost recordings end with 0 | fixed | ISSUE-076 |
+| F-13 wrong pupil finds | reports corrected; needs infrared pictures | ISSUE-053 |
+| F-14, F-22, F-25, F-35, F-37 wrong or missing text | corrected | — |
+| F-16, F-17, F-18 close failure, stuck camera library | fixed; A33 to confirm | ISSUE-077 |
+| F-19, F-20, F-32 check scripts that see nothing | fixed | ISSUE-074 |
+| F-21 service only holds the camera | documented: do not enable it yet | ISSUE-065 |
+| F-23 iris size limit below ISO | proposal: decide the distance first | — |
+| F-24 apt packages are not audited | open, known | ISSUE-013 |
+| F-27, F-29 to F-34, F-36 small faults | fixed | ISSUE-078 |
+| F-28 signal in a very short moment | accepted, file stays readable with `--salvage` | ISSUE-078 |
+
+**Refactoring.** The structure was good, so it was left as it is. Changed: one table for the
+extras of every sprint in the gate script (F-10), one function instead of two copies for reading
+a frame and a still, one helper for signal exit codes, one constant for "the sensor skipped a
+frame", and one unused error class removed. `FrameBus.on_drop` is still unused by the app; it is
+small, tested and documented as such.
+
+**Proposals waiting for a decision** (not done, in recommended order):
+
+1. Live path in steps, each with `no_decision` as the result until real data exists: an `enrol`
+   command, a `verify` session that owns the camera, **a random flash time**, one owner for the
+   GPIO, loading the threshold and the calibration from files, a limit on the number of tries.
+2. IR and LED drivers with a time limit **in hardware** (ISSUE-059). Nothing in software can
+   replace it.
+3. A second defence against attacks besides the reflex, for example checking the texture for print
+   patterns. Contact lenses are not detected today.
+4. Ed25519 signatures instead of one shared key, before a second consumer exists. This changes the
+   event contract, so it is not done here.
+5. A systemd watchdog for a process that is stuck as a whole (ISSUE-077).

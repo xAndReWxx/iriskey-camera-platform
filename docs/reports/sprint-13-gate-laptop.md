@@ -1,4 +1,7 @@
 | Check | Status | Detail |
+
+> Note 2026-12-22: made before the last change of the gate script; the lines added then are missing.
+> The gate of the audited code is in [`full-audit.md`](full-audit.md), section 10.
 |---|---|---|
 | S1 | PASS | ruff check (incl. S rules) and format check clean |
 | S2 | PASS | pip-audit: no known vulnerabilities in pip-installed packages (requirements.lock); apt packages not covered (ISSUE-013) |

@@ -1,5 +1,14 @@
 # Sprint 13 gate report — Hardening (written, not installed)
 
+> **Corrected 2026-12-22 by the full audit** ([`full-audit.md`](full-audit.md)). Read this first:
+>
+> - The Pi gate ran on older code than the final commit. The checks added after it had never run
+>   there, and one of them (X0-keys) never ends on the Pi (ISSUE-073).
+> - The service file and the offline install would both have failed as written (ISSUE-066).
+> - "Re-runs every earlier sprint's extras" was not true for Sprints 3–7 (ISSUE-073).
+> - The swap protection has no effect on this Pi (ISSUE-075).
+> - "0 critical/high" in the reviews: the audit later found ten high findings in the same code.
+
 - Date: 2026-12-21
 - Branch: `sprint13/p10` (stack: … → `sprint12/p9` → `sprint13/p10`; nothing merged into `main`)
 - Gate command: `sh scripts/sprint_gate.sh --sprint 13` (final gate: re-runs every earlier

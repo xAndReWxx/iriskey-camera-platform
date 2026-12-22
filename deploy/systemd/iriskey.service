@@ -43,8 +43,10 @@ KillMode=mixed
 TimeoutStopSec=30
 SendSIGKILL=no
 
-# --- no frames on the card through core dumps or swap (ISSUE-050) ---
+# --- no frames on the card through core dumps or swap (ISSUE-050, ISSUE-075) ---
 LimitCORE=0
+# No effect on Raspberry Pi OS while its kernel starts with cgroup_disable=memory: the
+# swap setting of the system must be changed too (docs/todo-for-user.md).
 MemorySwapMax=0
 
 # --- sandbox ---

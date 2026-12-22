@@ -1,7 +1,7 @@
 # IrisKey threat model (Sprint 13, P10 final gate)
 
-Status: first version (2026-12-21), written from the code and the sprint reviews; to be
-reviewed by the user. Scope: one Raspberry Pi 4 with the eye camera, the optional
+Status: corrected by the full audit (2026-12-22); to be reviewed by the user. **No live path
+exists yet:** everything about match and liveness below was tested only on drawn eyes. Scope: one Raspberry Pi 4 with the eye camera, the optional
 preview to a laptop, event consumers. The platform **reports**; it never opens a door
 (D5).
 
@@ -34,11 +34,11 @@ preview to a laptop, event consumers. The platform **reports**; it never opens a
 
 | # | Threat | Mitigation | Residual risk / open |
 |---|---|---|---|
-| T1 | Spoofing the subject with a printed iris or a screen | PLR liveness with a random flash delay, bound to the capture (A28, A29); quality gate | liveness **not calibrated** yet (never passes); hardware abuse tests not run (X12-abuse-hw) |
+| T1 | Spoofing the subject with a printed iris or a screen | light-reflex liveness bound to the capture (A28); the eye after the flash must match the eye before it (A34); quality gate | **The random flash time (A29) is not built**: a video that shows a reflex at a known time passes. **Not detected at all:** a printed or textured contact lens on a living eye, and a print with a hole over a living pupil. Liveness is not calibrated (it never passes); no hardware test has been run (X12-abuse-hw) |
 | T2 | Spoofing events (fake "match") | HMAC-SHA256 signatures, duplicate and age checks in consumers | key on the Pi; a stolen key forges events; consumers must be written correctly |
 | T3 | Tampering with templates/recordings on the card | authenticated encryption bound to place; damaged gallery → `gallery_error`, never "no match" | an attacker can delete files (denial of service) |
-| T4 | Hill-climbing a fake against scores | no distances or feature values in events (A26, A28) | a caller of the Python API sees `best_hd` |
-| T5 | Information disclosure: plaintext frames | sealed files, no temp plaintext; zram only, core dumps off (ISSUE-050, `LimitCORE=0`) | frames in RAM while running; the preview sends video (authenticated; plain on LAN with `allow_lan`) |
+| T4 | Hill-climbing a fake against scores | no distances or feature values in events (A26, A28) | a caller of the Python API sees `best_hd`; the number of tries is not limited yet (needed in the live path) |
+| T5 | Information disclosure: plaintext frames | sealed files, no temp plaintext; core dumps off (`LimitCORE=0`) | **Open: memory can reach the SD card through swap** until the user changes the swap setting (ISSUE-075; the gate line `S5-swap` fails until then); frames in RAM while running; the preview sends video (authenticated; plain on LAN with `allow_lan`) |
 | T6 | Disclosure through logs/events | scalar-only events, S9 gate, safe `repr` of templates (ISSUE-061) | — |
 | T7 | Denial of service: disk full, camera loss | reserve space, exit 4 (no restart loop), supervised restart for camera loss (A14) | SD card wear |
 | T8 | Elevation of privilege | non-root service user, systemd sandbox (`deploy/systemd`) | not installed yet; `systemd-analyze security` score to record |

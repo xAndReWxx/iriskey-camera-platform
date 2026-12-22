@@ -1,5 +1,9 @@
 # Sprint 8 gate report — IR gate (software only)
 
+> **Corrected 2026-12-22 by the full audit** ([`full-audit.md`](full-audit.md)): the limits "≤ 25 %
+> in 60 s, ≥ 1 s rest, ≤ 120 s" held only for one interlock object. A new one in the same program
+> started from zero (ISSUE-068, fixed). The IR limits are placeholders until the calculation is approved.
+
 - Date: 2026-12-21
 - Branch: `sprint8/p6-ir` (stack: … → `sprint7/p6` → `sprint7/p6-followups` → `sprint8/p6-ir`;
   nothing merged into `main`)

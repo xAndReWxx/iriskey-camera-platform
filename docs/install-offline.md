@@ -22,6 +22,7 @@ Copy the folder to the Pi: `scp -r wheelhouse <pi-user>@<pi-host>:~/`.
 ## 2. On the Pi (no internet needed)
 
 ```
+mkdir -p -m 700 ~/iriskey-data ~/.local/state/iriskey
 cd ~/iriskey-camera-platform
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install --no-index --find-links ~/wheelhouse -r requirements.lock
@@ -41,6 +42,13 @@ recording or template can be read).
 
 ## 3. Service (needs sudo; P10-T1)
 
+**Do not enable the service yet.** With the shipped config it opens the camera and does
+nothing else: no module, no recording, no identity check. It would only keep the camera busy
+for every other command. Install it when the live path exists (ISSUE-065), or start it by hand
+(step 2, without `enable`) to check the sandbox.
+
+Also change the swap setting first (ISSUE-075, `docs/todo-for-user.md`).
+
 1. Fill the placeholders in `deploy/systemd/iriskey.service` (`<service-user>`,
    `<pi-project-path>`, `<home>`) in a **local copy** (never commit real values).
    **`<service-user>` must be the login user who ran `init-keys`** and owns
@@ -49,7 +57,8 @@ recording or template can be read).
    would look in your own data folder). Before the first start create the state folder:
    `mkdir -p -m 700 ~/.local/state/iriskey` (the unit needs it to exist).
 2. Install: copy it to `/etc/systemd/system/iriskey.service`, then
-   `sudo systemctl daemon-reload` and `sudo systemctl enable --now iriskey`.
+   `sudo systemctl daemon-reload` and, only for a test, `sudo systemctl start iriskey`
+   (later, with the live path: `sudo systemctl enable --now iriskey`).
 3. Check the sandbox: `systemd-analyze security iriskey.service` (target: "OK" or
    better; write the score into the Sprint 13 report).
 4. Check the restart policy (A14) without a person in front of the camera: unplugging
