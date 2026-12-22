@@ -41,7 +41,7 @@ FORBIDDEN_DIRS = ("data/", "recordings/")
 FORBIDDEN_EXT = {
     ".npy", ".npz", ".h264", ".mp4", ".mkv", ".dng", ".raw", ".yuv",
     ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".pgm",
-    ".y", ".ts", ".iktpl",  # our own recordings and templates (sealed or not)
+    ".y", ".ts", ".iktpl", ".note",  # our own recordings, notes and templates (sealed or not)
     ".key", ".token", ".pem",
 }  # fmt: skip
 FORBIDDEN_NAMES = {"frames.jsonl"}  # the index of a raw burst
@@ -1172,6 +1172,8 @@ SPRINT15_EXTRAS = {
             f"{RECORD_TESTS}::test_a_camera_that_dies_leaves_no_light_on",
             f"{RECORD_TESTS}::test_a_stop_by_the_person_switches_off_and_keeps_the_recording",
             f"{RECORD_TESTS}::test_impossible_requests_are_refused",
+            f"{IR_TESTS}::test_a_lamp_that_does_not_go_off_ends_the_attempt",
+            f"{RECORD_TESTS}::test_a_lamp_that_does_not_obey_ends_the_program",
         ],
     ),
     "X15-day": (

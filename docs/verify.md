@@ -118,7 +118,8 @@ scale_source: calculated   # or configured: must be the same as in use
 `docs/safety/ir-exposure.md`, also not for a few seconds.** The program refuses it: `ir.enabled` in the
 config is not enough. It also needs the approved document, finished hardware, and a phrase that a
 person types at the keyboard in every run. So the screen program cannot use infrared yet: it starts
-`verify` without a keyboard.
+`verify` without a keyboard. (The phrase stops accidents. It does not stop somebody who builds a program
+that types it; the approved document and the config are needed in any case.)
 
 When it is allowed, an attempt has short pulses with darkness between them (A38, ISSUE-082):
 
@@ -136,14 +137,17 @@ The light goes off at once when the eye is lost. All limits stay: 5 s at a time,
 .venv/bin/python -m iriskey record-eye --subject s001 --eye right --day 1
 ```
 
-- Refused before the camera opens: no approval, not enough light left today, wrong day, too little space.
+- Refused before the camera opens: no approval, a clock that was not set by the network since the start of the
+  Pi, not enough light left today, wrong day, too little space.
 - 8 recordings (`--count`, at most 10) with 4 seconds of light each (`--seconds`, never more). It says which
   eye, counts down, rests in the dark, and says after each one whether it is good.
 - `--flash`: one flash of the visible LED in every recording, at a random time. Needed for the liveness ranges.
 - `--day 2` works at the earliest 12 hours after the last recording of day 1, for each eye separately.
 - One eye and day: 32 s of light, about 3 GB on the card (calculated), about 3 minutes.
 - Files: `eye-right-day1-<time>…` in the folder of the person, encrypted, and beside each a small encrypted
-  `.note` with the times of the light and the flash. Old recordings are never touched.
+  `.note` with the times of the light and the flash. A recording without a `.note` does not count (no light, or
+  not saved to the end). Old recordings are never touched.
+- Ctrl+C: the light goes off at once, the last recording is still saved (up to about 20 s).
 
 **Evidence: synthetic only** (drawn eye, simulated lamp).
 

@@ -211,6 +211,8 @@ class Person:
         self.switches_on = switches_on
         self.heard: list[str] = []
         self.answers: list[str] = []
+        self.makes_dark = True
+        self.room_light_at_the_end = False
 
     def tell(self, text: str) -> None:
         self.heard.append(text)
@@ -218,6 +220,8 @@ class Person:
             self.camera.lamp_on = True
         if "lamp OFF now" in text:
             self.camera.lamp_on = False
+            if self.room_light_at_the_end:
+                self.camera.room = 5.0
         if text.startswith("Move the page"):
             self.camera.dx = 0.0
 
@@ -225,7 +229,8 @@ class Person:
         self.heard.append(text)
         if "NOBODY" in text:
             return self.answers.pop(0) if self.answers else "nobody"
-        self.camera.room = 0.05  # makes the room dark
+        if self.makes_dark:
+            self.camera.room = 0.05
         return ""
 
 
@@ -271,8 +276,33 @@ def test_the_switch_check_sees_dark_and_light(tmp_path: Path) -> None:
     person = Person(camera)
     args = script._parser().parse_args(["switch"])
     assert script.run(args, camera, _own, tell=person.tell, ask=person.ask) == 0
-    result = json.loads(person.heard[-1])
+    result = json.loads(person.heard[-2])
     assert result["lamp_on"] > 2 * result["dark"] and result["dark_again"] is True
+    assert "lamp OFF" in person.heard[1]  # before it looks for dark
+
+
+def test_a_lamp_that_was_on_already_is_never_left_on(tmp_path: Path) -> None:
+    """ISSUE-097: too bright from the start; the person must still hear "switch it OFF"."""
+    camera = PageCamera(room=30.0)
+    person = Person(camera)
+    person.makes_dark = False
+    args = script._parser().parse_args(["switch"])
+    assert script.run(args, camera, _own, tell=person.tell, ask=person.ask) == 1
+    assert "STOP. Switch the lamp OFF now." in person.heard
+    assert "too bright" in person.heard[-1]
+
+
+def test_a_room_light_after_the_measurement_does_not_lose_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(script, "OFF_S", 0.5)
+    camera = PageCamera()
+    person = Person(camera)
+    person.room_light_at_the_end = True
+    assert _run(tmp_path, camera, person, *PLACE) == 0
+    (row,) = script.read_rows(tmp_path / "rows.jsonl")
+    assert row["dark_again"] is False
+    assert any("pull its plug" in words for words in person.heard)
 
 
 @pytest.mark.parametrize("answer", ["", "yes", "somebody"])

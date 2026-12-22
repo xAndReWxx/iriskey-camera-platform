@@ -4,7 +4,7 @@ lamps on their own supply. Runs on the Pi, in a terminal, and says step by step 
 **Nobody in front of the camera or the lamps** (docs/safety/ir-exposure.md, 5.5). The program
 switches nothing: a person works the switch in the cable of the lamp. The camera sees whether the
 lamp is on and the program counts the seconds: it needs about 25, and says "switch OFF" at the
-latest after 50.
+latest 50 s after it saw the light, or 40 s after "switch ON" if it saw none.
 
     .venv/bin/python scripts/ir_position.py switch        # S15-P1: dark when off, light when on
     .venv/bin/python scripts/ir_position.py place --place left --camera-cm 12.5 --lamp-cm 50 \
@@ -43,7 +43,8 @@ RESULTS = Path(__file__).resolve().parents[1] / "data" / "ir-positions.jsonl"
 PROFILE = "eye-60"
 SEARCH = ip.LIGHT_MS[1]  # the camera at its most sensitive: is there any light?
 MAX_LIGHT_S = 50.0  # rule: at most 1 minute, then the lamp must cool
-WAIT_S = 90.0  # for the person at the switch
+WAIT_S = 40.0  # for the person at the switch
+OFF_S = 60.0  # then the room is probably brighter than before
 AIM_S = 120.0
 RISE, RISE_LEVEL = 1.5, 8.0  # the lamp is on: this much brighter than dark
 EXTRA_FRAMES = 2
@@ -68,7 +69,7 @@ class Place:
         self._frames = manager.bus.subscribe("ir-position", "latest")
         self._dark = 0.0
         self._lit_at: float | None = None
-        self.may_be_on = False  # from "switch it on" until the camera sees dark again
+        self.may_be_on = True  # until the camera saw it go dark: nobody knows how we found it
 
     # --- pictures -----------------------------------------------------------------------
 
@@ -128,7 +129,6 @@ class Place:
         """Returns the brightness with the lamp on."""
         if self._dark > 150:
             raise Stop("The room is too bright to see the lamp. Make it darker.")
-        self.may_be_on = True
         self._tell("Switch the lamp ON now. Do not look into it. Stay behind it.")
         end = self._clock() + WAIT_S
         while self._clock() < end:
@@ -139,21 +139,27 @@ class Place:
                 return level
         raise Stop("I did not see the lamp. Is it switched on, and is the light sensor covered?")
 
-    def wait_off(self) -> float:
-        """Until it is dark again; returns the seconds with light."""
+    def wait_off(self) -> tuple[float, bool]:
+        """Until it is dark again; returns the seconds with light, and whether it got dark."""
         assert self._lit_at is not None  # noqa: S101
         lit_at, self._lit_at = self._lit_at, None  # from here on only wait for dark
         self._tell("Switch the lamp OFF now.")
         first = self._set(ip.controls_for(SEARCH))
-        reminded = self._clock()
+        asked = reminded = self._clock()
         while self._is_lit(self._level(first)):
+            if self._clock() - asked > OFF_S:
+                self._tell(
+                    "It does not get dark. Is the light of the room on? Make sure yourself that "
+                    "the lamp is OFF: pull its plug."
+                )
+                return self._clock() - lit_at, False
             if self._clock() - reminded > 5:
                 reminded = self._clock()
-                self._tell("The lamp is still ON. Switch it OFF.")
+                self._tell("I still see light. Switch the lamp OFF. Leave the light of the room.")
         self.may_be_on = False
         seconds = self._clock() - lit_at
         self._tell(f"Dark again. The lamp was on for {seconds:.0f} s. Let it cool for 2 minutes.")
-        return seconds
+        return seconds, True
 
     def exposure(self, light: float = 4.0) -> float:
         """The exposure x gain (ms) that makes the paper ``PAPER_LEVEL`` bright; ``light``: the
@@ -221,16 +227,17 @@ def nobody_there(ask: Ask) -> bool:
     return answer.strip().upper() == "NOBODY"
 
 
-def check_switch(place: Place) -> dict[str, object]:
+def check_switch(place: Place, ask: Ask) -> dict[str, object]:
     """S15-P1: the camera sees dark with the switch off and light with the switch on."""
+    ask("Switch the lamp OFF and make the room dark. Then press Enter. ")
     before = place.dark()
     on = place.wait_on()
-    seconds = place.wait_off()
+    seconds, dark_again = place.wait_off()
     return {
         "dark": round(before, 1),
         "lamp_on": round(on, 1),
         "light_s": round(seconds, 1),
-        "dark_again": True,
+        "dark_again": dark_again,
     }
 
 
@@ -243,13 +250,14 @@ def measure_place(place: Place, ask: Ask, camera_cm: float) -> dict[str, object]
     lens = place.focus(100.0 / camera_cm)
     light_ms = place.exposure(light_ms)  # now with a sharp picture
     numbers = place.numbers(lens)
-    seconds = place.wait_off()
+    seconds, dark_again = place.wait_off()
     return {
         "lens": lens,
         "light_ms": round(light_ms, 2),
         **numbers,
         "room_level": round(dark, 1),
         "light_s": round(seconds, 1),
+        "dark_again": dark_again,
     }
 
 
@@ -300,7 +308,7 @@ def run(
     try:
         with opened(source, own, tell, clock) as place:
             if args.command == "switch":
-                result = check_switch(place)
+                result = check_switch(place, ask)
             else:
                 result = measure_place(place, ask, args.camera_cm)
     except Stop as exc:
@@ -310,9 +318,10 @@ def run(
         tell(f"The camera stopped ({type(exc).__name__}).")
         return 3
     if args.command == "switch":
-        tell(f"The switch works: dark {result['dark']}, lamp on {result['lamp_on']} (0 to 255).")
+        works = bool(result["dark_again"])
         tell(json.dumps(result))
-        return 0
+        tell("The switch works." if works else "NOT sure that the switch works. Check it again.")
+        return 0 if works else 1
     row = {
         "place": args.place,
         "camera_cm": args.camera_cm,

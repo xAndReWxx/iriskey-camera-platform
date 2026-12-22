@@ -53,6 +53,7 @@ class BurstResult:
     ended_early: bool  # the subscription ended before the timer (stop(), capture ended)
     max_queued_bytes: int
     error: str | None  # type and message only; never frame data
+    last_ts_ns: int | None = None  # sensor time of the last written frame
 
 
 class Burst:
@@ -213,5 +214,6 @@ class RawBurstRecorder:
             ended_early=ended_early,
             max_queued_bytes=stats.max_depth * self._info.width * self._info.height,
             error=None if error is None else error_text(error),
+            last_ts_ns=last_ts,
         )
         burst._done.set()

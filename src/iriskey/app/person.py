@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator, Mapping
 from iriskey.app.config import AppConfig, ConfigError
 from iriskey.app.exit_codes import EXIT_STORAGE
 from iriskey.app.light import (
+    FAULT_WORDS,
     Light,
     LightError,
     RoomLight,
@@ -114,6 +115,7 @@ class PersonCommand:
             self._phrase,
             day_light(lock.path.parent),
             self._emit,
+            lambda: self._tell(FAULT_WORDS),
         )
         try:
             yield light

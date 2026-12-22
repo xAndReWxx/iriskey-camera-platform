@@ -51,6 +51,17 @@ class LightError(RuntimeError):
     """The light was not switched on."""
 
 
+class LightFault(RuntimeError):
+    """The lamp pin did not obey: the light may still be on. Not a ``LightError``, so nobody
+    takes it for "no light": it ends the program (exit code 1), which frees the pin."""
+
+
+FAULT_WORDS = (
+    "DANGER: the infrared light may still be ON. Move your face away now and pull the plug of the "
+    "lamp."
+)
+
+
 class Light(Protocol):
     timed: bool  # False: always on, nothing to plan
 
@@ -100,24 +111,28 @@ class InfraredLight:
     def __init__(self, interlock: IrInterlock, day: DayLight) -> None:
         self._interlock = interlock
         self._day = day
-        self._before: float | None = None  # on-time before the pulse that is not counted yet
+        # The pulse that is not counted yet: name in the day file, on-time before it, length.
+        self._open: tuple[float, float, float] | None = None
 
     def left_s(self) -> float:
         return min(self._interlock.left_s(), self._day.left_s())
 
     def wait_s(self, seconds: float) -> float:
+        self._check()
         return math.inf if self._day.left_s() < seconds else self._interlock.wait_s(seconds)
 
     def pulse(self, seconds: float) -> int:
         self._count()
         if self._day.left_s() < seconds:
             raise LightError("the light of this day is used up")
-        self._before = self._interlock.session_s
-        self._day.start(seconds)
+        before = self._interlock.session_s
+        started = self._day.start(seconds)  # a stop in here leaves it counted in full
+        self._open = started, before, float(seconds)
         try:
             end = self._interlock.pulse(seconds)
         except IrSafetyError as exc:
-            self._before = None  # it stays counted in full: after an error it may have been on
+            self._check()
+            self._open = None  # refused, stays counted in full
             raise LightError(str(exc)) from None
         return int((end - seconds) * 1e9)
 
@@ -125,21 +140,35 @@ class InfraredLight:
         return self._interlock.remaining_s()
 
     def beat(self) -> None:
+        self._check()
         self._interlock.heartbeat()
 
     def off(self) -> None:
         self._interlock.off()
+        self._check()
         self._count()
 
     def close(self) -> None:
+        """Never raises for a fault: the program is ending because of it already."""
         self._interlock.close()
         self._count()
 
+    def _check(self) -> None:
+        if self._interlock.fault is not None:
+            raise LightFault(f"the infrared lamp did not obey ({self._interlock.fault})")
+
     def _count(self) -> None:
-        """Write the real length of the last pulse, once it is over."""
-        if self._before is not None and not self._interlock.is_on:
-            seconds, self._before = self._interlock.session_s - self._before, None
-            self._day.finish(seconds)
+        """Write the real length of the last pulse, once it is over. After a fault never less
+        than planned, and the whole day if nobody knows whether the lamp went off."""
+        if self._open is None or self._interlock.is_on:
+            return
+        started, before, planned = self._open
+        self._open = None
+        seconds = self._interlock.session_s - before
+        if self._interlock.fault is not None:
+            sure = self._interlock.off_confirmed
+            seconds = max(planned, seconds) if sure else self._day.limit_s
+        self._day.finish(started, seconds)
 
 
 def check_infrared(config: IrConfig) -> None:
@@ -158,13 +187,17 @@ def open_infrared(
     phrase: str,
     day: DayLight,
     on_event: Callable[[str, Mapping[str, object]], None] | None = None,
+    on_fault: Callable[[], None] | None = None,
 ) -> InfraredLight:
     """``phrase``: what the person at the keyboard typed in this run (``safety.ir``), never a
-    value from a file."""
+    value from a file. ``on_fault``: called at once, from another thread, when the pin does not
+    obey; tell the person (``FAULT_WORDS``)."""
     check_infrared(config)
     interlock: IrInterlock | None = None
     try:
-        interlock = build_ir_interlock(config, backend, CHECKOUT, on_event=on_event)
+        interlock = build_ir_interlock(
+            config, backend, CHECKOUT, on_event=on_event, on_fault=on_fault
+        )
         interlock.arm(phrase)
     except IrSafetyError as exc:
         if interlock is not None:

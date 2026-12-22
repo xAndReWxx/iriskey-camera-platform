@@ -375,8 +375,9 @@ def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter)
 
 
 def ask_phrase() -> str:
-    """The infrared safety phrase, typed by a person in this run. Another program (a pipe, a
-    service) cannot give it: without a keyboard the answer is always empty."""
+    """The infrared safety phrase, typed by a person in this run. Without a terminal (a pipe, a
+    service) the answer is always empty. This stops accidents, not a program that makes a
+    terminal of its own on purpose; the approved document is needed in any case."""
     if sys.stdin is None or not sys.stdin.isatty():
         return ""
     sys.stderr.write(QUESTION)

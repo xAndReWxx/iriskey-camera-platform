@@ -24,22 +24,25 @@ pytest.importorskip("cv2")
 from fixtures.approved_ir import approve  # noqa: E402
 from fixtures.live_eye import LiveEyeCamera, Scene, draw_before, only  # noqa: E402
 from iriskey import cli  # noqa: E402
-from iriskey.app import record_eye  # noqa: E402
+from iriskey.app import day_light, record_eye  # noqa: E402
 from iriskey.app.config import parse_config  # noqa: E402
 from iriskey.app.day_light import FILE_NAME as DAY_FILE  # noqa: E402
 from iriskey.app.day_light import DayLight  # noqa: E402
 from iriskey.app.exit_codes import (  # noqa: E402
     EXIT_CAMERA_ERROR,
+    EXIT_INTERNAL,
     EXIT_OK,
     EXIT_STORAGE,
     EXIT_USAGE,
 )
+from iriskey.app.light import FAULT_WORDS  # noqa: E402
 from iriskey.app.live import AFTER_FLASH_S  # noqa: E402
 from iriskey.app.record_eye import EyeRecorder, RecordRequest, check_day  # noqa: E402
 from iriskey.app.runner import UsageError  # noqa: E402
 from iriskey.camera.replay_source import FileReplaySource  # noqa: E402
 from iriskey.camera.source import SourceFailedError  # noqa: E402
 from iriskey.core.events import EventWriter  # noqa: E402
+from iriskey.core.recording import ReplayWriter  # noqa: E402
 from iriskey.core.sealed import DataKey, is_sealed, reader_for  # noqa: E402
 from iriskey.core.secret_file import create_secret_file  # noqa: E402
 from iriskey.gpio import port  # noqa: E402
@@ -57,6 +60,15 @@ def _new_process(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(port, "_CLAIMED", type(port._CLAIMED)())
     monkeypatch.setattr(controller, "_HISTORY", {})
     monkeypatch.setattr(record_eye, "READY_S", 0.5)
+    monkeypatch.setattr(record_eye, "clock_is_sure", lambda: True)
+
+
+def _slowly(write):  # type: ignore[no-untyped-def]
+    def slow(self, frame) -> None:  # type: ignore[no-untyped-def]
+        time.sleep(0.03)
+        write(self, frame)
+
+    return slow
 
 
 def _private(path: Path) -> Path:
@@ -88,6 +100,7 @@ class Place:
         self.words: list[str] = []
         self.out = io.StringIO()
         self.day = DayLight(self.lock_dir / DAY_FILE)
+        self.recording_closed = False
 
     def recorder(
         self,
@@ -150,6 +163,10 @@ class Place:
                 on = None
         assert on is None  # every light went off
         return found
+
+    @property
+    def pulses_done(self) -> list[int]:
+        return [1 for pin, on, _ in self.gpio.log[1:] if pin == LAMP and not on]
 
     def nothing_happened(self) -> bool:
         return (self.opened, self.gpio.log) == (0, []) and not (self.data / "subjects").exists()
@@ -281,7 +298,7 @@ NOW = 1_800_000_000.0
 
 def _name(eye: str, day: int, ago_h: float) -> str:
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(NOW - ago_h * HOUR))
-    return f"eye-{eye}-day{day}-{stamp}-0-abc123"
+    return f"eye-{eye}-day{day}-{stamp}-0-abc123.note"
 
 
 @pytest.mark.parametrize(
@@ -306,9 +323,26 @@ def test_the_two_days_are_never_mixed(
     there: list[tuple[str, int, float]], day: int, words: str
 ) -> None:
     names = ["burst-20261203T010203Z-0-abcdef", "tpl-x.iktpl", *(_name(*t) for t in there)]
-    names += [f"{name}.note" for name in names if name.startswith("eye")]
+    names += [name.removesuffix(".note") for name in names if name.startswith("eye")]
     said = check_day(names, "right", day, NOW)
     assert words in said and bool(words) == bool(said)
+
+
+def test_a_recording_without_a_note_uses_up_no_day() -> None:
+    """ISSUE-095: the lamp did not switch on, or the program was killed while writing."""
+    dark = [_name("right", 1, 30.0).removesuffix(".note"), "eye-right-day2-x.partial"]
+    assert check_day(dark, "right", 1, NOW) == ""
+    assert "no day 1" in check_day(dark, "right", 2, NOW)
+
+
+def test_a_clock_that_nobody_confirmed_is_refused(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-094: with a wrong clock, day 1 and day 2 could be the same day."""
+    monkeypatch.setattr(record_eye, "clock_is_sure", lambda: False)
+    with pytest.raises(UsageError, match="clock"):
+        place.recorder().record(place.request())
+    assert place.nothing_happened() and place.asked == 0
 
 
 def test_a_wrong_day_is_refused_before_anything_opens(place: Place) -> None:
@@ -346,9 +380,81 @@ def test_a_stop_by_the_person_switches_off_and_keeps_the_recording(place: Place)
     assert not path.name.endswith(".partial")
 
 
-def test_a_lamp_pin_that_fails_stops_the_session(place: Place) -> None:
+def test_a_stop_while_the_card_is_written_waits_for_the_recording(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-096: Ctrl+C after the light. The write takes about 20 s on the SD card."""
+    real, stops = record_eye.BusFeed.next, []
+
+    def stop_once(self, *, newest: bool = False):  # type: ignore[no-untyped-def]
+        if not stops and len(place.pulses_done) == 1 and place.recording_closed:
+            stops.append(1)
+            raise KeyboardInterrupt
+        return real(self, newest=newest)
+
+    stop = record_eye.Burst.stop
+
+    def closed(self) -> None:  # type: ignore[no-untyped-def]
+        place.recording_closed = True
+        stop(self)
+
+    monkeypatch.setattr(record_eye.BusFeed, "next", stop_once)
+    monkeypatch.setattr(record_eye.Burst, "stop", closed)
+    monkeypatch.setattr(ReplayWriter, "write", _slowly(ReplayWriter.write))
+    with pytest.raises(KeyboardInterrupt):
+        place.recorder().record(place.request(count=3))
+    assert stops == [1] and "Wait. The last recording is being saved." in place.words
+    (path,) = place.recordings
+    assert not path.name.endswith(".partial") and place.note(path)["problem"] == ""
+    assert '"burst_written"' in place.out.getvalue()
+
+
+def test_a_slow_card_before_the_light_loses_no_pictures(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-093: writing the light of the day took so long that the recording ended first."""
+    save = day_light.save_state
+
+    def slow(path: Path, data: object) -> None:
+        time.sleep(0.4)
+        save(path, data)
+
+    monkeypatch.setattr(day_light, "save_state", slow)
+    assert place.recorder().record(place.request()) == EXIT_OK
+    (path,) = place.recordings
+    note = place.note(path)
+    with FileReplaySource(path, key=place.key) as source:
+        frames = list(source)
+    assert note["problem"] == ""
+    assert frames[-1].pixels.mean() < 20 and frames[0].pixels.mean() < 20
+
+
+def test_a_recording_that_ends_before_the_light_is_not_good(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(RecordRequest, "burst_s", 0.8)
+    assert place.recorder().record(place.request()) == EXIT_OK
+    assert "Not good: pictures are missing." in place.words
+
+
+def test_a_lamp_that_does_not_obey_ends_the_program(place: Place) -> None:
+    """ISSUE-091: the words come at once and the exit code is an error."""
+    write = place.gpio.write
+
+    def sticks(pin: int, level: bool) -> None:
+        if pin == LAMP and not level:
+            raise OSError("fake: the pin does not obey")
+        write(pin, level)
+
+    place.gpio.write = sticks  # type: ignore[method-assign]
+    assert place.recorder().record(place.request(count=3)) == EXIT_INTERNAL
+    assert FAULT_WORDS in place.words and "This recording is good." not in place.words
+    assert [on for _pin, on, _ in place.gpio.log].count(True) == 1  # no second light
+    assert place.day.left_s() == 0.0
+
+
+def test_a_lamp_that_cannot_be_switched_on_ends_it_too(place: Place) -> None:
     place.gpio.fail_write = True
-    assert place.recorder().record(place.request(count=3)) == EXIT_OK
-    assert any(w.startswith("The infrared light did not switch on") for w in place.words)
-    assert "0 of 0 recordings are good." in place.words
-    assert place.day.used_s() == 1.0  # it may have been on: counted in full
+    assert place.recorder().record(place.request(count=3)) == EXIT_INTERNAL
+    assert FAULT_WORDS in place.words
+    assert list(place.folder.glob("*.note")) == []  # no light: it uses up no day

@@ -59,12 +59,12 @@ def test_light_counts_before_it_goes_on_and_then_with_its_real_length(
     tmp_path: Path, clock: Clock
 ) -> None:
     day = _day(tmp_path, clock)
-    day.start(4.0)
+    first = day.start(4.0)
     assert _day(tmp_path, clock).used_s() == 4.0  # a killed program hides nothing
-    day.finish(1.25)
+    day.finish(first, 1.25)
     assert day.used_s() == 1.25
-    day.start(4.0)
-    day.finish(0.01)
+    clock.later(2)
+    day.finish(day.start(4.0), 0.01)
     assert day.used_s() == 1.75  # a very short pulse counts as half a second
 
 
@@ -143,3 +143,16 @@ def test_the_file_is_private_and_names_nobody(tmp_path: Path, clock: Clock) -> N
 def test_impossible_pulses_are_refused(tmp_path: Path, clock: Clock, seconds: float) -> None:
     with pytest.raises(ValueError, match="longer"):
         _day(tmp_path, clock).start(seconds)
+
+
+def test_the_end_of_one_pulse_never_changes_another(tmp_path: Path, clock: Clock) -> None:
+    """ISSUE-092: a stop while a new pulse was being written made the one before it shorter."""
+    day = _day(tmp_path, clock)
+    first = day.start(4.0)
+    clock.later(10)
+    day.finish(first + 1.0, 0.0)  # an entry that was never written
+    assert day.used_s() == 4.0
+    clock.boot = "second"
+    day = _day(tmp_path, clock)
+    day.finish(first, 0.0)  # the same number after a restart is another pulse
+    assert day.used_s() == 4.0

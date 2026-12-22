@@ -33,6 +33,12 @@ TIME_IS_SET = Path("/run/systemd/timesync/synchronized")
 KEYS = {"boot", "since_boot", "wall", "sure", "seconds"}
 
 
+def clock_is_sure() -> bool:
+    """The time service has set the clock since this start of the Pi (it has no hardware
+    clock, ISSUE-085). It stays true without a network until the next restart."""
+    return TIME_IS_SET.exists()
+
+
 class DayLight:
     """Used only by the process that holds the camera lock, so there is one writer."""
 
@@ -43,7 +49,7 @@ class DayLight:
         limit_s: float = DAY_LIMIT_S,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
-        time_is_set: Callable[[], bool] = TIME_IS_SET.exists,
+        time_is_set: Callable[[], bool] = clock_is_sure,
         boot: Callable[[], str] = boot_id,
     ) -> None:
         if not 0 < limit_s <= DAY_LIMIT_S:
@@ -61,18 +67,24 @@ class DayLight:
     def left_s(self) -> float:
         return max(0.0, self.limit_s - self.used_s())
 
-    def start(self, seconds: float) -> None:
-        """Count a pulse of this length. Call it right before the light goes on."""
+    def start(self, seconds: float) -> float:
+        """Count a pulse of this length. Call it right before the light goes on. Returns the
+        name of the entry for ``finish``."""
         if not math.isfinite(seconds) or seconds <= 0:
             raise ValueError("a pulse must be longer than 0 s")
-        self._save([*self._load(), self._entry(seconds)])
+        entries, entry = self._load(), self._entry(seconds)
+        self._save([*entries, entry])
+        return float(entry["since_boot"])  # type: ignore[arg-type]
 
-    def finish(self, seconds: float) -> None:
-        """The newest pulse is over: it really lasted this long."""
+    def finish(self, started: float, seconds: float) -> None:
+        """The pulse of this ``start`` is over: it really lasted this long. Never touches the
+        entry of another pulse (ISSUE-092)."""
         entries = self._load()
-        if entries:
-            entries[-1]["seconds"] = max(MIN_COUNT_S, float(seconds))
-            self._save(entries)
+        for entry in entries:
+            if entry["boot"] == self._boot and entry["since_boot"] == started:
+                entry["seconds"] = max(MIN_COUNT_S, float(seconds))
+                self._save(entries)
+                return
 
     def _entry(self, seconds: float) -> dict[str, object]:
         return {

@@ -20,6 +20,57 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-097 — The lamp script could end without saying "switch the lamp OFF"
+- Date: 2026-12-23 · Sprint/Task: S15-P1, S15-P3 (code review) · Severity: medium (no person in front, but the lamp gets hot) · Status: fixed
+- Symptom (from reading the code): (1) `switch` measured "dark" without first asking for the lamp to be off. (2) If the lamp was on from the start and the picture too bright, the script stopped without a word about the lamp. (3) A lamp that the camera did not see could stay on for 90 s. (4) Waiting for dark had no end when somebody switched the room light on, and the finished measurement was lost.
+- Fix: the script asks for "lamp OFF" first and treats the lamp as on until it saw it go dark; 40 s for the switch; after 60 s without darkness it says to pull the plug, and keeps the numbers with `dark_again: false`.
+- Regression test: `tests/unit/test_ir_position.py::test_a_lamp_that_was_on_already_is_never_left_on`, `::test_a_room_light_after_the_measurement_does_not_lose_it`
+- Evidence: synthetic
+
+### ISSUE-096 — Ctrl+C while a recording was being written lost it
+- Date: 2026-12-23 · Sprint/Task: S15-P6 (code review) · Severity: medium · Status: fixed
+- Root cause: only the part with light was protected. Writing 4 s takes about 20 s on the SD card (calculated); a stop in that time left a `.partial` folder.
+- Fix: the light goes off at once, the program says "Wait" and writes to the end. A second Ctrl+C gives up.
+- Regression test: `tests/replay/test_record_eye.py::test_a_stop_while_the_card_is_written_waits_for_the_recording`
+- Evidence: synthetic
+
+### ISSUE-095 — A recording without light used up day 1 or day 2
+- Date: 2026-12-23 · Sprint/Task: S15-P6 (code review) · Severity: medium · Status: fixed
+- Root cause: the rule for the days counted folder names, also of a recording where the lamp did not switch on.
+- Fix: only the `.note` files count, and only a recording with light, written to the end, gets one.
+- Regression test: `tests/replay/test_record_eye.py::test_a_recording_without_a_note_uses_up_no_day`
+- Evidence: synthetic
+
+### ISSUE-094 — With a wrong clock, day 1 and day 2 could be the same day
+- Date: 2026-12-23 · Sprint/Task: S15-P6 (code review) · Severity: medium · Status: fixed
+- Root cause: the Pi has no hardware clock (ISSUE-085). After a start without a network the names of day 1 could be days too old.
+- Fix: `record-eye` refuses until the time service has set the clock once since the start of the Pi.
+- Regression test: `tests/replay/test_record_eye.py::test_a_clock_that_nobody_confirmed_is_refused`
+- Evidence: synthetic
+
+### ISSUE-093 — The light could last longer than the recording, and the note said "good"
+- Date: 2026-12-23 · Sprint/Task: S15-P6 (code review) · Severity: medium · Status: fixed
+- Root cause: the recording started before the light of the day was written to the SD card, with only 0.2 s to spare. A slow card moved the light back, and the last pictures (perhaps the end of the reflex) were missing.
+- Fix: the recording may take 0.6 s longer and ends right after the light. A recording that ends before the light is "not good: pictures are missing".
+- Regression test: `tests/replay/test_record_eye.py::test_a_slow_card_before_the_light_loses_no_pictures`, `::test_a_recording_that_ends_before_the_light_is_not_good`
+- Evidence: synthetic
+
+### ISSUE-092 — A stop at the wrong moment made the counted light of the day smaller
+- Date: 2026-12-23 · Sprint/Task: S15-P5 (code review) · Severity: medium (safety limit; infrared was never on) · Status: fixed
+- Symptom (from reading the code): Ctrl+C while a new pulse was being written changed the entry of the pulse **before** it, for example from 4 s to 0.5 s. Repeated, more than 5 minutes a day would have been possible.
+- Root cause: "the pulse is over" always changed the newest entry.
+- Fix: every pulse has its own entry, and only that one is changed.
+- Regression test: `tests/unit/test_day_light.py::test_the_end_of_one_pulse_never_changes_another`, `tests/replay/test_ir_attempt.py::test_a_stop_while_the_light_is_being_counted_hides_nothing`
+- Evidence: synthetic
+
+### ISSUE-091 — A lamp that could not be switched off looked like a used-up limit
+- Date: 2026-12-23 · Sprint/Task: S15-P5, P6 (code review) · Severity: medium (must be fixed before the approval; infrared was never on) · Status: fixed in software, the hardware timer is still required
+- Symptom (from reading the code): when the "off" write to the pin fails, the interlock reports a fault, but the program did not read it. It could say "this recording is good" and end without an error, with the lamp still on.
+- Fix: the person hears "DANGER … move your face away now and pull the plug" at once; the program ends with exit code 1 and gives no result; the light is counted at least in full, and as the whole day if nobody knows when it went off.
+- **The software cannot switch off a lamp whose pin is stuck.** The hardware timer (`docs/safety/ir-exposure.md`, 5.2) is what holds then.
+- Regression test: `tests/replay/test_ir_attempt.py::test_a_lamp_that_does_not_go_off_ends_the_attempt`, `::test_a_lamp_that_goes_off_late_is_counted_at_least_in_full`, `::test_the_person_hears_at_once_that_the_lamp_does_not_obey`; `tests/replay/test_record_eye.py::test_a_lamp_that_does_not_obey_ends_the_program`
+- Evidence: synthetic (fake pin)
+
 ### ISSUE-090 — At the end of a pulse the program could say "limit reached" by mistake
 - Date: 2026-12-23 · Sprint/Task: S15-P5 · Severity: low (never too much light, only a wrong stop) · Status: fixed
 - Symptom (new test): nobody in front, two aiming pulses: the reason was `light_limit` and not `aim_timeout`.

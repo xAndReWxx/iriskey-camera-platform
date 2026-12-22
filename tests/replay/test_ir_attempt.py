@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import random
+import time
 from pathlib import Path
 
 import pytest
@@ -20,12 +21,13 @@ pytest.importorskip("cv2")
 from fixtures.approved_ir import approve, drawn_light  # noqa: E402
 from fixtures.live_eye import SCALE, LiveEye, LiveEyeCamera, Scene, only  # noqa: E402
 from iriskey import cli  # noqa: E402
-from iriskey.app import live  # noqa: E402
+from iriskey.app import day_light, live  # noqa: E402
 from iriskey.app.biometrics import DemoThreshold, Gallery  # noqa: E402
 from iriskey.app.config import AppConfig, parse_config  # noqa: E402
 from iriskey.app.day_light import FILE_NAME as DAY_FILE  # noqa: E402
 from iriskey.app.day_light import DayLight  # noqa: E402
-from iriskey.app.exit_codes import EXIT_OK, EXIT_USAGE  # noqa: E402
+from iriskey.app.exit_codes import EXIT_INTERNAL, EXIT_OK, EXIT_USAGE  # noqa: E402
+from iriskey.app.light import FAULT_WORDS, LightFault  # noqa: E402
 from iriskey.app.live import IterFeed, LiveSession  # noqa: E402
 from iriskey.app.recognise import Recogniser, RecogniseRequest  # noqa: E402
 from iriskey.app.runner import UsageError  # noqa: E402
@@ -276,12 +278,77 @@ def test_pictures_that_stop_leave_no_light_on(
     assert (out.verify.decision, out.verify.reason) == ("no_decision", "frames_ended")
 
 
-def test_a_pin_that_fails_gives_no_decision(store: TemplateStore, tmp_path: Path) -> None:
+def _pin_that_sticks(gpio: FakeGpio, *, works_again_after: int | None = None) -> None:
+    """Switching off fails: the lamp stays on."""
+    write, failed = gpio.write, []
+
+    def sticks(pin: int, level: bool) -> None:
+        if pin == LAMP and not level:
+            failed.append(1)
+            if works_again_after is None or len(failed) <= works_again_after:
+                raise OSError("fake: the pin does not obey")
+        write(pin, level)
+
+    gpio.write = sticks  # type: ignore[method-assign]
+
+
+def test_a_lamp_that_does_not_go_off_ends_the_attempt(store: TemplateStore, tmp_path: Path) -> None:
+    """ISSUE-091: nobody may take a lamp that is stuck on for "no light" or a used-up limit."""
+    dark = Dark(tmp_path, LiveEye())
+    _pin_that_sticks(dark.gpio)
+    tries = TryLimit(tmp_path / "tries.json", 5, 600.0)
+    with pytest.raises(LightFault):
+        dark.session.verify(Gallery([store]), "s001", LIMIT, CAL, dark.eye.flash, tries)
+    dark.light.close()
+    assert dark.eye.flashes == 0
+    assert dark.day.left_s() == 0.0  # nobody knows how long it stays on: no more light today
+
+
+def test_a_lamp_that_goes_off_late_is_counted_at_least_in_full(
+    store: TemplateStore, tmp_path: Path
+) -> None:
+    dark = Dark(tmp_path, LiveEye())
+    _pin_that_sticks(dark.gpio, works_again_after=2)
+    tries = TryLimit(tmp_path / "tries.json", 5, 600.0)
+    with pytest.raises(LightFault):
+        dark.session.verify(Gallery([store]), "s001", LIMIT, CAL, dark.eye.flash, tries)
+    end = time.monotonic() + 3
+    while dark.gpio.levels[LAMP] and time.monotonic() < end:
+        time.sleep(0.01)  # the interlock keeps trying
+    dark.light.close()
+    assert dark.gpio.levels[LAMP] is False
+    assert dark.day.used_s() == pytest.approx(live.AIM_PULSE_S)
+
+
+def test_a_pin_that_fails_at_the_start_is_a_fault_too(store: TemplateStore, tmp_path: Path) -> None:
     dark = Dark(tmp_path, LiveEye())
     dark.gpio.fail_write = True
-    out = dark.verify(store)
-    assert (out.verify.decision, out.verify.reason) == ("no_decision", "no_light")
-    assert dark.day.used_s() == live.AIM_PULSE_S  # it may have been on: counted in full
+    with pytest.raises(LightFault):
+        dark.verify(store)
+    assert dark.day.left_s() == 0.0  # it may be on
+
+
+def test_a_stop_while_the_light_is_being_counted_hides_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-092: Ctrl+C during the write of the new pulse; the one before keeps its length."""
+    dark = Dark(tmp_path, LiveEye())
+    dark.light.pulse(4.0)
+    dark.eye.now += 4_000_000_000
+    dark.light.off()
+    assert dark.day.used_s() == pytest.approx(4.0)
+    dark.eye.now += 2_000_000_000
+
+    def interrupted(_path: Path, _data: object) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(day_light, "save_state", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            dark.light.pulse(4.0)
+    dark.light.close()
+    assert dark.day.used_s() == pytest.approx(4.0)
+    assert dark.gpio.levels[LAMP] is False
 
 
 # --- the whole program ----------------------------------------------------------------------
@@ -310,6 +377,7 @@ class Place:
         self.gpio = FakeGpio()
         self.opened = 0
         self.asked = 0
+        self.words: list[str] = []
         self.out = io.StringIO()
 
     def app(self, phrase: str = ARM_PHRASE) -> Recogniser:
@@ -325,7 +393,7 @@ class Place:
             self.config,
             EventWriter(self.out),
             camera,
-            lambda _text: None,
+            self.words.append,
             gpio=lambda: self.gpio,
             ask=ask,
             check_processes=False,
@@ -348,6 +416,17 @@ def test_enrol_on_a_running_camera_with_infrared(
     used = DayLight(place.lock_dir / DAY_FILE).used_s()
     assert used == pytest.approx(place.gpio.on_time_s(LAMP), abs=0.1) and 2.5 < used < 6.0
     assert place.asked == 1
+
+
+def test_the_person_hears_at_once_that_the_lamp_does_not_obey(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = Place(tmp_path, approve(monkeypatch, tmp_path / "repo"))
+    _pin_that_sticks(place.gpio)
+    assert place.app().enrol(place.request()) == EXIT_INTERNAL
+    assert FAULT_WORDS in place.words and not any(w.startswith("SAVED") for w in place.words)
+    assert '"ir_fault"' in place.out.getvalue()
+    assert DayLight(place.lock_dir / DAY_FILE).left_s() == 0.0
 
 
 def test_infrared_is_refused_today(store: TemplateStore, tmp_path: Path) -> None:

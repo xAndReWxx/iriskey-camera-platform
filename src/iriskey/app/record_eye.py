@@ -8,13 +8,14 @@ dark frames before and after the pulse are recorded too. Between two recordings 
 rests (``safety.ir``) while the last one is written to the card.
 
 **Refused before the camera opens**, in this order: no approved safety document, infrared off
-in the config, not enough light left for today, wrong day, not enough space, safety phrase not
-typed.
+in the config, a clock that nobody confirmed, not enough light left for today, wrong day, not
+enough space, safety phrase not typed.
 
 **Day 1 and day 2** are never mixed (S15-T2): the names say which eye and which day, all
 recordings of one day are at most ``SAME_DAY_S`` apart, and day 2 starts at least that long after
 day 1. The name of a recording says: ``eye-<right|left>-day<1|2>-<UTC time>-<n>-<random>``. Next to
-it lies a small sealed file ``<name>.note`` with the time of the light and of the flash.
+it lies a small sealed file ``<name>.note`` with the time of the light and of the flash. **A
+recording without a note does not count** (no light, or it was not written to the end).
 
 The program cannot know which eye it sees. It says the side in words before every recording;
 the person decides.
@@ -35,6 +36,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from iriskey.app.day_light import clock_is_sure
 from iriskey.app.exit_codes import EXIT_OK
 from iriskey.app.guide import TEXTS, Guide
 from iriskey.app.light import Light, LightError, day_light
@@ -44,13 +46,13 @@ from iriskey.app.runner import BURST_WRITE_TIMEOUT, HANG_ALLOWANCE_S, UsageError
 from iriskey.app.verify_flow import MAX_BLINK_MS
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import CameraLock
-from iriskey.camera.source import SourceInfo
+from iriskey.camera.source import SourceError, SourceInfo
 from iriskey.core.bus import FrameBus
 from iriskey.core.recording import open_new_private
 from iriskey.core.sealed import writer_for
 from iriskey.modules.eye import make_detector, make_tracker
 from iriskey.modules.eye.quality import IrisQuality
-from iriskey.sinks.burst import Burst, RawBurstRecorder
+from iriskey.sinks.burst import DEFAULT_MAX_SECONDS, Burst, RawBurstRecorder
 from iriskey.sinks.datadir import DataDir, DataDirError, subject_code
 from iriskey.stimulus.controller import StimulusError
 
@@ -58,6 +60,7 @@ MAX_LIGHT_S = 4.0  # one recording; never more, also not by an option
 MIN_LIGHT_S = 1.0
 DEFAULT_COUNT, MAX_COUNT = 8, 10
 MARGIN_S = 0.2  # recorded before and after the light
+SLACK_S = 0.6  # room for a slow SD card before the light goes on (ISSUE-093)
 READY_S = 3.0  # "look into the camera", then the light
 GOOD_SHARE = 0.5  # of the pictures that were checked (provisional)
 SAME_DAY_S = 12 * 3600.0
@@ -65,7 +68,7 @@ NOTE_SCHEMA = "iriskey.eye-recording/v1"
 NOTE_SUFFIX = ".note"
 EYES = ("right", "left")
 _random = secrets.SystemRandom()
-NAME_RE = re.compile(r"eye-(right|left)-day([12])-(\d{8}T\d{6}Z)-\d+-[0-9a-f]+(\.[a-z]+)?")
+NOTE_RE = re.compile(r"eye-(right|left)-day([12])-(\d{8}T\d{6}Z)-\d+-[0-9a-f]+\.note")
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,11 @@ class RecordRequest:
     def light_s(self) -> float:
         return self.count * self.seconds
 
+    @property
+    def burst_s(self) -> float:
+        """The longest that one recording may take; it ends earlier, right after the light."""
+        return min(DEFAULT_MAX_SECONDS, self.seconds + 2 * MARGIN_S + SLACK_S)
+
     def lock(self) -> CameraLock:
         folder = self.lock_dir
         return CameraLock() if folder is None else CameraLock(folder / "camera.lock")
@@ -103,10 +111,10 @@ class RecordRequest:
 
 def check_day(names: Iterable[str], eye: str, day: int, now: float) -> str:
     """Why a recording of this eye may not get this day now ("" = it may). ``names``: what is
-    in the folder of the person."""
+    in the folder of the person. Only the notes count: a recording without light has none."""
     times: dict[int, list[float]] = {1: [], 2: []}
     for name in names:
-        found = NAME_RE.fullmatch(name)
+        found = NOTE_RE.fullmatch(name)
         if found and found[1] == eye:
             times[int(found[2])].append(timegm(time.strptime(found[3], "%Y%m%dT%H%M%SZ")))
     first, second = times[1], times[2]
@@ -133,6 +141,11 @@ class EyeRecorder(PersonCommand):
         info = self._profile()
         if request.flash and not self._config.stimulus.wiring_confirmed:
             raise UsageError("--flash: the wiring of the flash LED is not confirmed")
+        if not clock_is_sure():
+            raise UsageError(
+                "the clock of this computer is not confirmed, so day 1 and day 2 could be mixed. "
+                "Connect it to the network for a minute, then try again"
+            )
         lock = request.lock()
         day = day_light(lock.path.parent)
         if day.left_s() < request.light_s:
@@ -148,7 +161,7 @@ class EyeRecorder(PersonCommand):
             if reason:
                 raise UsageError(reason)
             size = SourceInfo(info.name, info.width, info.height, info.fps)
-            plan = RawBurstRecorder(FrameBus(), root, size).plan(request.seconds + 2 * MARGIN_S)
+            plan = RawBurstRecorder(FrameBus(), root, size).plan(request.burst_s)
             root.require_free(request.count * plan[1])
         except DataDirError as exc:
             return self._storage(exc)
@@ -246,29 +259,49 @@ class _Session:
         request = self._request
         name = self._data.new_name(f"eye-{request.eye}-day{request.day}")
         note = _Note(name, request.eye, request.day, request.seconds, request.flash)
-        burst = self._bursts.start(request.seconds + 2 * MARGIN_S, name)
+        burst = self._bursts.start(request.burst_s, name)
         self._emit("recording_started", {"kind": "burst", "name": name, "encrypted": True})
+        stopped: BaseException | None = None
         try:
-            if self._dark(MARGIN_S):
-                note.light_on_ns = self._light.pulse(request.seconds)
-                self._watch(note)
+            try:
+                if self._dark(MARGIN_S):
+                    note.light_on_ns = self._light.pulse(request.seconds)
+                    self._watch(note)
+            finally:
+                self._light.off()  # first of all, also after a signal
+            if note.light_on_ns:
+                self._dark(MARGIN_S)
         except LightError as exc:
             self._tell(f"The infrared light did not switch on ({exc}).")
-        except BaseException:  # also a signal: dark first, then keep what was recorded
-            self._light.off()
-            burst.stop()
-            with contextlib.suppress(Exception):
-                self._finish(burst, note)
-            raise
-        self._light.off()
-        if not note.light_on_ns:
-            burst.stop()
-        self._finish(burst, note)
+        except BaseException as exc:  # noqa: BLE001 - raised again when the pictures are safe
+            stopped = exc
+        burst.stop()
+        stopped = self._save(burst, note, stopped)
+        if stopped is not None:
+            raise stopped
         if not note.light_on_ns:
             return None
         why = note.problem()
         self._tell(f"Not good: {why}" if why else "This recording is good.")
         return not why
+
+    def _save(
+        self, burst: Burst, note: _Note, stopped: BaseException | None
+    ) -> BaseException | None:
+        """Write the pictures to the end, also when somebody stops the program now (about 20 s
+        on the SD card). A second stop gives up. Returns the first reason to end."""
+        while True:
+            try:
+                self._finish(burst, note)
+            except (KeyboardInterrupt, SystemExit) as exc:
+                if stopped is not None:
+                    raise
+                stopped = exc
+                self._tell("Wait. The last recording is being saved.")
+                continue
+            except Exception as exc:  # noqa: BLE001 - the first reason counts
+                stopped = stopped or exc
+            return stopped
 
     def _dark(self, seconds: float) -> bool:
         end = time.monotonic() + seconds
@@ -310,9 +343,13 @@ class _Session:
 
     def _finish(self, burst: Burst, note: _Note) -> None:
         end = time.monotonic() + BURST_WRITE_TIMEOUT
-        while not burst.done and time.monotonic() < end:
-            if self._feed.next(newest=True) is None:  # empty the queue; see a dead camera
-                break
+        trouble: SourceError | None = None
+        try:
+            while not burst.done and time.monotonic() < end:
+                if self._feed.next(newest=True) is None:  # empty the queue; see a dead camera
+                    break
+        except SourceError as exc:  # what is in memory is still written
+            trouble = exc
         result = burst.wait(BURST_WRITE_TIMEOUT)
         self._emit(
             "burst_written",
@@ -326,9 +363,13 @@ class _Session:
         )
         note.missing = result.recorder_drops + result.sensor_gaps
         note.frames = result.frames_written
+        note.last_ts_ns = result.last_ts_ns or 0
         if not result.complete:
             raise DataDirError(f"the recording is not complete: {result.error}")
-        save_note(self._data, note)
+        if note.light_on_ns:  # without light it is no recording of this day
+            save_note(self._data, note)
+        if trouble is not None:
+            raise trouble
 
 
 @dataclass
@@ -344,6 +385,7 @@ class _Note:
     light_s: float = 0.0
     flash_on_ns: int | None = None
     frames: int = 0
+    last_ts_ns: int = 0  # the last picture of the recording
     missing: int = 0  # frames that did not fit, and gaps of the sensor
     hints: Counter[str] = field(default_factory=Counter)  # of the pictures that were checked
 
@@ -355,7 +397,7 @@ class _Note:
         """In words; "" = the recording is good."""
         if self.light_s < self.wanted_s - 0.3:
             return "the light went off too early."
-        if self.missing:
+        if self.missing or self.last_ts_ns < self.light_on_ns + self.light_s * 1e9:
             return "pictures are missing."
         if self.wants_flash and self.flash_on_ns is None:
             return "there was no flash."

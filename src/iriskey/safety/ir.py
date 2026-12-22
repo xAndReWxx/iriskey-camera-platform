@@ -33,8 +33,8 @@ through a bounded queue, so a slow sink never delays the watchdog's off; Sprint 
 review): ``ir_on``
 (seconds), ``ir_off`` (reason: ``deadline`` | ``requested`` | ``watchdog`` | ``disarm`` |
 ``close`` | ``fault_retry``), ``ir_refused`` (reason), ``ir_fault`` (reason). Numbers
-and words only. Their names are in the event schema (``core.events``), but nothing in
-``app/`` connects them yet: IR is not wired (ISSUE-065).
+and words only. Their names are in the event schema (``core.events``). In the program only
+``app/light.py`` builds an interlock (S15-P5, checked by a compat test).
 """
 
 from __future__ import annotations
