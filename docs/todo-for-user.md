@@ -9,29 +9,19 @@ off or delete them when done.
 - [ ] Read [`docs/reports/full-audit.md`](reports/full-audit.md), then review the branch
   `audit/refactor`. It contains all sprint branches plus the fixes, so you can review and merge
   **this one** instead of the seven stacked branches.
-- [ ] **Swap (ISSUE-075, important):** stop eye pictures in memory from reaching the SD card.
-  On the Pi (these three lines need `sudo`):
+- [x] **Swap (ISSUE-075):** done on 2026-12-22 and checked. Memory can no longer reach the SD
+  card. Old data may still be on the card; if that matters, write a new card later. A newly
+  installed Pi needs the same setting:
   ```
   sudo mkdir -p /etc/rpi/swap.conf.d
   printf '[Main]\nMechanism=zram\n' | sudo tee /etc/rpi/swap.conf.d/90-iriskey-zram.conf
   sudo reboot
   ```
-  Then check: `cat /sys/block/zram0/backing_dev` must print `none`, and `ls /var/swap` must say
-  that the file does not exist. The gate line `S5-swap` fails until this is done. Until then keep
-  eye sessions inside the first 2.5 hours after a boot. Deleted data can stay readable on an SD
-  card for a while; if that matters, write a new card later. After this restart also run
-  `vcgencmd get_rsts` once and note the value (it helps with ISSUE-080).
-- [ ] **Power of the Pi (ISSUE-080):** it restarted by itself on 2026-12-22 at about 08:07, under test
-  load. Nobody had unplugged it, and the supply is the official one. Do these two lines **before**
-  the restart of the swap step: they keep the system log over a restart (at most 100 MB), so the
-  next case can be explained:
-  ```
-  sudo mkdir -p /etc/systemd/journald.conf.d
-  printf '[Journal]\nStorage=persistent\nSystemMaxUse=100M\n' | sudo tee /etc/systemd/journald.conf.d/90-iriskey-persistent.conf
-  ```
-  Also check that the supply is plugged directly into the wall (no USB hub, no loose power strip)
-  and that the USB-C plug sits tight. Add a heat sink or a fan before any 24-hour run (83 °C under
-  full test load).
+- [ ] **Power of the Pi (ISSUE-080):** it restarted by itself on 2026-12-22 at about 08:07, under
+  test load, most likely because of a short loss of power. The system log is kept over a restart
+  now (done). Still to do: check that the supply is plugged directly into the wall (no USB hub,
+  no loose power strip) and that the USB-C plug sits tight. Add a heat sink or a fan before any
+  24-hour run (83 °C under full test load).
 - [ ] Approve or change the new decisions A32 (1 % limit for searches), A33 (exit codes) and A34
   (same eye before and after the flash), and read the recommendations for A20–A31 in
   `docs/DECISIONS.md`.

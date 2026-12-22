@@ -11,8 +11,8 @@
 >   code reverses. It says nothing about real people.
 > - **Install, service, "PASS":** the service could not start and the offline install failed as
 >   written (ISSUE-066, fixed).
-> - Ten high findings were open that night; they are fixed on branch `audit/refactor`, except the
->   swap setting (ISSUE-075) that needs you.
+> - Ten high findings were open that night; they are fixed on branch `audit/refactor`, and the
+>   swap setting (ISSUE-075) is changed.
 
 Everything is on **stacked branches**, each made from the previous one; **nothing is
 merged into `main`**, no history was rewritten, no branch deleted. Every sprint passed

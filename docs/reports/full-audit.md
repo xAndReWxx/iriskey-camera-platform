@@ -419,7 +419,7 @@ Sections 1–9 describe the code **before** the fixes and are left as they were.
 | Finding | Result | Issue |
 |---|---|---|
 | F-01, F-02 service and offline install | fixed; not installed on the Pi (needs the user) | ISSUE-066 |
-| F-03 swap | **open: user step**; the gate now reports it | ISSUE-075 |
+| F-03 swap | fixed by the user's setting on 2026-12-22; the gate checks it | ISSUE-075 |
 | F-04, F-15 stuck or closed event output | fixed | ISSUE-067 |
 | F-05 print swapped for a person | fixed; the random flash time is still missing | ISSUE-069 |
 | F-06 IR limits per object | fixed | ISSUE-068 |
@@ -455,8 +455,9 @@ small, tested and documented as such.
 | Pi, camera tests (`-m hw`) | **22 passed**, run twice, on `269c240` and `abdbded` (`src/` is the same in all three). eye-60: 60.06 fps, 0 % drops. eye-120: 79 to 89 fps, 25 to 34 % drops. No camera process left behind | physical camera, nobody in front |
 | Pi, `sprint_gate.py --sprint 13` | **GATE FAIL**: 41 PASS, 1 FAIL (`S5-swap`), 4 INFO | synthetic, physical, physical camera |
 
-- **The Pi gate fails on purpose.** `S5-swap` stays red until the user changes the swap setting
-  (ISSUE-075, first steps in `docs/todo-for-user.md`). Every other check passes.
+- **The one FAIL is solved.** The user changed the swap setting later that day (ISSUE-075). After
+  it the basic gate (`sprint_gate.py --skip-tests`, S1–S9) is **PASS** on the Pi, `S5-swap`
+  included. The extras with the camera were not repeated after this change.
 - `PARTIAL` on the laptop means: passed, but a few tests need Linux and were skipped. The same
   lines are `PASS` on the Pi.
 - Only reported, not judged: SSH password login is on (`X0-ssh`). Not run, because they need

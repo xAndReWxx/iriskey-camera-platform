@@ -23,13 +23,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 ### ISSUE-080 — The Pi restarted by itself during the last test run
 - Date: 2026-12-22 · Sprint/Task: full audit, final gate run · Severity: medium · Status: open (cause not known)
 - Symptom (physical): the SSH connection dropped and the Pi started again at about 08:07, while the gate ran on it. The tests without camera had already passed; the gate and its log were lost.
-- What is known: the firmware's reset status is `0x1000`, which I read as a power-on reset (from memory; no source found that confirms it). The clock saved on the card was 08:03:24, which points to no clean shutdown. At 08:05:22 the Pi reported 79 °C and `throttled=0x80000` (soft temperature limit reached earlier, **no** low voltage). No log of the old boot exists, because the journal is only in memory.
+- What is known: at 08:05:22 the Pi reported 79 °C and `throttled=0x80000` (soft temperature limit reached earlier, **no** low voltage). No log of the old boot exists, because the journal was only in memory then.
+- Reset status (`vcgencmd get_rsts`): `1000` after this restart, `1000` after a restart at about 08:35, and `1020` after the `sudo reboot` at 21:37. So `1000` is **not** what a software restart leaves behind on this Pi. That fits my reading of the bit as a power-on reset (from memory, no source found). The restart at 08:35 therefore does not look like a `sudo reboot` either; the user's answer can mean either of the two.
 - Load at that time: the audit had run three test processes at once for 11 minutes at 80–83 °C, more than before. In the last minutes only the gate was running.
 - Checked afterwards: the user confirms that nobody unplugged it or switched it off. The laptop reports no battery and logged no power or network event at that time, so the mains did not fail. The Pi has no fan that the system knows of.
 - The user confirms that the power supply is the official Raspberry Pi one.
-- Possible causes, not decided: (1) the system froze and the hardware watchdog (1 minute, active on this Pi) restarted it; (2) a short loss of power: socket, power strip, loose plug, or a faulty supply (less likely with the official one). Heat alone is less likely: according to the Raspberry Pi documentation the firmware slows the processor between 80 and 85 °C to protect it.
+- Most likely (inference, not proven): a short loss of power at the socket, the power strip, the USB-C plug or the supply. A freeze is less likely: as far as I know a software restart and the hardware watchdog use the same reset circuit, so a watchdog restart should look like `1020`. Heat alone is less likely: according to the Raspberry Pi documentation the firmware slows the processor between 80 and 85 °C to protect it.
 - Damage: none found. All 8 sealed files of `s001` were read to the end and are intact, the project checkout is clean, no card errors in the kernel log.
-- Next: (1) the user keeps the system log over a restart (today `Storage=volatile`; commands in `docs/todo-for-user.md`), checks the socket and the plug, and adds a heat sink or a fan before the 24 h run. (2) After the next **normal** restart (the swap step, ISSUE-075) read `vcgencmd get_rsts`: a value other than `1000` means that `1000` really was a power loss; `1000` again means that the value says nothing, and a freeze is possible. (3) Until this is solved, run at most two heavy test processes at once on the Pi.
+- Next: the log is kept over a restart now (`Storage=persistent`, set by the user). After any unexpected restart read `vcgencmd get_rsts` and the end of the log with `journalctl -b -1`. The user checks the socket and the plug, and adds a heat sink or a fan before the 24 h run. Until this is solved, run at most two heavy test processes at once on the Pi.
 - Regression test: none (hardware)
 
 ### ISSUE-079 — Two tests failed on a busy Pi: a lost signal in a test child, and event order
@@ -76,11 +77,12 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Evidence: synthetic
 
 ### ISSUE-075 — Eye frames in memory can reach the SD card unencrypted through swap
-- Date: 2026-12-22 · Sprint/Task: full audit (F-03) · Severity: high · Status: **open, needs the user** (`sudo`, reboot); the gate now reports it
+- Date: 2026-12-22 · Sprint/Task: full audit (F-03) · Severity: high · Status: fixed (setting changed by the user on 2026-12-22)
 - Symptom: `/sys/block/zram0/backing_dev` on the Pi is `/dev/loop0`, which is the file `/var/swap` on the SD card. A system timer writes idle memory pages there 3 hours after boot and then every 24 hours. ISSUE-050 looked only at `/proc/swaps`, saw zram, and concluded "never the card". That was wrong.
 - Root cause: Raspberry Pi OS Trixie sets up zram **with a write-back file** by default. `MemorySwapMax=0` in the service file does not help: this kernel starts with the memory controller off (`cgroup_disable=memory`), so systemd cannot apply it.
 - Risk: raw frames, decrypted templates or the data key in plain text on the card, against A17. In the boot that was checked 0 pages had been written; earlier boots are unknown.
 - Fix / workaround: user step in `docs/todo-for-user.md` (compressed RAM only, no file). Until then do not run eye sessions longer than about 2.5 hours after a boot. New gate line `S5-swap`: it **fails** on the Pi until this is done.
+- Done 2026-12-22 (physical, read after the restart at 21:37): `backing_dev` is `none`, `/var/swap` is gone, the write-back timer is gone, zram is still active (2 GiB, compressed RAM). `S5-swap` is PASS and so is the basic gate (S1–S9) on the Pi. Not known: whether an earlier boot wrote pages to the old file; the free space of the card was not erased.
 - Regression test: `tests/unit/test_sprint_gate.py::test_swap_that_can_reach_the_card_is_found`; the gate on the Pi
 - Evidence: physical (settings read on the Pi, nothing changed)
 

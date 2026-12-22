@@ -47,7 +47,7 @@ nothing else: no module, no recording, no identity check. It would only keep the
 for every other command. Install it when the live path exists (ISSUE-065), or start it by hand
 (step 2, without `enable`) to check the sandbox.
 
-Also change the swap setting first (ISSUE-075, `docs/todo-for-user.md`).
+On a newly installed Pi, change the swap setting first (ISSUE-075, `docs/todo-for-user.md`).
 
 1. Fill the placeholders in `deploy/systemd/iriskey.service` (`<service-user>`,
    `<pi-project-path>`, `<home>`) in a **local copy** (never commit real values).
