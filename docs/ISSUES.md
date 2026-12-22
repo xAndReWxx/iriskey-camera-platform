@@ -20,6 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-089 — The test files filled the memory of the Pi, and the gate failed
+- Date: 2026-12-23 · Sprint/Task: S16, sprint gate on the Pi · Severity: medium (tests only) · Status: fixed
+- Symptom (Pi): from the check `X14-attacks` on, nearly every test failed: `No space left on device`, 58 failed and 68 errors. The SD card had 21 GB free.
+- Root cause: `/tmp` of the Pi is in memory (1.9 GB of the 3.8 GB). Two test files write three drawn recordings each (570 and 780 MB), pytest keeps the files of its last three runs, and the gate starts pytest many times. The new store of drawn eyes adds up to 0.5 GB.
+- Also true before: the first of these test files is older than Sprint 14, so earlier gates on the Pi probably left up to 1.7 GB in memory too. Whether that has to do with the restart in ISSUE-080 is not known.
+- Fix: the recordings are deleted when their test file is done; pytest keeps nothing after a good run; fewer drawings are held by the process; on the Pi the gate removes the drawings when it ends.
+- Regression test: `tests/unit/test_sprint_gate.py::test_a_good_run_leaves_no_test_files_behind`, `::test_only_the_drawings_are_removed`
+- Evidence: Pi (test run, drawn eyes)
+
 ### ISSUE-088 — Two tests of the screen program failed only in a long run
 - Date: 2026-12-23 · Sprint/Task: S16, sprint gate · Severity: low (test only, the program was right) · Status: fixed
 - Symptom: the gate said "2 failed" twice, but every test file passed when it ran alone. The gate did not say which tests failed.

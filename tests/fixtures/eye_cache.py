@@ -5,6 +5,9 @@ them. ``drawn_eye`` keeps each drawing in the system's temp folder, so parallel 
 processes and later runs reuse it. The file name holds a hash of the drawing code and of
 every parameter: a change of either makes a new drawing, never an old one.
 
+The whole set is about 0.5 GB. On the Pi the temp folder is in memory, so the sprint gate
+removes it there when it ends (ISSUE-089).
+
 Synthetic pictures only: nothing here ever holds a real eye.
 """
 
@@ -27,7 +30,7 @@ _CODE = hashlib.sha256(
 ).hexdigest()
 
 
-@functools.lru_cache(maxsize=512)
+@functools.lru_cache(maxsize=64)  # 1.3 MB each; the others come from the file
 def drawn_eye(p: EyeParams) -> np.ndarray:
     """``make_eye(p)[0]``, read-only."""
     name = hashlib.sha256(f"{_CODE} {p!r}".encode()).hexdigest()[:32]

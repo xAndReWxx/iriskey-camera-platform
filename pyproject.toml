@@ -37,6 +37,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
+# /tmp of the Pi is in memory (ISSUE-089): keep nothing after a good run, one run after a bad one.
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "1"
 markers = [
     "hw: needs the Raspberry Pi (and camera where stated); skipped elsewhere",
 ]

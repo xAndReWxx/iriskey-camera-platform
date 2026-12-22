@@ -9,6 +9,7 @@ the stimulus onset is on the same clock. Upper bound only: no real eye, no IR.
 from __future__ import annotations
 
 import dataclasses
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -114,7 +115,8 @@ def setup(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untyped-
         path = rec_dir / name
         _record(path, key, _frames(person, plr))
         recordings[name] = path
-    return Gallery([store]), key, recordings
+    yield Gallery([store]), key, recordings
+    shutil.rmtree(rec_dir)  # 570 MB, and /tmp of the Pi is in memory (ISSUE-089)
 
 
 def _run(setup, name: str, calibration=CAL):  # type: ignore[no-untyped-def]

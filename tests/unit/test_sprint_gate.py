@@ -571,10 +571,48 @@ def test_the_pi_never_runs_tests_at_the_same_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     jobs: list[int] = []
+    removed: list[bool] = []
     for name in [n for n in vars(gate) if n.startswith("check_")]:
         monkeypatch.setattr(gate, name, lambda *a, **k: gate.Result("x", "PASS", ""))
     monkeypatch.setattr(gate, "check_tests", lambda _root, n: jobs.append(n))
     for on_pi in (True, False):
         monkeypatch.setattr(gate, "_is_raspberry_pi", lambda on_pi=on_pi: on_pi)
+        monkeypatch.setattr(gate, "remove_drawn_eyes", lambda on_pi=on_pi: removed.append(on_pi))
         gate.run_gate(tmp_path, None, False, tmp_path, 6)
     assert jobs == [1, 6]
+    assert removed == [True]  # the laptop keeps them for the next run
+
+
+def test_only_the_drawings_are_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gate.tempfile, "gettempdir", lambda: str(tmp_path))
+    gate.remove_drawn_eyes()  # nothing there: no error
+    for name in ("iriskey-drawn-eyes", "somebody-else"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x.bin").write_bytes(b"x")
+    gate.remove_drawn_eyes()
+    assert [p.name for p in tmp_path.iterdir()] == ["somebody-else"]
+
+
+def test_a_good_run_leaves_no_test_files_behind(tmp_path: Path) -> None:
+    """ISSUE-089: pytest kept the files of its last three runs, which filled the memory of
+    the Pi. Uses the settings of this repo."""
+    test = tmp_path / "test_x.py"
+    test.write_text(
+        "def test_x(tmp_path, tmp_path_factory):\n"
+        "    for folder in (tmp_path, tmp_path_factory.mktemp('big')):\n"
+        "        (folder / 'big.bin').write_bytes(b'x')\n",
+        encoding="utf-8",
+    )
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    out = gate.subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        + ["-c", str(ROOT / "pyproject.toml"), "--rootdir", str(tmp_path), str(test)],
+        env={**os.environ, "PYTEST_DEBUG_TEMPROOT": str(temp)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert not list(temp.rglob("big.bin"))

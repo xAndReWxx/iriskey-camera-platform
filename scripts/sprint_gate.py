@@ -1307,6 +1307,12 @@ def sprint_extras(root: Path, sprint: int, jobs: int = 1) -> list[Result]:
     return results
 
 
+def remove_drawn_eyes() -> None:
+    """The drawings of the tests (tests/fixtures/eye_cache.py, about 0.5 GB). On the Pi the temp
+    folder is in memory, which the platform needs (ISSUE-089)."""
+    shutil.rmtree(Path(tempfile.gettempdir()) / "iriskey-drawn-eyes", ignore_errors=True)
+
+
 def run_gate(
     root: Path, sprint: int | None, skip_tests: bool, data_dir: Path, jobs: int = 1
 ) -> list[Result]:
@@ -1330,6 +1336,8 @@ def run_gate(
         results += sprint_extras(root, sprint, jobs)
     if not skip_tests:
         results.append(check_tests(root, jobs))
+    if _is_raspberry_pi():
+        remove_drawn_eyes()
     return results
 
 

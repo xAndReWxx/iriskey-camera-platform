@@ -10,6 +10,7 @@ import io
 import json
 import os
 import random
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -506,7 +507,9 @@ def recordings(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-unt
         with ReplayWriter(folder, width=1536, height=864, fps=30.0, key=place.key) as writer:
             for frame in eye:
                 writer.write(frame)
-    return place, onset
+    yield place, onset
+    for name in ("right", "other", "print"):  # 780 MB, and /tmp of the Pi is in memory
+        shutil.rmtree(place.lock_dir.parent / name)
 
 
 def _cli(place: Place, command: str, name: str, capsys, *extra: str):  # type: ignore[no-untyped-def]
