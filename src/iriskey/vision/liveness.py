@@ -94,7 +94,9 @@ def evaluate(
     if calibration is None:
         return LivenessResult("not_calibrated", ("no_calibration",))
     f = features
-    if not is_finite(f.bpd, f.ca, f.ca_bpd, f.cv, f.coverage, f.lat):
+    # No latency at all is normal for a pupil that did not constrict, and only then.
+    lat = 0.0 if f.lat is None and f.ca_bpd < calibration.ca_bpd_min else f.lat
+    if not is_finite(f.bpd, f.ca, f.ca_bpd, f.cv, f.coverage, lat):
         return LivenessResult("invalid", ("not_finite",))  # NaN must never pass
     if window_ns is None or window_ns[0] >= window_ns[1]:
         return LivenessResult("invalid", ("no_window",))

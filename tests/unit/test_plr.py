@@ -473,3 +473,39 @@ def test_timestamps_must_be_integers_and_the_offset_shifts_the_onset() -> None:
         features([float(t) for t in ts], d, p.onset_ns)
     shifted = features(ts, d, p.onset_ns, onset_offset_ns=50_000_000)
     assert shifted.lat == pytest.approx(truth["lat"] - 0.05, abs=0.03)
+
+
+# --- ISSUE-072: every liveness rule has a test that fails without it ---------------------
+
+GOOD = {"bpd": 5.0, "ca": 1.0, "ca_bpd": 0.2, "lat": 0.25, "cv": 3.0, "t63": 1.0, "coverage": 1.0}
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"coverage": 0.5}, "coverage"),
+        ({"ca": 0.35, "ca_bpd": 0.07}, "no_constriction"),
+        ({"lat": 0.05}, "latency"),  # faster than any eye: a cut or a screen, not a reflex
+        ({"lat": 0.7}, "latency"),
+        ({"cv": 0.4}, "velocity"),
+    ],
+)
+def test_each_liveness_rule_refuses_on_its_own(change: dict, reason: str) -> None:
+    from iriskey.vision.plr import PlrFeatures
+
+    cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/t.md")
+    assert evaluate(PlrFeatures(**GOOD), cal, WINDOW).passed
+    result = evaluate(PlrFeatures(**{**GOOD, **change}), cal, WINDOW)
+    assert result.decision == "not_live" and result.reasons == (reason,)
+
+
+def test_a_pupil_that_does_not_move_at_all_is_not_live() -> None:
+    """A still picture measured without any noise has no latency: that is a refusal with
+    its reason (``no_constriction``), not a technical fault (``invalid``)."""
+    from iriskey.vision.plr import PlrFeatures
+
+    cal = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/reports/t.md")
+    flat = {**GOOD, "ca": 0.0, "ca_bpd": 0.0, "lat": None, "cv": 0.0, "t63": None}
+    result = evaluate(PlrFeatures(**flat), cal, WINDOW)
+    assert result.decision == "not_live"
+    assert result.reasons == ("no_constriction", "latency", "velocity")

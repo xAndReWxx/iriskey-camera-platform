@@ -198,6 +198,27 @@ def test_the_interval_grows_when_the_scores_of_one_person_belong_together() -> N
     assert width(together) > 3 * width(alone)
 
 
+def test_the_interval_grows_when_the_scores_of_one_pair_belong_together() -> None:
+    """The same for impostor scores: many comparisons of one pair are one opinion."""
+    rng = np.random.default_rng(5)
+    people = [f"s{k}" for k in range(8)]
+    genuine = [Comparison(s, s, float(rng.normal(-5.0, 0.1))) for s in people for _ in range(4)]
+    together, alone = [], []
+    for i, a in enumerate(people):
+        for b in people[i + 1 :]:
+            own = float(rng.normal(0.0, 1.5))
+            for j in range(30):
+                score = own + float(rng.normal(0.0, 0.2))
+                together.append(Comparison(a, b, score))
+                alone.append(Comparison(f"{a}-{j}{b}", f"{b}-{j}{a}", score))
+
+    def width(comps: list[Comparison]) -> float:
+        t = bootstrap_ci(comps + genuine, target_fmr=0.3, n_boot=150, seed=1)["threshold"]
+        return t.high - t.low
+
+    assert width(together) > 2 * width(alone)
+
+
 def test_the_fnmr_interval_can_be_asked_for_a_fixed_threshold() -> None:
     comps = _comparisons(20, 6, 2.5, seed=4)
     genuine, _ = split(comps)
