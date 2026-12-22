@@ -1092,6 +1092,10 @@ SPRINT14_EXTRAS = {
             f"{LIVE_TESTS}::test_enrol_then_verify_on_a_running_camera",
         ],
     ),
+    "X14-place": (
+        "the pupil is found in the right place: brows, lashes and shadows are not a pupil",
+        ["tests/unit/test_iris_ring.py"],
+    ),
     "X14-led": (
         "the flash LED stays off until the wiring is confirmed; random flash time",
         [

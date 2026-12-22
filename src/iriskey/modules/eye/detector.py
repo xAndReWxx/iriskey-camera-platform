@@ -24,6 +24,12 @@ Steps (all on the Y plane, numbers out, no pixels kept):
 4. **Robust fit:** ellipse through the accepted edge points, then points farther than
    ``max(1 px, 3 x MAD)`` from it are dropped and the ellipse is fitted again (3 rounds).
 
+5. **Iris check (Sprint 14, ``iris_ring``):** a find counts only if there is an iris around
+   it. On the drawn hard scenes (``scripts/pupil_benchmark.py``) most finds without this
+   check were wrong: eyebrows, dark corners, round shadows (ISSUE-053). If it fails, a
+   lower first threshold is tried (a dark iris had merged with the pupil), then the next
+   place.
+
 ``coverage`` = the share of rays that gave an accepted edge point: low coverage means
 a lid, glints or a partly hidden pupil (P5-T3 flags). Below ``MIN_COVERAGE``, or for a
 flat ellipse (``MIN_AXIS_RATIO``), there is no pupil (e.g. the iris strip under a
@@ -34,11 +40,14 @@ of ``tests/fixtures/synth_eye.py`` is an upper bound, not real performance.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from typing import Literal
 
 import cv2
 import numpy as np
+
+from iriskey.modules.eye.iris_ring import IrisCheck
 
 COARSE = 4  # reduction for the coarse search
 # Darker than the local surround by at least max(MIN_CONTRAST, MIN_RELATIVE_CONTRAST x
@@ -47,19 +56,24 @@ COARSE = 4  # reduction for the coarse search
 MIN_CONTRAST = 10.0
 MIN_RELATIVE_CONTRAST = 0.15
 SCALE_STEP = 1.8  # pupil scales of the coarse search: min_d, x1.8, ... up to max_d
-MAX_CANDIDATES = 3  # places tried per search (stage 2/3 reject false ones)
+MAX_CANDIDATES = 8  # places tried per search (stages 2 to 5 reject false ones)
+PEAKS_PER_SCALE = 3  # a dark spot elsewhere must not hide the pupil at its own scale
 RING_OFFSET = 0.85  # ring boxes at this x scale from the core (core box = 0.7 x scale)
 RAYS = 72
 STEP = 0.25  # px along a ray
 SMOOTH_SIGMA = 1.0
 MIN_EDGE_STEP = 0.1  # of (outside - pupil level), per px (blur spreads the step)
 MAX_LEVEL_STEP = 15.0  # first threshold at most this far above the pupil level
+LEVEL_STEPS = (MAX_LEVEL_STEP, 7.0)  # second try: an iris only a little brighter
 MIN_RAY_CONTRAST = 12.0  # outside - pupil along the rays (dark irises are close)
 INSIDE_PX = 2.0  # the level this far inside an edge must still be pupil-dark
 MAX_OUTSIDE_RISE = 0.5  # reject if outside > median outside + this x (median - pupil)
 MIN_POINTS = 12
 MIN_COVERAGE = 0.35  # fewer accepted rays: not a pupil (e.g. an iris strip under a lid)
 MIN_AXIS_RATIO = 0.45  # minor / major: a pupil is close to round at the rig's angles
+STRETCHED = 0.80  # flatter than this, lashes or a lid may have pulled the ellipse ...
+FULL_COVERAGE = 0.92  # ... unless nearly every ray agrees (an eye that looks sideways)
+VOTE_TOLERANCE = 0.06  # x radius: rays that agree with a circle
 FIT_ROUNDS = 3
 
 
@@ -89,7 +103,9 @@ class FirstEllipse:
     dark_level: float
 
 
-Stage = Literal["no_candidate", "low_contrast", "first_ellipse_failed", "ray_fit_failed", "found"]
+Stage = Literal[
+    "no_candidate", "low_contrast", "first_ellipse_failed", "ray_fit_failed", "no_iris", "found"
+]
 
 
 @dataclass(frozen=True)
@@ -127,8 +143,10 @@ class PupilDetector:
         min_contrast: float = MIN_CONTRAST,
         min_relative_contrast: float = MIN_RELATIVE_CONTRAST,
         roi: tuple[int, int, int, int] | None = None,
+        check_iris: bool = True,
     ) -> None:
-        """``min_contrast`` (grey levels) and ``min_relative_contrast`` (share of the
+        """``check_iris``: False only to compare with the detector before Sprint 14.
+        ``min_contrast`` (grey levels) and ``min_relative_contrast`` (share of the
         surround level): how much darker than its surround a pupil must be. ``roi`` =
         (x0, y0, x1, y1) in frame pixels: the configured eye region searched when no
         ``region`` is given (None = whole frame)."""
@@ -158,6 +176,7 @@ class PupilDetector:
         if self.max_d / scales[-1] > math.sqrt(SCALE_STEP):
             scales.append(self.max_d)
         self._scales = tuple(scales)
+        self._iris = IrisCheck() if check_iris else None
 
     def needed_contrast(self, surround: float) -> float:
         """Grey levels a pupil must be below a surround at this level."""
@@ -215,11 +234,19 @@ class PupilDetector:
                 np.maximum(low1, side, out=tmp)
                 np.minimum(low2, tmp, out=low2)
                 np.minimum(low1, side, out=low1)
-            _, top, _, loc = cv2.minMaxLoc(cv2.subtract(low2, core))
-            c, sur = float(core[loc[1], loc[0]]), float(low2[loc[1], loc[0]])
-            cx = min(sw - 1, (loc[0] + o) * f + f // 2)
-            cy = min(sh - 1, (loc[1] + o) * f + f // 2)
-            found.append((top, cx, cy, c, sur, s))
+            score = cv2.subtract(low2, core)
+            for peak in range(PEAKS_PER_SCALE):
+                _, top, _, loc = cv2.minMaxLoc(score)
+                if peak > 0 and top <= 0:
+                    break
+                c, sur = float(core[loc[1], loc[0]]), float(low2[loc[1], loc[0]])
+                cx = min(sw - 1, (loc[0] + o) * f + f // 2)
+                cy = min(sh - 1, (loc[1] + o) * f + f // 2)
+                found.append((top, cx, cy, c, sur, s))
+                near = max(1, round(sf))  # the next peak is another place
+                score[max(0, loc[1] - near) : loc[1] + near + 1, :][
+                    :, max(0, loc[0] - near) : loc[0] + near + 1
+                ] = 0
         found.sort(key=lambda f: -f[0])
         kept: list[tuple[float, int, int, float, float, float]] = []
         for f in found:
@@ -259,7 +286,7 @@ class PupilDetector:
 
     def first_ellipse(self, y: np.ndarray, cand: Candidate) -> FirstEllipse | None:
         """Stage 2: a first outline around the candidate, or None."""
-        found = self._first(y, (cand.x, cand.y))
+        found = next(self._first(y, (cand.x, cand.y), LEVEL_STEPS[:1]), None)
         return None if found is None else FirstEllipse(*found)
 
     def fit_rays(self, y: np.ndarray, first: FirstEllipse) -> PupilResult | None:
@@ -320,20 +347,38 @@ class PupilDetector:
     def _try(self, y: np.ndarray, cand: Candidate) -> Diagnosis:
         if cand.contrast < self.needed_contrast(cand.surround):
             return Diagnosis("low_contrast", cand, None, None)
-        first = self.first_ellipse(y, cand)
-        if first is None:
-            return Diagnosis("first_ellipse_failed", cand, None, None)
-        result = self.fit_rays(y, first)
-        return Diagnosis("found" if result else "ray_fit_failed", cand, first, result)
+        best = Diagnosis("first_ellipse_failed", cand, None, None)
+        for found in self._first(
+            y, (cand.x, cand.y), LEVEL_STEPS if self._iris else LEVEL_STEPS[:1]
+        ):
+            first = FirstEllipse(*found)
+            # The quick look for an iris (0.1 ms) comes before the ray fit (0.7 ms).
+            if not self._has_iris(y, first.cx, first.cy, first.r):
+                best = Diagnosis("no_iris", cand, first, None)
+                continue
+            result = self.fit_rays(y, first)
+            if result is None:
+                best = Diagnosis("ray_fit_failed", cand, first, None)
+            elif self._has_iris(y, result.cx, result.cy, result.diameter / 2):
+                return Diagnosis("found", cand, first, result)
+            else:
+                best = Diagnosis("no_iris", cand, first, None)
+        return best
 
-    def _first(self, y: np.ndarray, cand: tuple[float, float]) -> tuple | None:
+    def _has_iris(self, y: np.ndarray, cx: float, cy: float, r: float) -> bool:
+        return self._iris is None or self._iris.iris_around(y, cx, cy, r) is not None
+
+    def _first(
+        self, y: np.ndarray, cand: tuple[float, float], steps: tuple[float, ...]
+    ) -> Iterator[tuple[float, float, float, float, float]]:
+        """One outline for each threshold that gives one; the picture is smoothed once."""
         h, w = y.shape
         half = int(self.max_d * 0.8)
         x0, y0 = max(0, int(cand[0]) - half), max(0, int(cand[1]) - half)
         x1, y1 = min(w, int(cand[0]) + half + 1), min(h, int(cand[1]) + half + 1)
         roi = y[y0:y1, x0:x1]
         if roi.size == 0:
-            return None
+            return
         smooth = cv2.GaussianBlur(roi, (5, 5), 0)
         cx, cy = int(cand[0]) - x0, int(cand[1]) - y0
         r0 = max(1, int(self.min_d / 4))
@@ -342,25 +387,39 @@ class PupilDetector:
         )
         around = float(np.median(smooth[::4, ::4]))  # a sample is enough for a level
         if around - pupil < self.needed_contrast(around):
-            return None
-        # Just above the pupil: a dark iris must not merge with the pupil.
-        level = pupil + min(0.4 * (around - pupil), MAX_LEVEL_STEP)
+            return
+        last = math.inf
+        for step in steps:
+            # Just above the pupil: a dark iris must not merge with the pupil.
+            level = pupil + min(0.4 * (around - pupil), step)
+            if level >= last:
+                continue  # the same threshold again
+            last = level
+            outline = self._outline(smooth, cx, cy, level)
+            if outline is not None:
+                ex, ey, r = outline
+                yield ex + x0, ey + y0, r, pupil, level
+
+    def _outline(
+        self, smooth: np.ndarray, cx: int, cy: int, level: float
+    ) -> tuple[float, float, float] | None:
+        """Centre and mean radius of the dark component at (cx, cy), or None."""
         _, mask = cv2.threshold(smooth, level, 255, cv2.THRESH_BINARY_INV)
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-        n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+        _, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         label = labels[min(cy, labels.shape[0] - 1), min(cx, labels.shape[1] - 1)]
         if label == 0:
             return None
-        area = stats[label, cv2.CC_STAT_AREA]
+        left, top, width, height, area = (int(v) for v in stats[label])
         if not (math.pi / 4 * self.min_d**2 * 0.5 <= area <= math.pi / 4 * self.max_d**2):
             return None
-        blob = (labels == label).astype(np.uint8)
+        blob = (labels[top : top + height, left : left + width] == label).astype(np.uint8)
         contours, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
         contour = max(contours, key=len)
         if len(contour) < 5:
             return None
         (ex, ey), (a, b), _ = cv2.fitEllipse(contour)
-        return ex + x0, ey + y0, (a + b) / 4, pupil, level
+        return ex + left, ey + top, (a + b) / 4
 
     # --- 3. + 4. sub-pixel edge and robust fit ------------------------------------------
 
@@ -386,7 +445,11 @@ class PupilDetector:
             raise ValueError("max_candidates must be an int >= 1")
         if hint is not None:
             found = self._from_hint(y, hint)
-            if found is not None and self._in_roi(found):
+            if (
+                found is not None
+                and self._in_roi(found)
+                and self._has_iris(y, found.cx, found.cy, found.diameter / 2)
+            ):
                 return found
         return self._search(y, region, max_candidates).result
 
@@ -482,7 +545,19 @@ class PupilDetector:
                 break
             keep = new_keep
         assert ellipse is not None  # noqa: S101 - FIT_ROUNDS >= 1
+        if keep.sum() < MIN_POINTS:
+            return None  # the last round threw most points out
         (ex, ey), (a, b), ang = ellipse
+        clean = keep.sum() >= FULL_COVERAGE * RAYS
+        if min(a, b) < STRETCHED * max(a, b) and not clean and self._iris is not None:
+            voted = _circle_vote(px, py, ok)
+            if voted is None:
+                return None
+            keep = voted
+            ellipse = cv2.fitEllipse(np.stack([px[keep], py[keep]], axis=1))
+            (ex, ey), (a, b), ang = ellipse
+            if min(a, b) < STRETCHED * max(a, b):
+                return None
         if not all(math.isfinite(v) for v in (ex, ey, a, b, ang)):
             return None
         if not (self.min_d <= (a + b) / 2 <= self.max_d):
@@ -507,6 +582,36 @@ class PupilDetector:
             edge_blur_px=round(edge_blur, 2),
             contrast=round(contrast, 1),
         )
+
+
+def _circle_vote(px: np.ndarray, py: np.ndarray, ok: np.ndarray) -> np.ndarray | None:
+    """The rays that agree with the circle most rays agree with (fixed triples of rays,
+    no random numbers), or None. A pupil is nearly round; a lash is not on its circle."""
+    i = np.flatnonzero(ok)
+    n = len(i)
+    if n < MIN_POINTS:
+        return None
+    first = np.arange(n)
+    triples = [(first, (first + n // k) % n, (first + 2 * n // k) % n) for k in (3, 4, 6)]
+    a, b, c = (i[np.concatenate(t)] for t in zip(*triples, strict=True))
+    bx, by, cx, cy = px[b] - px[a], py[b] - py[a], px[c] - px[a], py[c] - py[a]
+    d = 2.0 * (bx * cy - by * cx)
+    good = np.abs(d) > 1e-3
+    if not good.any():
+        return None
+    a, bx, by, cx, cy, d = (v[good] for v in (a, bx, by, cx, cy, d))
+    b2, c2 = bx * bx + by * by, cx * cx + cy * cy
+    ux, uy = (cy * b2 - by * c2) / d, (bx * c2 - cx * b2) / d
+    r = np.hypot(ux, uy)
+    x, y = px[a] + ux, py[a] + uy
+    away = np.abs(np.hypot(px[i][None, :] - x[:, None], py[i][None, :] - y[:, None]) - r[:, None])
+    agree = away <= np.maximum(1.5, VOTE_TOLERANCE * r)[:, None]
+    best = agree[int(np.argmax(agree.sum(axis=1)))]
+    if best.sum() < MIN_POINTS:
+        return None
+    keep = np.zeros_like(ok)
+    keep[i[best]] = True
+    return keep
 
 
 def _residuals(ellipse: tuple, px: np.ndarray, py: np.ndarray) -> np.ndarray:

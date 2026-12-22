@@ -84,7 +84,7 @@ def make_tracker(
 class EyePipeline(VisionModule):
     manifest = ModuleManifest(
         name="eye",
-        version="0.2",  # Sprint 7 follow-up: eye-region search, relative contrast (A21)
+        version="0.3",  # Sprint 14: a pupil needs an iris around it (A37)
         emits={
             "pupil_found": frozenset({"frame_index", "diameter_mm"}),
             "pupil_lost": frozenset({"frame_index"}),

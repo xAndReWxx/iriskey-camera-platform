@@ -224,7 +224,11 @@ def test_a_configured_roi_ignores_a_dark_spot_outside_it() -> None:
     det = PupilDetector(roi=(800, 200, 1400, 700))
     r = det.detect(img)
     assert r is not None and abs(r.cx - 1100.0) < 1.0
-    assert PupilDetector(roi=(0, 0, 600, 864)).detect(img).cx < 600  # type: ignore[union-attr]
+    # Without the iris check (the detector before Sprint 14) the disc was "a pupil".
+    before = PupilDetector(roi=(0, 0, 600, 864), check_iris=False).detect(img)
+    assert before is not None and before.cx < 600
+    d = PupilDetector(roi=(0, 0, 600, 864)).diagnose(img)
+    assert d.result is None and d.stage == "no_iris"
 
 
 def test_the_contrast_rule_is_relative_to_the_surround() -> None:
