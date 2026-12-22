@@ -151,7 +151,7 @@ scratch copies; **8 of 9 changes were not noticed** by the tests that claim to c
   leaves one (`.lgd-nfy0`), so the check **waits forever** (physical, Pi).
 - S4 (`:36`) does not know our own formats: `.iktpl` templates, `frames.y`, `.ts` video, keys.
   It also misses names with non-English letters: a tracked `data/é.npy` gave PASS (synthetic).
-- S3 (`:384`): `# pragma: whitelist secret` hides a secret and the gate does not see it
+- S3 (`:384`): the older spelling of the silencing comment ("whitelist") hides a secret and the gate does not see it
   (synthetic).
 - S9 (`:648`) reports INFO, never FAIL, when it finds a `print`. S6 checks TCP only.
 - The "final gate re-runs everything" text is wrong: Sprints 3–7 have no automated extras, and

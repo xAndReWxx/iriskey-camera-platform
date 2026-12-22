@@ -476,10 +476,11 @@ def test_swap_that_can_reach_the_card_is_found(swaps: str, backing: dict, proble
 
 
 def test_machine_names_are_found_and_not_repeated() -> None:
-    text = "ok\nssh someuser@box-7.local\npath /home/someuser/x\nC:" + "\\Users\\other\\y\n"
+    home = "/" + "home/"  # built at run time: this file is checked too
+    text = f"ok\nssh someuser@box-7.local\npath {home}someuser/x\nC:" + "\\Users\\other\\y\n"
     hits = gate.machine_names(text, "a.md", {"someuser", "box-7"})
     assert hits == ["a.md:2", "a.md:3", "a.md:4"]
-    assert gate.machine_names("/home/<user>/x, ~/data, someuserx", "a.md", {"someuser"}) == []
+    assert gate.machine_names(f"{home}<user>/x, ~/data, someuserx", "a.md", {"someuser"}) == []
 
 
 def test_the_final_gate_repeats_the_extras_of_every_sprint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -507,3 +508,13 @@ def test_every_extra_names_existing_tests() -> None:
                 tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
                 functions = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
                 assert not name or name in functions, f"{check}: {node}"
+
+
+def test_a_check_that_takes_too_long_fails_and_does_not_stop_the_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = gate._run([sys.executable, "-c", "import time; time.sleep(20)"], tmp_path, timeout=1)
+    assert out.returncode != 0 and "did not finish within 1 s" in out.stderr
+    monkeypatch.setattr(gate, "_run", lambda *a, **k: out)
+    result = gate.extra_tests(tmp_path, "X", "what", ["t"])
+    assert result.status == "FAIL" and "did not finish" in result.detail

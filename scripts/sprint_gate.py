@@ -84,9 +84,12 @@ def _tool(name: str) -> str | None:
 
 def _run(args: list[str], cwd: Path, timeout: int = 600) -> subprocess.CompletedProcess[str]:
     # Executables are resolved by _tool/shutil.which; arguments are fixed by this script.
-    return subprocess.run(  # noqa: S603
-        args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
-    )
+    try:
+        return subprocess.run(  # noqa: S603
+            args, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except subprocess.TimeoutExpired:  # one slow check fails; the others still run
+        return subprocess.CompletedProcess(args, 124, "", f"did not finish within {timeout} s")
 
 
 def _git_files(root: Path, *extra: str) -> list[str]:

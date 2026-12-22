@@ -139,13 +139,14 @@ def make_eye(p: EyeParams) -> tuple[np.ndarray, EyeTruth]:
         iris = dist <= r
         if p.iris_pattern is None:
             texture = rng.normal(0, 1, (bh * SS // 8 + 2, bw * SS // 8 + 2)).astype(np.float32)
-            texture = cv2.resize(texture, (bw * SS, bh * SS), interpolation=cv2.INTER_CUBIC)
+            texture = cv2.resize(texture, (bw * SS, bh * SS), interpolation=cv2.INTER_CUBIC)[iris]
         else:
             pr = (p.pupil_axes[0] + p.pupil_axes[1]) / 4
-            rho = (np.hypot(xx - pcx, yy - pcy) - pr) / max(1e-6, r - pr)
-            theta = np.arctan2(yy - pcy, xx - pcx) - math.radians(p.iris_rotation)
+            dx, dy = xx[iris] - pcx, yy[iris] - pcy  # only the iris: the rest is not used
+            rho = (np.hypot(dx, dy) - pr) / max(1e-6, r - pr)
+            theta = np.arctan2(dy, dx) - math.radians(p.iris_rotation)
             texture = polar_pattern(p.iris_pattern, rho, theta)
-        box[iris] = p.iris_level + p.iris_texture * texture[iris]
+        box[iris] = p.iris_level + p.iris_texture * texture
         t = math.radians(p.pupil_angle)
         u = (xx - pcx) * math.cos(t) + (yy - pcy) * math.sin(t)
         v = -(xx - pcx) * math.sin(t) + (yy - pcy) * math.cos(t)
