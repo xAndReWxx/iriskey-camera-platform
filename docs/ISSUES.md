@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-081 — Old infrared trial videos show the eyes of other people
+- Date: 2026-12-22 · Sprint/Task: S14-T1 · Severity: high (privacy, ethics) · Status: open (user decision)
+- Symptom: the user confirmed that the 17 trial videos from 2026-12-15 in `~/iriskey-data/ir-test` on the Pi show the user **and other people**. They were recorded before the ethics approval (P6-T4) and before the exposure calculation (D3), and the files are not encrypted (made before A17).
+- What was done: nobody opened them in this sprint. S14-T1 waits for the names of the files that show only the user.
+- Next (user): name the files with only the user's own eye; delete the others, unless there is written consent and the supervisor agrees to keep them.
+- Regression test: n/a (data handling).
+- Evidence: user statement; file list only.
+
 ### ISSUE-080 — The Pi restarted by itself during the last test run
 - Date: 2026-12-22 · Sprint/Task: full audit, final gate run · Severity: medium · Status: open (cause not known)
 - Symptom (physical): the SSH connection dropped and the Pi started again at about 08:07, while the gate ran on it. The tests without camera had already passed; the gate and its log were lost.
@@ -31,6 +39,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Most likely (inference, not proven): a short loss of power at the socket, the power strip, the USB-C plug or the supply. A freeze is less likely: as far as I know a software restart and the hardware watchdog use the same reset circuit, so a watchdog restart should look like `1020`. Heat alone is less likely: according to the Raspberry Pi documentation the firmware slows the processor between 80 and 85 °C to protect it.
 - Damage: none found. All 8 sealed files of `s001` were read to the end and are intact, the project checkout is clean, no card errors in the kernel log.
 - Next: the log is kept over a restart now (`Storage=persistent`, set by the user). After any unexpected restart read `vcgencmd get_rsts` and the end of the log with `journalctl -b -1`. The user checks the socket and the plug, and adds a heat sink or a fan before the 24 h run. Until this is solved, run at most two heavy test processes at once on the Pi.
+- **New possible cause (2026-12-22, inference, not proven):** the user feeds the two 3 W infrared boards from the 5 V pin of the Pi. The seller states up to 2 A for each board, together more than the supply can give, and the boards switch on by themselves in the dark (ISSUE-036). If they were connected at 08:07, they can have pulled the voltage down. To check: were they connected that morning?
 - Regression test: none (hardware)
 
 ### ISSUE-079 — Two tests failed on a busy Pi: a lost signal in a test child, and event order
@@ -417,6 +426,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Root cause: (1) `rpicam-vid` encoded at its default 200 kb/s (shown in its log); (2) focus not checked at the real distance. (3) Safety: the 3W 850 nm IR boards have a light sensor that switches the IR on when it is dark, and a face close to the camera shades the sensor. So "room lights on" does **not** mean "IR off".
 - Update 2026-12-15 (video review): `data/ir-test/object-ir-v3.mp4`, named as an object recording, shows a human eye lit by the IR boards. (1) Possible IR exposure of a human eye before P6-T1 (D3); user informed. (2) A file name does not tell whether a recording is biometric: one frame was shown to the AI assistant because it was selected by name (`object-*`); the extracted frame was deleted. Rule from now: treat every trial recording as biometric (numbers-only analysis) unless the user confirms there is no person in it.
 - Fix / workaround: record with `--bitrate 15000000` or more, `--saturation 0` on the NoIR sensor, `--shutter 8000` against motion blur; best frames then reach Laplacian variance about 50 and an iris of about 170–230 px at 10–15 cm. Remaining blur comes from head movement: needs a fixed rig. For any test without IR, physically disconnect the IR boards (power off first). D3 still applies; the ICNIRP check (P6-T1) needs the board's datasheet.
+- Update 2026-12-22 (S8-T5 to S8-T7): the boards run from the 5 V pin of the Pi. The seller gives no light output, so no safe distance can be calculated. `docs/safety/ir-exposure.md` now has the ICNIRP limits checked against the original text, the target of 10 W/m² at the closest eye position, how to stop the automatic switching, and the circuit with a time limit in hardware. Still open: the measurement or other LEDs, the hardware, the approval.
 - Regression test: n/a: manual hardware trial.
 - Evidence: physical camera.
 
