@@ -45,10 +45,9 @@ from iriskey.camera.source import (
     SourceStoppedError,
 )
 from iriskey.core.bus import BusClosedError, FrameBus
-from iriskey.core.frame import Frame
+from iriskey.core.frame import GAP_FACTOR, Frame
 
 T = TypeVar("T")
-GAP_FACTOR = 1.5  # an interval over 1.5 frame periods counts as a sensor gap
 
 
 def _undo(done: Future[Any], undo: Callable[[Any], None]) -> None:

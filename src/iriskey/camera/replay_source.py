@@ -17,8 +17,8 @@ checked as strictly as without it.
 
 **Sealed recordings (S7-T1):** files written with a data key are decrypted on the fly
 with ``key`` (``core.sealed``); every byte is authenticated before it is used, so a
-changed, swapped or cut-off record is a ReplayFormatError. Plain recordings still read
-with or without a key.
+changed, swapped or cut-off record is a ReplayFormatError. With a key a plain recording is
+refused; without a key only plain recordings can be read.
 """
 
 from __future__ import annotations

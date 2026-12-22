@@ -480,23 +480,24 @@ class Picamera2Source(CameraSource):
             self._pending = None
             return request
 
-    def _take(self, request: Any) -> tuple[np.ndarray, dict[str, Any]]:
-        """Copy the Y plane and metadata out of the request, then release it."""
+    def _take(
+        self, request: Any, size: CameraProfile, what: str
+    ) -> tuple[np.ndarray, dict[str, Any]]:
+        """Copy the Y plane (``size``) and metadata out of the request, then release it."""
         error: SourceFailedError | None = None
         try:
             array = request.make_array("main")
             metadata = request.get_metadata()
-            h, w = self._profile.height, self._profile.width
             # One owned, contiguous copy (make_array also copies; see ISSUE-016, P2-T1).
-            y_plane = np.array(array[:h, :w], dtype=np.uint8, copy=True)
+            y_plane = np.array(array[: size.height, : size.width], dtype=np.uint8, copy=True)
         except Exception as exc:
-            error = SourceFailedError(f"reading the frame failed: {exc}")
+            error = SourceFailedError(f"reading the {what} failed: {exc}")
             error.__cause__ = exc
         try:
             request.release()
         except Exception as exc:
             if error is None:  # never hide the first error
-                error = SourceFailedError(f"releasing the frame failed: {exc}")
+                error = SourceFailedError(f"releasing the {what} failed: {exc}")
                 error.__cause__ = exc
         if error is not None:
             if self._stopped.is_set():
@@ -510,7 +511,7 @@ class Picamera2Source(CameraSource):
         try:
             camera = self._enter_busy()
             request = self._wait_for_request(camera, timeout)
-            y_plane, metadata = self._take(request)
+            y_plane, metadata = self._take(request, self._profile, "frame")
         finally:
             self._leave_busy()
         missing = [key for key in REQUIRED_METADATA if key not in metadata]
@@ -607,7 +608,7 @@ class Picamera2Source(CameraSource):
     def capture_still(self, timeout: float) -> Frame:
         if not self._running:
             raise SourceNotStartedError("call start() before capture_still()")
-        if self._still_config is None:
+        if self._still_config is None or self._still_profile is None:
             raise CapabilityError("no still_profile was given: stills are not configured")
         if self._encoders:
             raise CapabilityError("stop the video before taking a still")
@@ -625,7 +626,7 @@ class Picamera2Source(CameraSource):
             except Exception as exc:
                 raise SourceFailedError(f"still capture failed: {exc}") from exc
             request = self._wait_for_job(camera, job, timeout)
-            pixels, meta = self._take_still(request)
+            pixels, meta = self._take(request, self._still_profile, "still")
         finally:
             self._leave_busy()
         if "SensorTimestamp" not in meta:
@@ -658,24 +659,3 @@ class Picamera2Source(CameraSource):
                 if self._stopped.is_set():
                     raise SourceStoppedError("camera closed by stop()") from exc
                 raise SourceFailedError(f"still capture failed: {exc}") from exc
-
-    def _take_still(self, request: Any) -> tuple[np.ndarray, dict[str, Any]]:
-        assert self._still_profile is not None  # noqa: S101 - checked by capture_still
-        error: SourceFailedError | None = None
-        try:
-            array = request.make_array("main")
-            meta = request.get_metadata()
-            h, w = self._still_profile.height, self._still_profile.width
-            y_plane = np.array(array[:h, :w], dtype=np.uint8, copy=True)
-        except Exception as exc:
-            error = SourceFailedError(f"reading the still failed: {exc}")
-            error.__cause__ = exc
-        try:
-            request.release()
-        except Exception as exc:
-            if error is None:
-                error = SourceFailedError(f"releasing the still failed: {exc}")
-                error.__cause__ = exc
-        if error is not None:
-            raise error
-        return y_plane, meta

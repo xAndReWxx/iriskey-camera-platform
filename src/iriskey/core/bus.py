@@ -8,12 +8,12 @@ bounded queue. ``publish()`` never blocks and never waits for a consumer:
 - ``fifo``: queue of ``maxsize`` frames and at most ``max_bytes`` of pixels (1536x864
   is ~1.3 MB a frame); when it is full the *new* frame is dropped (the queue keeps an
   unbroken run of older frames). For the recorder and the PLR curve, which should not
-  lose frames: every drop is counted and reported through ``on_drop``.
+  lose frames: every drop is counted (``stats()``) and reported through ``on_drop``.
 
-``on_drop`` gets a small DroppedFrame record (never the pixels). The capture loop
-should turn ``fifo`` drops into a rate-limited ``frames_dropped`` event (plan 7.3);
-``latest`` drops are normal. Bus drops are separate from sensor drops, which are found
-from ``sensor_ts_ns`` gaps (plan 7.2).
+``on_drop`` gets a small DroppedFrame record (never the pixels). The app does not use it:
+the results of the recorder and of the module runners carry the counts (``recorder_drops``,
+``bus_dropped``). ``latest`` drops are normal. Bus drops are separate from sensor drops,
+which are found from ``sensor_ts_ns`` gaps (plan 7.2).
 
 Frames are immutable, so every subscriber gets the same Frame object (no copy).
 A queued Frame owns its pixels (Picamera2Source copies the Y plane out of the camera

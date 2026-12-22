@@ -24,6 +24,11 @@ NATIVE_CRASHES = frozenset({134, 135, 139})
 RESTART_CODES = frozenset({EXIT_CAMERA_ERROR}) | NATIVE_CRASHES
 
 
+def from_system_exit(exc: SystemExit) -> int:
+    """The code of a ``SystemExit`` (128+n from the signal handlers); 1 if it has none."""
+    return exc.code if isinstance(exc.code, int) else EXIT_INTERNAL
+
+
 def from_wait_status(code: int) -> int:
     """``Popen.wait()`` returns -n for a child killed by signal n: report 128+n."""
     return 128 - code if code < 0 else code

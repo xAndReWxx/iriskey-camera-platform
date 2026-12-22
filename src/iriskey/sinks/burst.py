@@ -26,6 +26,7 @@ from pathlib import Path
 
 from iriskey.camera.source import SourceInfo
 from iriskey.core.bus import FrameBus, Subscription
+from iriskey.core.frame import GAP_FACTOR
 from iriskey.core.recording import ReplayWriter, error_text
 from iriskey.sinks.datadir import DataDir
 
@@ -33,7 +34,6 @@ DEFAULT_MAX_SECONDS = 5.0  # D16
 DEFAULT_MAX_RAM = 1024**3  # bytes; Pi 4 has 4 GB
 INDEX_BYTES_PER_FRAME = 2048  # generous estimate of one metadata line
 SIZING_MARGIN = 1.1  # frames planned above seconds * fps
-GAP_FACTOR = 1.5
 SYNC_EVERY = 16 * 1024 * 1024  # keep the kernel's dirty cache small (ISSUE-023)
 
 

@@ -9,6 +9,8 @@ from typing import Any
 
 import numpy as np
 
+GAP_FACTOR = 1.5  # an interval over 1.5 frame periods counts as a sensor gap (ISSUE-015)
+
 
 def _freeze(value: Any) -> Any:
     """Deep read-only copy: lists/tuples -> tuples (namedtuples keep their type),

@@ -48,12 +48,9 @@ from iriskey.app.exit_codes import (
     EXIT_OK,
     EXIT_SIGINT,
     EXIT_STORAGE,
+    from_system_exit,
 )
-from iriskey.camera.capabilities import (
-    CapabilityIOError,
-    EncoderCapable,
-    StillCapable,
-)
+from iriskey.camera.capabilities import EncoderCapable, StillCapable
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import (
     CameraBusyError,
@@ -83,10 +80,6 @@ KEY_HINT = "create it with 'python -m iriskey init-keys'"
 STORAGE_STOPS = frozenset({"disk_space", "write_error"})
 BURST_WRITE_TIMEOUT = 120.0  # a 5 s burst needs ~8 s on the SD card
 HANG_ALLOWANCE_S = 15.0  # over stall_timeout_s: a still or encoder start may take ~11 s
-
-
-def _exit_code(exc: SystemExit) -> int:
-    return exc.code if isinstance(exc.code, int) else EXIT_INTERNAL
 
 
 class SimulatedCameraLoss(SourceFailedError):
@@ -283,8 +276,6 @@ class Runner:
                 fps=info.fps,
             )
             code = self._work(manager, data, request)
-        except CapabilityIOError as exc:  # an output file failed: storage, not the camera
-            code = self._storage(manager, exc)
         except (SourceError, TimeoutError) as exc:  # before OSError: TimeoutError is one
             if manager.error is None:
                 # e.g. an encoder that failed or a still that never came back.
@@ -297,7 +288,7 @@ class Runner:
             code = EXIT_INTERNAL
         except (KeyboardInterrupt, SystemExit) as exc:  # a signal (owned_camera's handler)
             stopped_by_signal = exc
-            code = EXIT_SIGINT if isinstance(exc, KeyboardInterrupt) else _exit_code(exc)
+            code = EXIT_SIGINT if isinstance(exc, KeyboardInterrupt) else from_system_exit(exc)
         finally:
             begin_cleanup()  # a signal now waits until the camera is closed
             try:

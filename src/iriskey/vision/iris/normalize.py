@@ -1,9 +1,9 @@
 """P7-T3: Daugman rubber-sheet normalisation and the noise mask.
 
 Every point of the iris ring is mapped to a fixed ``RADIAL`` x ``ANGULAR`` strip:
-row ρ (0 = pupil edge, 1 = iris edge), column θ (0..2π, counter-clockwise in image
-coordinates starting at +x). A point is ``(1 - ρ) P(θ) + ρ I(θ)`` with P and I on the
-pupil and iris circles (they need not share a centre), sampled bilinearly.
+row ρ (0 = pupil edge, 1 = iris edge), column θ (0..2π, starting at +x and turning
+towards +y: clockwise on the screen, because y grows downwards). A point is
+``(1 - ρ) P(θ) + ρ I(θ)`` with P and I on the pupil and iris circles (they need not share a centre), sampled bilinearly.
 
 Dimensions (A24, provisional): ``ANGULAR = 256``: at the rig's iris of ~166 px (eye-60,
 12.5 cm, P2-T3) the iris edge is ~520 px around, so 2 px per sample; the pupil edge is

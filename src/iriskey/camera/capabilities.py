@@ -27,11 +27,6 @@ class CapabilityError(SourceError):
     video is recording). The camera itself is fine."""
 
 
-class CapabilityIOError(CapabilityError):
-    """A capability's output file failed (e.g. disk full, writer fell behind). The camera
-    itself is fine; the file may be incomplete."""
-
-
 @dataclass(frozen=True)
 class EncoderSettings:
     """Hardware H.264 settings.

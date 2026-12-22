@@ -44,7 +44,13 @@ from typing import Any
 
 from iriskey import __version__
 from iriskey.app.config import DEFAULT_CONFIG, AppConfig, ConfigError, load_config
-from iriskey.app.exit_codes import EXIT_INTERNAL, EXIT_OK, EXIT_SIGINT, EXIT_USAGE
+from iriskey.app.exit_codes import (
+    EXIT_INTERNAL,
+    EXIT_OK,
+    EXIT_SIGINT,
+    EXIT_USAGE,
+    from_system_exit,
+)
 from iriskey.app.runner import Runner, RunRequest, UsageError
 from iriskey.app.supervisor import ATTEMPT_ENV, SUPERVISOR_ENV, supervise
 from iriskey.camera.ownership import (
@@ -305,7 +311,7 @@ def _session(args: argparse.Namespace, config: AppConfig, events: EventWriter) -
         return EXIT_SIGINT
     except SystemExit as exc:  # SIGTERM/SIGHUP from owned_camera, after the camera closed
         _close_failure(exc, events)
-        events.emit("process_stopped", reason="signal", exit_code=_code(exc))
+        events.emit("process_stopped", reason="signal", exit_code=from_system_exit(exc))
         raise
 
 
@@ -314,10 +320,6 @@ def _close_failure(exc: BaseException, events: EventWriter) -> None:
     cause = exc.__context__
     if isinstance(cause, CameraCloseError):
         events.emit("camera_error", reason="close_failed", error=error_text(cause))
-
-
-def _code(exc: SystemExit) -> int:
-    return exc.code if isinstance(exc.code, int) else 1
 
 
 def _signed_writer(events: EventWriter, config: AppConfig) -> EventWriter:
