@@ -1,4 +1,4 @@
-# IrisKey Camera Platform — Sprint Plan (v0.3)
+# IrisKey Camera Platform — Sprint Plan (v0.4)
 
 Compact working plan. Full per-task detail (goal, files, tests, risks) lives in
 [`reference/plan-detailed.md`](reference/plan-detailed.md); look up a task by its ID.
@@ -12,6 +12,8 @@ Compact working plan. Full per-task detail (goal, files, tests, risks) lives in
    - baseline security test S1–S9 (below) + the sprint's extra security checks;
    - read-only `code-reviewer` agent pass;
    - report at `docs/reports/sprint-<n>.md`: what ran, pass/fail, evidence type (**synthetic / replay / physical camera**), open findings with severity.
+   - from Sprint 14 on: run the full gate once at the end of the sprint; merge into `main` only when it passes on the laptop **and** the Pi;
+   - every result is labelled **synthetic / public data / replay / physical camera**.
    - Gate **fails** on: any failing test, any open High/Critical finding, any biometric data outside `data/`.
 4. **Never without explicit approval:** `sudo`/`apt`/system changes, disk formatting, IR on a human eye, biometric data leaving the Pi.
 5. **Decisions** are recorded in [`DECISIONS.md`](DECISIONS.md). Ask the user when a requirement is unclear; do not guess.
@@ -37,6 +39,10 @@ Automated by `scripts/sprint_gate.sh` (built in Sprint 0).
 ## Sprints
 
 **HW key:** 💻 laptop · 🍓 Pi · 📷 Pi + camera · 💡 visible LED circuit · 🔴 IR (Sprint 8+)
+
+**Goal of Sprints 8 and 14–17 (user, 2026-12-22):** the user puts an eye in front of the camera, the
+system recognises it and sends a **signed** signal, and a separate program shows the result on the
+screen. Later that program opens a door; the platform itself never does (D5).
 
 ### Sprint 0 — Setup
 | ID | Task | Done when | HW |
@@ -178,6 +184,47 @@ Gate extras: HMAC-signed events; consumer rejects duplicate/stale events; networ
 
 Final gate: re-run all earlier security checks; systemd sandboxing verified with `systemd-analyze security`; threat model `docs/security/threat-model.md`; full-codebase review.
 
+### Sprint 8, second part — finish the IR safety work (open since 2026-12-22)
+The software half is done and approved. This part closes P6-T1 and P6-T2.
+
+| ID | Task | Done when | HW |
+|---|---|---|---|
+| S8-T5 | Facts from the user: board model or link, how it is powered, closest eye distance | written in `safety/ir-exposure.md`, section 1 and 2 | — |
+| S8-T6 | Exposure calculation: **both boards together, worst case**, cornea/lens and retina, ICNIRP 2013 | smallest distance, longest time per recording and per day; or a list of what to measure or buy | 💻 |
+| S8-T7 | Stop the boards from switching on by themselves (light sensor, ISSUE-036); time limit **in hardware** (ISSUE-059) | circuit and test steps written; user builds and tests it with a visible LED | 💡 |
+| S8-T8 | Approval | **only the user and the supervisor** approve; the AI never sets the status line | — |
+
+Gate extras: as Sprint 8. No IR on any human eye before S8-T8.
+
+### Sprint 14 — Algorithms and live path (runs beside Sprint 8, no new light on an eye)
+| ID | Task | Done when | HW |
+|---|---|---|---|
+| S14-T1 | Old infrared trial videos on the Pi (`ir-test`): is the pupil/iris found in the **right place**? Only the user's own eye, after the user says whose eye it is; numbers only leave the Pi | position and size error against an independent check, with n | 🍓 |
+| S14-T2 | Pupil detector (A21), iris edge and masks improved on that measure | fewer wrong finds, same or better on synthetic; A21 chosen again | 💻🍓 |
+| S14-T3 | Public infrared iris pictures, **if** the user puts them in `data/public/` | same-eye and different-eye distances, EER, number of people | 💻 |
+| S14-T4 | Focus, exposure and pixels per mm under IR with a **printed** eye | IR focus table, measured px/mm | 📷🔴 |
+| S14-T5 | `iriskey enrol --subject <code>` and `iriskey verify --subject <code>`: one camera owner, manual exposure, sharpest frames, feedback (closer, further, hold still), flash at a random time, limit on tries; threshold and liveness calibration from files | works end to end on replay; `no_decision` when a file is missing | 💻🍓 |
+
+Gate extras: `verify` can never give a match without both files (or `--demo`, Sprint 16); no distance,
+score or liveness value in events or on the screen; try limit survives a restart.
+
+### Sprint 15 — 🔴 The user's own eye (only after the user says that S8-T8 is approved)
+| ID | Task | Done when | HW |
+|---|---|---|---|
+| S15-T1 | Guided infrared recording, day 1 and day 2, inside the approved time and distance | sealed on the Pi, time counted per day | 📷🔴 |
+| S15-T2 | Tune on day 1, test on day 2 | the two days are never mixed | 🍓 |
+| S15-T3 | Save the iris code; report how often the user is accepted | rate with n and confidence interval | 🍓 |
+
+### Sprint 16 — Signal on the screen
+| ID | Task | Done when | HW |
+|---|---|---|---|
+| S16-T1 | Separate program in `examples/` that imports nothing from `iriskey`: checks signature, time and its own `attempt_id`, then shows a large MATCH, NO MATCH or NO DECISION | works on replayed frames; forged, old, repeated and foreign events are refused | 💻🍓 |
+| S16-T2 | `--demo`: without enough tested people a match needs this option, and the screen says DEMO | no way to get a match without it | 💻 |
+| S16-T3 | (later) door relay in the same program | only after the screen version is approved | — |
+
+### Sprint 17 — Other people (later, after ethics approval)
+About 30 people, each on at least two days, to set the real match limit (P7-T7, A2).
+
 ---
 
 ## Dependencies
@@ -185,4 +232,7 @@ Final gate: re-run all earlier security checks; systemd sandboxing verified with
 ```
 S0 → S1 → S2 → S3 (Milestone 1) → S4 (G1) → S5 → S6 → S7 → S8 (IR) → S9 → S10 ┐
                                                                     └→ S11 ─────┴→ S12 → S13
+
+S8 second part (safety, user + supervisor) ─────────────┬→ S15 (own eye) → S17 (other people)
+S14 (algorithms, live path) → S16 (screen, replay) ─────┘
 ```
