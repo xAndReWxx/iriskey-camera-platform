@@ -40,7 +40,7 @@ Automated by `scripts/sprint_gate.sh` (built in Sprint 0).
 
 **HW key:** 💻 laptop · 🍓 Pi · 📷 Pi + camera · 💡 visible LED circuit · 🔴 IR (Sprint 8+)
 
-**Goal of Sprints 8 and 14–17 (user, 2026-12-22):** the user puts an eye in front of the camera, the
+**Goal of Sprints 8 and 14–18 (user, 2026-12-22):** the user puts an eye in front of the camera, the
 system recognises it and sends a **signed** signal, and a separate program shows the result on the
 screen. Later that program opens a door; the platform itself never does (D5).
 
@@ -208,12 +208,18 @@ Gate extras: as Sprint 8. No IR on any human eye before S8-T8.
 Gate extras: `verify` can never give a match without both files (or `--demo`, Sprint 16); no distance,
 score or liveness value in events or on the screen; try limit survives a restart.
 
-### Sprint 15 — 🔴 The user's own eye (only after the user says that S8-T8 is approved)
+### Sprint 15 — 🔴 The user's own eyes, right and left (only after the user says that S8-T8 is approved)
+Changed 2026-12-22 (user): **both** eyes, as two separate entries.
+
 | ID | Task | Done when | HW |
 |---|---|---|---|
-| S15-T1 | Guided infrared recording, day 1 and day 2, inside the approved time and distance | sealed on the Pi, time counted per day | 📷🔴 |
-| S15-T2 | Tune on day 1, test on day 2 | the two days are never mixed | 🍓 |
-| S15-T3 | Save the iris code; report how often the user is accepted | rate with n and confidence interval | 🍓 |
+| S15-T1 | Guided infrared recording of the right **and** the left eye, day 1 and day 2, inside the approved time and distance | sealed on the Pi, each file marked right or left, time counted per eye and per day | 📷🔴 |
+| S15-T2 | Tune on day 1, test on day 2, for each eye | the two days are never mixed | 🍓 |
+| S15-T3 | Enrol right and left as two separate entries; report how often each eye is accepted | rate per eye with n and confidence interval | 🍓 |
+| S15-T4 | Compare right with left: how different the two irises are, and how often the **wrong eye** is reported | distances right-right, left-left, right-left; wrong-eye rate with n and confidence interval | 🍓 |
+
+Gate extras: the exposure document covers **both eyes** (light that reaches the second eye while the
+first is recorded counts too); the wrong-eye rate is known before Sprint 18 starts.
 
 ### Sprint 16 — Signal on the screen
 | ID | Task | Done when | HW |
@@ -225,6 +231,23 @@ score or liveness value in events or on the screen; try limit survives a restart
 ### Sprint 17 — Other people (later, after ethics approval)
 About 30 people, each on at least two days, to set the real match limit (P7-T7, A2).
 
+### Sprint 18 — Silent alarm (after Sprint 16)
+Right eye: open. Left eye: open **and** send a silent alarm. The platform only reports which eye
+matched; the door program decides about the alarm (D5).
+
+| ID | Task | Done when | HW |
+|---|---|---|---|
+| S18-T1 | Proposal: the smallest change to the signed event for "which eye", encrypted on the network, so that nobody can read that an alarm was sent | **user approval before any code** | — |
+| S18-T2 | Build the approved change in the platform and in the door program | a listener on the network cannot tell right from left, also not from the size or the time of a message | 💻🍓 |
+| S18-T3 | Door program: screen, sound, timing and door are identical in both cases | a test compares both cases and fails on any difference | 💻 |
+| S18-T4 | Alarm to a **simulated** receiver; when it cannot be sent: keep trying and log it, show nothing on the screen | tested with a receiver that is down, slow and back again | 💻 |
+| S18-T5 | Alarm as a message to a person the user trusts | the user names the person and the way; **no automatic call to the police** | 💻 |
+| S18-T6 | (later, proposal only) after a match, looking right for 2 seconds also sends the alarm | false alarms measured first, then the user decides | 📷🔴 |
+
+Gate extras: the alarm never appears on the screen or in a log that the person at the door can see; the
+alarm log is `0600`; a wrong-eye report has a known rate (S15-T4), because it means a false alarm or a
+missed one.
+
 ---
 
 ## Dependencies
@@ -233,6 +256,7 @@ About 30 people, each on at least two days, to set the real match limit (P7-T7, 
 S0 → S1 → S2 → S3 (Milestone 1) → S4 (G1) → S5 → S6 → S7 → S8 (IR) → S9 → S10 ┐
                                                                     └→ S11 ─────┴→ S12 → S13
 
-S8 second part (safety, user + supervisor) ─────────────┬→ S15 (own eye) → S17 (other people)
-S14 (algorithms, live path) → S16 (screen, replay) ─────┘
+S8 second part (safety, user + supervisor) ─────────────┬→ S15 (own eyes) → S17 (other people)
+S14 (algorithms, live path) → S16 (screen, replay) ─────┤
+                                                        └→ S18 (silent alarm; real use needs S15-T4)
 ```
