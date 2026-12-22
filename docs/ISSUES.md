@@ -20,6 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-069 — A print of the enrolled eye, then another living person, was a `match`
+- Date: 2026-12-22 · Sprint/Task: full audit (F-05) · Severity: high · Status: fixed on synthetic replay (the random flash time of A29 is still open)
+- Symptom: a print of the enrolled eye until 0.3 s or 0.1 s before the flash, or 50 ms after it, then a living impostor: `live` and `match`. A hole of 0.3 s in the frames before the flash was accepted too. ISSUE-064 calls this attack fixed; its test only swaps at 0.6 s, before the baseline.
+- Root cause: the matched picture comes from before the flash and the reflex from after it, and nothing checked that both are the same eye. Tracking only compares positions. `Picamera2Source` numbers delivered frames, so frames lost by the sensor leave no gap in the numbers.
+- Fix / workaround: the frame with the smallest pupil in the response (the one the constriction is measured from) must pass quality and show the same iris as the matched frame, at the same threshold; else liveness is `invalid` with `eye_changed` or `no_reflex_frame`. More than 0.12 s between two frames also makes the attempt invalid.
+- Limits: a video with a reflex at the right moment still passes until the flash time is random and the live path exists. The extra check costs one more segmentation and code (about 40 ms on the Pi, once per attempt).
+- Regression test: `tests/replay/test_verify_flow.py::test_a_print_followed_by_another_live_eye_never_matches` (4 moments), `::test_frames_lost_by_the_sensor_invalidate_the_attempt`, `::test_the_pupil_must_be_tracked_from_the_matched_frame_to_the_flash`, `::test_the_reflex_needs_a_frame_good_enough_to_compare`
+- Evidence: synthetic (replay of drawn eyes)
+
 ### ISSUE-068 — IR duty, rest and session limits started from zero with every new interlock
 - Date: 2026-12-22 · Sprint/Task: full audit (F-06) · Severity: high · Status: fixed (no IR hardware was ever used)
 - Symptom: 40 times build, pulse 5 s, close gave 199.6 s of IR in 199.6 s: 100 % duty (limit 25 %) and more than the 120 s session limit, with a fake GPIO.

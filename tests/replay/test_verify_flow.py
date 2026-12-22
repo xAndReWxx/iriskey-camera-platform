@@ -8,6 +8,7 @@ the stimulus onset is on the same clock. Upper bound only: no real eye, no IR.
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 from pathlib import Path
 
@@ -175,3 +176,65 @@ def test_dropped_frames_invalidate_the_attempt(setup) -> None:  # type: ignore[n
         frames = [f for f in source if f.index != 40]  # a hole in the indices
     out = flow.run(iter(frames), ONSET, "s001")
     assert out.liveness.decision == "invalid"
+
+
+# --- ISSUE-069: the eye that is matched must be the eye that shows the reflex -----------
+
+LIVE = PlrParams(bpd=5.0, ca=1.2)
+
+
+def _renumbered(frames) -> list[Frame]:  # type: ignore[no-untyped-def]
+    """As ``Picamera2Source`` numbers them: delivered frames, so a lost one leaves no gap."""
+    return [Frame(i, f.sensor_ts_ns, f.pixels) for i, f in enumerate(frames)]
+
+
+def _flow(setup, frames):  # type: ignore[no-untyped-def]
+    return VerifyFlow(setup[0], SPEC, CAL, SCALE, FPS).run(iter(frames), ONSET, "s001")
+
+
+@pytest.mark.parametrize("swap", [-0.3, -0.1, 0.05, 0.2])
+def test_a_print_followed_by_another_live_eye_never_matches(setup, swap: float) -> None:  # type: ignore[no-untyped-def]
+    """A print of the enrolled eye until ``swap`` s, then a live impostor. Only the swap
+    at -0.6 s (before the baseline) was refused before."""
+    frames = _renumbered([*_frames(7, None, end=swap), *_frames(8, LIVE, start=swap)])
+    out = _flow(setup, frames)
+    assert out.verify.decision == "no_decision" and out.verify.reason == "liveness"
+    assert out.liveness.decision == "invalid" and out.liveness.reasons == ("eye_changed",)
+
+
+@pytest.mark.parametrize("hole", [(-0.35, -0.05), (0.5, 0.75)])
+def test_frames_lost_by_the_sensor_invalidate_the_attempt(setup, hole) -> None:  # type: ignore[no-untyped-def]
+    a, b = (ONSET + int(x * 1e9) for x in hole)
+    frames = _renumbered(f for f in _frames(7, LIVE) if not a <= f.sensor_ts_ns < b)
+    out = _flow(setup, frames)
+    assert out.liveness.decision == "invalid"
+    assert out.verify.reason == "liveness"
+
+
+def test_the_pupil_must_be_tracked_from_the_matched_frame_to_the_flash(setup) -> None:  # type: ignore[no-untyped-def]
+    """One frame without the eye between them (the moment of a swap): refused, although
+    the same eye comes back."""
+    frames = list(_frames(7, LIVE))
+    at = next(i for i, f in enumerate(frames) if f.sensor_ts_ns > ONSET - 200_000_000)
+    blank = np.full_like(frames[at].pixels, 128)
+    frames[at] = Frame(at, frames[at].sensor_ts_ns, blank)
+    out = _flow(setup, frames)
+    assert out.liveness.decision == "invalid" and out.verify.reason == "liveness"
+
+
+def test_the_reflex_needs_a_frame_good_enough_to_compare(setup, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """No usable iris picture during the reflex: nothing proves whose reflex it was."""
+    from iriskey.modules.eye.quality import IrisQuality
+
+    real = IrisQuality.assess
+    calls = []
+
+    def once(self, y, pupil):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        result = real(self, y, pupil)
+        return result if len(calls) == 1 else dataclasses.replace(result, passed=False)
+
+    monkeypatch.setattr(IrisQuality, "assess", once)
+    out = _flow(setup, _frames(7, LIVE))
+    assert len(calls) > 1
+    assert out.liveness.reasons == ("no_reflex_frame",) and out.verify.decision == "no_decision"
