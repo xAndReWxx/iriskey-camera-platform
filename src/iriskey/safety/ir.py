@@ -17,8 +17,9 @@ time limit, ``docs/safety/ir-exposure.md`` section 4). Rules enforced here (test
 2. **Hard limits in code** (``HARD_LIMITS``, A23): config can only make them stricter.
    Each ``pulse(seconds)`` is at most ``max_on_s``; the on-time in any ``window_s`` (with
    the requested pulse counted in full) is at most ``max_duty`` of it; at least
-   ``min_off_s`` between pulses; at most ``max_session_s`` on-time per interlock (per
-   process). The real on-time can exceed a pulse by the watchdog latency (~50 ms, more
+   ``min_off_s`` between pulses; at most ``max_session_s`` on-time per process. The
+   history is kept per pin for the process, so a rebuilt interlock does not reset it
+   (ISSUE-068). The real on-time can exceed a pulse by the watchdog latency (~50 ms, more
    under heavy load): the hardware time limit is the bound that holds.
 3. **Forced off:** a watchdog thread switches IR off at the pulse deadline and when the
    arming thread's ``heartbeat()`` is missing for ``watchdog_s``. A GPIO error trips the
@@ -80,7 +81,7 @@ class IrLimits:
     window_s: float = 60.0
     min_off_s: float = 1.0  # rest between pulses
     watchdog_s: float = 0.5  # heartbeat needed this often while on
-    max_session_s: float = 120.0  # total on-time of one interlock (one process)
+    max_session_s: float = 120.0  # total on-time of the pin in one process
 
     NAMES = ("max_on_s", "max_duty", "window_s", "min_off_s", "watchdog_s", "max_session_s")
 
@@ -250,6 +251,22 @@ def build_ir_interlock(
         raise
 
 
+class _PinHistory:
+    """Per pin, for the whole process (ISSUE-068): a new interlock must not start with an
+    empty history, or build/pulse/close loops would have no duty, rest or session limit."""
+
+    def __init__(self) -> None:
+        self.last_off = -math.inf
+        self.session_on = 0.0
+        self.pulses: deque[tuple[float, float]] = deque()  # (start, end) of past pulses
+
+    def add(self, start: float, end: float) -> None:
+        self.pulses.append((start, end))
+        self.session_on += end - start
+        self.last_off = end
+
+
+_HISTORY: dict[int, _PinHistory] = {}
 _LIVE: weakref.WeakSet[IrInterlock] = weakref.WeakSet()
 _ATEXIT = threading.Lock()
 _atexit_registered = False
@@ -291,9 +308,8 @@ class IrInterlock:
         self._deadline = 0.0
         self._beat = 0.0
         self._on_since: float | None = None
-        self._last_off = -math.inf
-        self._session_on = 0.0
-        self._history: deque[tuple[float, float]] = deque()  # (start, end) of past pulses
+        with _ATEXIT:
+            self._hist = _HISTORY.setdefault(output.pin, _PinHistory())
         self._outbox: queue.Queue[tuple[str, dict[str, object]] | None] = queue.Queue(EVENT_QUEUE)
         self.events_dropped = 0
         self._thread = threading.Thread(target=self._watch, name="iriskey-ir-watchdog")
@@ -416,18 +432,19 @@ class IrInterlock:
         if not math.isfinite(seconds) or not 0 < seconds <= self.limits.max_on_s:  # type: ignore[arg-type,operator]
             self._refuse("max_on")
         now = self._clock()
-        if now - self._last_off < self.limits.min_off_s:
+        if now - self._hist.last_off < self.limits.min_off_s:
             self._refuse("min_off")
         if self._on_time(now) + seconds > self.limits.max_duty * self.limits.window_s:  # type: ignore[operator]
             self._refuse("duty")
-        if self._session_on + seconds > self.limits.max_session_s:  # type: ignore[operator]
+        if self._hist.session_on + seconds > self.limits.max_session_s:  # type: ignore[operator]
             self._refuse("session")
 
     def _on_time(self, now: float) -> float:
         start = now - self.limits.window_s
-        while self._history and self._history[0][1] <= start:
-            self._history.popleft()
-        total = sum(min(e, now) - max(s, start) for s, e in self._history if e > start)
+        pulses = self._hist.pulses
+        while pulses and pulses[0][1] <= start:
+            pulses.popleft()
+        total = sum(min(e, now) - max(s, start) for s, e in pulses if e > start)
         if self._on_since is not None:
             total += now - max(self._on_since, start)
         return total
@@ -436,10 +453,9 @@ class IrInterlock:
         """State is 'on' (or a failed 'on' write is being undone)."""
         now = self._clock()
         if self._on_since is not None:
-            self._history.append((self._on_since, now))
-            self._session_on += now - self._on_since
+            self._hist.add(self._on_since, now)
         self._on_since = None
-        self._last_off = now
+        self._hist.last_off = now
         try:
             self._out.off()
         except Exception:
@@ -456,6 +472,9 @@ class IrInterlock:
         self.state = "tripped"
         self.fault = reason
         self._off_confirmed = False
+        if self._on_since is not None:  # the 'on' write failed: it may still have worked
+            self._hist.add(self._on_since, self._clock())
+            self._on_since = None
         self._cond.notify_all()
         self._events.append(("ir_fault", {"reason": reason}))
         self._events.append(("__fault__", {}))
@@ -502,6 +521,8 @@ class IrInterlock:
                     try:
                         self._out.off()
                         self._off_confirmed = True
+                        # The light may have been on since the failed write: count it.
+                        self._hist.add(self._hist.last_off, self._clock())
                         self._events.append(("ir_off", {"reason": "fault_retry"}))
                     except Exception:
                         self._cond.wait(FAULT_RETRY_S)

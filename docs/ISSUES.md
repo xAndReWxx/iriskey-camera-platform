@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-068 — IR duty, rest and session limits started from zero with every new interlock
+- Date: 2026-12-22 · Sprint/Task: full audit (F-06) · Severity: high · Status: fixed (no IR hardware was ever used)
+- Symptom: 40 times build, pulse 5 s, close gave 199.6 s of IR in 199.6 s: 100 % duty (limit 25 %) and more than the 120 s session limit, with a fake GPIO.
+- Root cause: the pulse history lived in the `IrInterlock` object, although A23 and the docstring promise limits per process. The LED controller had the same bug and was fixed in ISSUE-063; the IR code was not checked for it.
+- Fix / workaround: one history per pin for the whole process. Time in which IR may have stayed on after a failed write is now counted too. A rule in the layering tests refuses `approved=`, `clock=` and `clock_ns=` (they switch checks off, for tests only) anywhere in `src/`, `scripts/` and `examples/`. A restart of the process still starts from zero: only the hardware time limit (ISSUE-059) covers that.
+- Regression test: `tests/unit/test_ir_interlock.py::test_rebuilding_the_interlock_does_not_reset_the_rest_time_or_the_duty`, `::test_rebuilding_the_interlock_does_not_reset_the_session_time`, `::test_ir_that_stays_on_after_a_failed_off_write_is_counted`, `::test_a_failed_on_write_counts_until_the_off_write_works`; `tests/compat/test_layering.py::test_no_code_outside_the_tests_replaces_the_ir_approval_or_a_safety_clock`
+- Evidence: synthetic
+
 ### ISSUE-067 — A stuck or dead reader of the events kept the camera or changed the exit code
 - Date: 2026-12-22 · Sprint/Task: full audit (F-04, F-15) · Severity: high · Status: fixed
 - Symptom: `run --seconds 5` whose stdout nobody read was still running after 35 s, camera not released; with a reader it ended after 5.9 s. A session that lost the camera after its reader had died ended with exit 120, not 3, so the supervisor did not restart it.

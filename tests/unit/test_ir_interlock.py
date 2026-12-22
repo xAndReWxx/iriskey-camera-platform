@@ -32,6 +32,7 @@ from iriskey.gpio.port import (
     GpioOutput,
     PinNotAllowedError,
 )
+from iriskey.safety import ir as ir_module
 from iriskey.safety.ir import (
     _TOKEN,
     APPROVED_EXPOSURE_SHA256,
@@ -59,6 +60,7 @@ def _approved_repo(tmp_path_factory: pytest.TempPathFactory) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_leaked_claims() -> None:
+    getattr(ir_module, "_HISTORY", {}).clear()  # per pin for the process; tests start clean
     yield
     port._CLAIMED.clear()  # a failed test must not block the pin for the next one
 
@@ -739,3 +741,82 @@ def test_a_blocking_event_sink_never_delays_the_off() -> None:
     finally:
         release.set()
         il.close()
+
+
+# --- ISSUE-068: the limits hold for the process, not for one interlock object ------------
+
+
+def _pulse_once(clock: Clock, seconds: float, gpio: FakeGpio | None = None) -> None:
+    """Build, arm, pulse for ``seconds``, close: what a loop over sessions would do."""
+    il, _ = _interlock(clock=clock, gpio=gpio)
+    try:
+        il.arm(ARM_PHRASE)
+        il.pulse(seconds)
+        clock.t += seconds
+        il.off()
+    finally:
+        il.close()
+
+
+def test_rebuilding_the_interlock_does_not_reset_the_rest_time_or_the_duty() -> None:
+    clock = Clock()
+    _pulse_once(clock, 5.0)
+    with pytest.raises(IrSafetyError, match="min_off"):
+        _pulse_once(clock, 5.0)
+    on = 5.0
+    refused = ""
+    start = clock.t - 5.0
+    for _ in range(40):
+        clock.t += HARD_LIMITS.min_off_s
+        try:
+            _pulse_once(clock, 5.0)
+        except IrSafetyError as exc:
+            refused = str(exc)
+            break
+        on += 5.0
+    assert "duty" in refused and clock.t - start < HARD_LIMITS.window_s
+    assert on <= HARD_LIMITS.max_duty * HARD_LIMITS.window_s
+
+
+def test_rebuilding_the_interlock_does_not_reset_the_session_time() -> None:
+    clock = Clock()
+    on = 0.0
+    with pytest.raises(IrSafetyError, match="session"):
+        for _ in range(100):
+            _pulse_once(clock, 5.0)
+            on += 5.0
+            clock.t += HARD_LIMITS.window_s  # the duty window is empty again
+    assert on == HARD_LIMITS.max_session_s
+
+
+def test_ir_that_stays_on_after_a_failed_off_write_is_counted() -> None:
+    clock = Clock()
+    il, gpio = _interlock(clock=clock)
+    il.arm(ARM_PHRASE)
+    il.pulse(1.0)
+    gpio.fail_write = True
+    il.off()  # fails: tripped, the light may still be on
+    assert il.state == "tripped" and not il.off_confirmed
+    clock.t += 7.0
+    gpio.fail_write = False
+    assert _wait_until(lambda: il.off_confirmed)
+    il.close()
+    again, _ = _interlock(clock=clock)
+    assert again.on_time_in_window() == pytest.approx(7.0, abs=0.1)
+    again.close()
+
+
+def test_a_failed_on_write_counts_until_the_off_write_works() -> None:
+    clock = Clock()
+    il, gpio = _interlock(clock=clock)
+    il.arm(ARM_PHRASE)
+    gpio.fail_write = True
+    with pytest.raises(IrSafetyError):
+        il.pulse(1.0)
+    clock.t += 3.0
+    gpio.fail_write = False
+    assert _wait_until(lambda: il.off_confirmed)
+    il.close()
+    again, _ = _interlock(clock=clock)
+    assert again.on_time_in_window() == pytest.approx(3.0, abs=0.1)
+    again.close()

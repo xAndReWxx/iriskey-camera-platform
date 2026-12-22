@@ -162,3 +162,41 @@ def test_gpio_outputs_are_built_only_by_their_role_owners() -> None:
                 name = node.name
             if name in rules:
                 assert top in rules[name], f"{rel} uses {name}"
+
+
+TESTS_ONLY = {  # builder -> keywords that switch a safety rule off (ISSUE-068)
+    "build_ir_interlock": {"approved", "clock"},
+    "IrInterlock": {"clock"},
+    "build_stimulus": {"clock_ns"},
+    "StimulusController": {"clock_ns"},
+}
+
+
+def _tests_only_uses(source: str) -> list[str]:
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            bad = TESTS_ONLY.get(name, set())
+            for kw in node.keywords:
+                if kw.arg is None and bad or kw.arg in bad:
+                    passes_on = isinstance(kw.value, ast.Name) and kw.value.id == kw.arg
+                    if not passes_on:  # the builder hands its own parameter on
+                        found.append(f"{name}({kw.arg or '**'}=)")
+    return found
+
+
+def test_no_code_outside_the_tests_replaces_the_ir_approval_or_a_safety_clock() -> None:
+    assert _tests_only_uses("build_ir_interlock(c, b, r, approved=x)") == [
+        "build_ir_interlock(approved=)"
+    ]
+    assert _tests_only_uses("ir.build_ir_interlock(c, b, r, **options)")
+    root = PKG.parents[1]
+    files = [
+        *PKG.rglob("*.py"),
+        *(root / "scripts").glob("*.py"),
+        *(root / "examples").rglob("*.py"),
+    ]
+    assert len(files) > 80
+    for path in files:
+        assert _tests_only_uses(path.read_text(encoding="utf-8")) == [], path.name
