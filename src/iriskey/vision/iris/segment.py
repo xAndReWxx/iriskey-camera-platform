@@ -7,8 +7,12 @@ operator** on the lateral sectors only (left and right, ±``SECTOR_DEG`` around 
 horizontal, where lids rarely reach): for candidate centres near the pupil centre and
 radii from ``MIN_RATIO`` to ``MAX_RATIO`` x pupil radius, the mean level on each circle
 arc; the iris edge is where that mean rises fastest (Gaussian-smoothed derivative over
-the radius). The masks (eyelids, lashes, glints) are made on the normalised strip
-(``normalize.py``), where lids are rows of skin-level samples.
+the radius). Pupil and iris are **not** concentric: 0.2-0.3 mm apart on average (Yang et
+al. 2002), up to about 0.6 mm, whatever the pupil size. So the centre is searched in
+steps relative to the **iris** radius, coarse to fine (ISSUE-071).
+
+The masks (eyelids, lashes, glints) are made on the normalised strip (``normalize.py``),
+where lids are rows of skin-level samples.
 
 Numbers only: circles in frame pixels; no pixels are kept. Evidence so far: synthetic
 irises (``tests/fixtures/synth_eye.py``), an upper bound; real NIR images need IR
@@ -27,8 +31,8 @@ SECTOR_DEG = 40.0  # half width of each lateral sector
 MIN_RATIO = 1.35  # iris radius / pupil radius search range: pupil 14-74 % of the iris
 MAX_RATIO = 7.0  # (dilated in the dark NIR rig ~0.7; constricted ~0.17)
 ARC_POINTS = 64  # samples per arc (both sectors)
-CENTRE_SEARCH = 0.15  # x pupil radius: how far the iris centre may be from the pupil's
-CENTRE_STEPS = 5  # per axis
+FIRST_SEARCH = 0.15  # x pupil radius: centres of the first, rough search
+CENTRE_REACH = 0.15  # x iris radius (~0.9 mm): how far the centres may be apart (ISSUE-071)
 RADIUS_SMOOTH = 1.5  # Gaussian sigma (in radius steps) before the derivative
 MIN_EDGE = 2.5  # grey levels per pixel of radius at the iris edge: weaker = no boundary
 MAX_SIDE = 4096  # refuse absurd inputs (adversarial images)
@@ -99,7 +103,7 @@ class IrisSegmenter:
 
     def _iris(self, y: np.ndarray, p: Circle) -> tuple[Circle, float] | None:
         # Only the part of the frame the search can reach (no full-frame blur).
-        reach = int(MAX_RATIO * p.r + CENTRE_SEARCH * p.r + 8)
+        reach = int(MAX_RATIO * p.r * (1 + CENTRE_REACH) + 8)
         ox, oy = max(0, int(p.cx) - reach), max(0, int(p.cy) - reach)
         crop = y[oy : int(p.cy) + reach + 1, ox : int(p.cx) + reach + 1]
         found = self._iris_in(crop, Circle(p.cx - ox, p.cy - oy, p.r))
@@ -109,51 +113,74 @@ class IrisSegmenter:
         return Circle(c.cx + ox, c.cy + oy, c.r), strength
 
     def _iris_in(self, y: np.ndarray, p: Circle) -> tuple[Circle, float] | None:
-        h, w = y.shape
+        """Coarse to fine: a first radius from centres near the pupil's, then centres up to
+        ``CENTRE_REACH`` x that radius away, then two finer grids around the best."""
         smooth = cv2.GaussianBlur(y, (0, 0), 1.5).astype(np.float32)
-        radii = np.arange(MIN_RATIO * p.r, MAX_RATIO * p.r, max(1.0, p.r / 20), dtype=np.float32)
+        step = max(1.0, p.r / 20)
+        radii = np.arange(MIN_RATIO * p.r, MAX_RATIO * p.r, step, dtype=np.float32)
         if len(radii) < 8:
             return None
-        span = CENTRE_SEARCH * p.r
-        offsets = np.linspace(-span, span, CENTRE_STEPS, dtype=np.float32)
+        span = FIRST_SEARCH * p.r
+        first = self._search(smooth, _grid(p.cx, p.cy, span, 3), radii)
+        if first is None:
+            return None
+        best = first[1]
+        reach = CENTRE_REACH * best.r
+        around = p  # first the whole reach around the pupil, then around the best so far
+        for span, count, share, radius_step in (
+            (reach, 7, 0.25, 1.5),
+            (reach / 3, 5, 0.10, 1.0),
+            (reach / 9, 5, 0.05, 0.5),
+        ):
+            width = max(share * best.r, 6.0)  # how far from the last radius to look
+            low, high = max(best.r - width, MIN_RATIO * p.r), best.r + width
+            fine = np.arange(low, high, radius_step, dtype=np.float32)
+            if len(fine) < 8:
+                return None
+            found = self._search(smooth, _grid(around.cx, around.cy, span, count), fine)
+            if found is None:
+                return None
+            around = best = found[1]
+        # Is it a real boundary? Judged on the whole radius range, as before.
+        check = self._search(smooth, np.array([[best.cx, best.cy]], np.float32), radii)
+        if check is None or abs(check[1].r - best.r) > 2 * step + 1:
+            return None  # another edge is stronger from this centre: no clear iris
+        strength = check[0] / step  # grey levels per pixel of radius
+        return (best, strength) if strength >= MIN_EDGE else None
+
+    def _search(
+        self, smooth: np.ndarray, centres: np.ndarray, radii: np.ndarray
+    ) -> tuple[float, Circle] | None:
+        """The centre and radius where the mean level along the arcs rises fastest."""
+        h, w = smooth.shape
         cos, sin = np.cos(self._angles), np.sin(self._angles)
-        best: tuple[float, float, float, float] | None = None
-        step = float(radii[1] - radii[0])
-        for dy in offsets:
-            for dx in offsets:
-                cx, cy = p.cx + float(dx), p.cy + float(dy)
-                mx = cx + radii[:, None] * cos[None, :]
-                my = cy + radii[:, None] * sin[None, :]
-                inside = (mx >= 0) & (mx <= w - 1) & (my >= 0) & (my <= h - 1)
-                samples = cv2.remap(
-                    smooth, mx.astype(np.float32), my.astype(np.float32), cv2.INTER_LINEAR
-                )
-                # Rows whose arc leaves the image use only their inside samples.
-                counts = inside.sum(axis=1)
-                if (counts < ARC_POINTS // 4).any():
-                    usable = counts >= ARC_POINTS // 4
-                    if usable.sum() < 8:
-                        continue
-                else:
-                    usable = np.ones(len(radii), dtype=bool)
-                means = np.where(
-                    usable, (samples * inside).sum(axis=1) / np.maximum(counts, 1), np.nan
-                )
-                means = _fill(means)
-                grad = np.gradient(_smooth1d(means, RADIUS_SMOOTH))
-                grad[~usable] = -np.inf
-                grad[[0, -1]] = -np.inf  # a peak needs a radius on both sides
-                i = int(np.argmax(grad))
-                score = float(grad[i])
-                if best is None or score > best[0]:
-                    best = (score, cx, cy, float(radii[i]))
-        if best is None or not math.isfinite(best[0]):
-            return None
-        score, cx, cy, r = best
-        strength = score / step  # grey levels per pixel of radius
-        if strength < MIN_EDGE:
-            return None
-        return Circle(cx, cy, r), strength
+        best: tuple[float, Circle] | None = None
+        for cx, cy in centres:
+            mx = float(cx) + radii[:, None] * cos[None, :]
+            my = float(cy) + radii[:, None] * sin[None, :]
+            inside = (mx >= 0) & (mx <= w - 1) & (my >= 0) & (my <= h - 1)
+            samples = cv2.remap(smooth, mx, my, cv2.INTER_LINEAR)
+            # Rows whose arc leaves the image use only their inside samples.
+            counts = inside.sum(axis=1)
+            usable = counts >= ARC_POINTS // 4
+            if usable.sum() < 8:
+                continue
+            means = np.where(usable, (samples * inside).sum(axis=1) / np.maximum(counts, 1), np.nan)
+            grad = np.gradient(_smooth1d(_fill(means), RADIUS_SMOOTH))
+            grad[~usable] = -np.inf
+            grad[[0, -1]] = -np.inf  # a peak needs a radius on both sides
+            i = int(np.argmax(grad))
+            score = float(grad[i])
+            if math.isfinite(score) and (best is None or score > best[0]):
+                best = score, Circle(float(cx), float(cy), float(radii[i]))
+        return best
+
+
+def _grid(cx: float, cy: float, span: float, count: int) -> np.ndarray:
+    """``count`` x ``count`` centres within ``span`` px of (cx, cy)."""
+    d = np.linspace(-span, span, count, dtype=np.float32)
+    dx, dy = np.meshgrid(d, d)
+    return np.column_stack([cx + dx.ravel(), cy + dy.ravel()]).astype(np.float32)
 
 
 def _fill(values: np.ndarray) -> np.ndarray:

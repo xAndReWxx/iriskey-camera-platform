@@ -20,6 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-071 — The iris circle was wrong when the pupil is not in the middle of the iris
+- Date: 2026-12-22 · Sprint/Task: full audit (F-08) · Severity: high · Status: fixed on synthetic eyes
+- Symptom: with a 2.5 mm pupil 0.8 mm off-centre the iris centre was up to 10 px and the radius 8 px off; the genuine distance rose from −0.02 to 0.32 (impostors start at 0.42). No test saw it: the synthetic eye was always concentric and drawn with the formula the normaliser undoes.
+- Root cause: the iris centre was searched within 0.15 × **pupil** radius (2–3 px for a small pupil) on a grid without refinement. Real pupils are 0.2–0.3 mm off-centre on average (Yang 2002).
+- Fix / workaround: search up to 0.15 × **iris** radius from the pupil centre, in three steps from coarse to fine. Centre and radius are now within 0.4 px, and the genuine distance is the same as with the true circles (−0.05 to −0.04). The search costs about 3 times more, once or twice per attempt, not per frame.
+- Also added: `tests/fixtures/rubber_eye.py`, an eye with separate pupil and iris centres, written without the normaliser's formula.
+- Regression test: `tests/unit/test_iris_offset.py` (12 pupil sizes and offsets, matching, the normaliser's use of the iris centre, glint mask, `MIN_BITS`)
+- Evidence: synthetic
+
 ### ISSUE-070 — The claimed false-match rate was not shown by the data
 - Date: 2026-12-22 · Sprint/Task: full audit (F-07) · Severity: high · Status: fixed (no real threshold exists yet)
 - Symptom: for a target FMR of 0.001 with 3000 impostor scores the tool accepted 3 false matches, although the 95 % upper bound is then 0.0026. In 2000 simulated evaluations the true rate was above the target in 41 %. `identify` used a one-to-one threshold for a whole gallery: at 0.001 and 5 templates each about 14 % false identification with 30 people, 78 % with 300 (calculated).
