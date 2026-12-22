@@ -14,7 +14,7 @@ Status: DRAFT — not approved
 | Light source | Smallest distance | Longest time | Can it be approved? |
 |---|---|---|---|
 | **A. The two 3 W boards on 5 V** (what the user owns) | **not known** | **not known** | **No.** The seller gives no light output. Our estimate at 12.5 cm is 1 to 9 times **above** the target |
-| **B. Two LEDs with a real datasheet** (Vishay VSMY3850, at most 100 mA) | **8 cm** (calculated 7.1 cm) | no limit from ICNIRP; project limit 5 s per recording, 120 s per session, **5 minutes per day and eye** | **Yes**, after the checks in sections 5 and 6 |
+| **B. Two LEDs with a real datasheet** (Vishay VSMY3850, at most 100 mA) | **8 cm** (calculated 7.1 cm) | no limit from ICNIRP; project limit 5 s per recording, 120 s per session, **5 minutes per day in total for both eyes** | **Yes**, after the checks in sections 5 and 6 |
 
 **One rule covers everything:** the light at the closest place an eye can reach, with **all lamps on**,
 must stay at or below **10 W/m² (1 mW/cm²)**. Then the cornea, the lens and the retina are all at least
