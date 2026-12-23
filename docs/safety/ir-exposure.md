@@ -36,6 +36,11 @@ circuit in section 5.
 | Number | 2 | 2 |
 | Closest eye position today | **0 cm: nothing stops the head** (user, 2026-12-22) | the same: a spacer is needed |
 
+**Lamp the user plans to use (2026-12-23):** a
+[1 W, 850 nm board with a lens and a light sensor](https://store.ichibot.id/product/1w-high-power-850nm-night-vision-surveillance-camera-dedicated-automatic-photosensitive-module-led-infrared-light-module/).
+The page states no light output, beam, voltage or current, so it belongs to case A: **no safe distance is known
+until the light is measured** (section 4). Because of the lens, the estimates below do not hold for it.
+
 Two 3 W parts sold for the same use (datasheets found on 2026-12-22) give 400 mW and 1250 mW of light, and
 one of them contradicts itself (400 mW over 140° cannot be 30 mW/sr). So the light of an unknown
 board cannot be guessed safely.
