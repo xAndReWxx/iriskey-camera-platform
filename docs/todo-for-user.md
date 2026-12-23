@@ -32,7 +32,8 @@ off or delete them when done.
 
 ### Sprint 15, part 1: infrared set-up with a printed eye (can start now, no human eye)
 
-- [ ] One 5 V supply for each infrared board (at least 3 A, with a switch in the cable). No wire to the Pi.
+- [ ] One **3.3 V** supply for each infrared board (at least 2 A, with a switch in the cable), not 5 V (ISSUE-098).
+  Best: a lab supply, 3.3 V, current limit 1 A. No wire to the Pi.
 - [ ] Cover the light sensor of each board with black tape.
 - [ ] Print `docs/targets/eye-page.pdf` with a **laser** printer on matt paper, at **100 %** ("actual size").
   Then measure the check line with a ruler: it must be 100 mm long.

@@ -226,8 +226,8 @@ Claude writes the test script after the user has confirmed the wiring. No GPIO o
 This finds the best place for the lamps, the focus and the exposure. **No human eye, also not "only for a
 second".**
 
-1. Each board gets its **own 5 V supply** (at least 3 A, with a switch in the cable). **No wire to the Pi.** Start with one
-   board. The Pi and its GPIO have nothing to do with the light here.
+1. Each board gets its **own supply of 3.3 V** (at least 2 A, with a switch in the cable), **not 5 V** (ISSUE-098). Best: a lab
+   supply set to 3.3 V with the current limited to 1 A. **No wire to the Pi.** Start with one board. The Pi and its GPIO have nothing to do with the light here.
 2. Light sensor covered (5.1), so only the switch decides. Check through the camera that "off" is dark.
 3. Everybody stays **behind** the lamps or at least **1 m** in front of them, and nobody looks into them. The light is
    faint red or not visible at all, so the eye does not protect itself.

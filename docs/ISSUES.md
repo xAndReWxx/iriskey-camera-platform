@@ -20,6 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-098 — The infrared boards may be made for 3.3 V, but the set-up said 5 V
+- Date: 2026-12-23 · Sprint/Task: S15-P1 · Severity: medium (heat, unknown light) · Status: fixed in the instructions, not measured
+- Symptom: the sources disagree. The user's shop says "DC 3V – 5V" and up to 2 A. [The Pi Hut](https://thepihut.com/products/850nm-ir-led-modules) says 3.3 V for a similar pair, not from the Pi. [Waveshare](https://www.waveshare.com/infrared-led-board-b.htm), whose board looks the same, feeds it through the screw holes of the camera board and states no voltage.
+- Why it matters: with more voltage the LED can take much more current. That means more heat and more light than expected.
+- Fix: 3.3 V is allowed by every source, so the set-up now uses 3.3 V, with a current limit where possible. **The light must be measured with the same supply that is used later**; another voltage needs a new measurement.
+- Also looked at (user's link, 2026-12-23): a [1 W version with a lens](https://store.ichibot.id/product/1w-high-power-850nm-night-vision-surveillance-camera-dedicated-automatic-photosensitive-module-led-infrared-light-module/). It states 1 W and 850 nm, but no light output, beam, voltage or current, so no safe distance can be calculated from it. A lens can make the middle of the beam brighter than a board with more watts.
+- Regression test: n/a (hardware)
+- Evidence: shop pages, read 2026-12-23; nothing measured
+
 ### ISSUE-097 — The lamp script could end without saying "switch the lamp OFF"
 - Date: 2026-12-23 · Sprint/Task: S15-P1, S15-P3 (code review) · Severity: medium (no person in front, but the lamp gets hot) · Status: fixed
 - Symptom (from reading the code): (1) `switch` measured "dark" without first asking for the lamp to be off. (2) If the lamp was on from the start and the picture too bright, the script stopped without a word about the lamp. (3) A lamp that the camera did not see could stay on for 90 s. (4) Waiting for dark had no end when somebody switched the room light on, and the finished measurement was lost.
