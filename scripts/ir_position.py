@@ -28,7 +28,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from statistics import median
-from typing import Any
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -198,17 +198,21 @@ class Place:
         return ip.middle_of(views)
 
 
+P = TypeVar("P", bound=Place)
+
+
 @contextmanager
 def opened(
     source: CameraSource,
     own: Callable[[CameraSource], AbstractContextManager[Any]],
     tell: Tell,
     clock: Callable[[], float],
-) -> Iterator[Place]:
+    kind: type[P] = Place,  # type: ignore[assignment]
+) -> Iterator[P]:
     with own(source):
         manager = CaptureManager(source, FrameBus())
         manager.start()
-        place = Place(manager, tell, clock)
+        place = kind(manager, tell, clock)
         try:
             yield place
         except BaseException:  # whatever happened: the lamp must go off

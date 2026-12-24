@@ -20,6 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-099 — No power meter: the light of a lamp from its spot on a wall could come out too low
+- Date: 2026-12-24 · Sprint/Task: S15-P4 · Severity: high (eye safety; found before it was ever used on a lamp) · Status: fixed, not measured on the real lamp yet
+- Why: the user has no power meter and no laser printer. `scripts/ir_wall.py` calculates the **highest possible** light at a distance: electrical power x the share of the light that falls on the brightest place of a white wall.
+- Symptom (three independent reviews of the first version, simulation and derivation): the result could be **below** the true light: two lamps lit at once 2x, other light only while the lamp is on up to 5x, a small clipped bright spot 6x and more, a current read while the board's light sensor dims the lamp (no limit), a bent grey curve or clipped colours 1.2x, an uneven wall 1.2x; and a bad result ended like a good one.
+- Also found: the normal picture of the camera can not be used at all: its grey curve is bent and changes with the picture (`rpi.contrast`, `ce_enable`), and grey levels go from 16 to 235, not 0 to 255 (physical camera).
+- Fix: one lamp only; at least the printed watts; a straight curve and fixed colours, checked with half the exposure (4 %); light at the border of the picture is taken off the sum; the brightest **pixels** set the exposure; a stated factor of 1.5 for wall, curve, distances and tilt; the strict reading of the retina limit decides; clear last words and exit code 4 for too much light.
+- Regression test: `tests/unit/test_ir_wall.py`
+- Evidence: synthetic (simulated lamp with known light); the grey curve: physical camera, room light
+
 ### ISSUE-098 — The infrared boards may be made for 3.3 V, but the set-up said 5 V
 - Date: 2026-12-23 · Sprint/Task: S15-P1 · Severity: medium (heat, unknown light) · Status: fixed in the instructions, not measured
 - Symptom: the sources disagree. The user's shop says "DC 3V – 5V" and up to 2 A. [The Pi Hut](https://thepihut.com/products/850nm-ir-led-modules) says 3.3 V for a similar pair, not from the Pi. [Waveshare](https://www.waveshare.com/infrared-led-board-b.htm), whose board looks the same, feeds it through the screw holes of the camera board and states no voltage.
