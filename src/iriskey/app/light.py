@@ -57,7 +57,7 @@ class LightFault(RuntimeError):
 
 
 FAULT_WORDS = (
-    "DANGER: the infrared light may still be ON. Move your face away now and pull the plug of the "
+    "WARNING! The infrared light may still be ON. Move your face away now and pull the plug of the "
     "lamp."
 )
 

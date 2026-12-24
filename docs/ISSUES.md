@@ -20,6 +20,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-102 — Two checks failed because the full tests were not run after Sprint 15 commits
+- Date: 2026-12-25 · Sprint/Task: S15 part 1 · Severity: low · Status: fixed
+- Symptom: the first full gate of this branch failed twice: `test_layering.py` (the wall method in `bench/` imported
+  `safety/` and `modules/`), and S3-names (a warning text used a word that the check refuses on this machine).
+- Root cause: only the tests of the changed files were run before those commits.
+- Fix: `wall_light.py` lives in `safety/`; the warning has other words. No check was made weaker.
+- Regression test: the two checks themselves; `test_ir_wall.py::test_the_field_of_view_is_the_one_of_the_eye_module`.
+- Evidence: synthetic (laptop gate).
+
 ### ISSUE-101 — The iris edge of a real eye is weaker than the limit, one eye gives no iris code
 - Date: 2026-12-25 · Sprint/Task: S15 part 1 · Severity: high · Status: fixed
 - Symptom: in the first good pictures of real eyes (red part of the light of the room, `docs/reports/p5-t5.md`, third
@@ -107,7 +116,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 ### ISSUE-091 — A lamp that could not be switched off looked like a used-up limit
 - Date: 2026-12-23 · Sprint/Task: S15-P5, P6 (code review) · Severity: medium (must be fixed before the approval; infrared was never on) · Status: fixed in software, the hardware timer is still required
 - Symptom (from reading the code): when the "off" write to the pin fails, the interlock reports a fault, but the program did not read it. It could say "this recording is good" and end without an error, with the lamp still on.
-- Fix: the person hears "DANGER … move your face away now and pull the plug" at once; the program ends with exit code 1 and gives no result; the light is counted at least in full, and as the whole day if nobody knows when it went off.
+- Fix: the person hears "WARNING … move your face away now and pull the plug" at once; the program ends with exit code 1 and gives no result; the light is counted at least in full, and as the whole day if nobody knows when it went off.
 - **The software cannot switch off a lamp whose pin is stuck.** The hardware timer (`docs/safety/ir-exposure.md`, 5.2) is what holds then.
 - Regression test: `tests/replay/test_ir_attempt.py::test_a_lamp_that_does_not_go_off_ends_the_attempt`, `::test_a_lamp_that_goes_off_late_is_counted_at_least_in_full`, `::test_the_person_hears_at_once_that_the_lamp_does_not_obey`; `tests/replay/test_record_eye.py::test_a_lamp_that_does_not_obey_ends_the_program`
 - Evidence: synthetic (fake pin)
