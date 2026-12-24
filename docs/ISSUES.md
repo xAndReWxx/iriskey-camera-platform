@@ -20,6 +20,19 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-101 — The iris edge of a real eye is weaker than the limit, one eye gives no iris code
+- Date: 2026-12-25 · Sprint/Task: S15 part 1 · Severity: high · Status: open
+- Symptom: in the first good pictures of real eyes (red part of the light of the room, `docs/reports/p5-t5.md`, third
+  session) `IrisSegmenter` finds no iris circle in one eye (0 of 47 believable pupils) and in only half of the
+  pictures of the other eye (46 of 91).
+- Root cause: `vision/iris/segment.py` `MIN_EDGE` = 2.5 grey levels per px was set on drawn eyes. The real edge is
+  1.7 to 2.7.
+- Fix / workaround: none in the code yet. An analysis run with 1.2 gave codes for 137 of 138 pupils, and no pair
+  of left and right eye came below 0.417. A new limit must be checked against wrong finds (`scripts/pupil_benchmark.py
+  --iris`) and against a second session first.
+- Regression test: to be written with the fix.
+- Evidence: replay of physical camera recordings, numbers only.
+
 ### ISSUE-100 — In wide-56 a new gain works some frames later than the code says
 - Date: 2026-12-24 · Sprint/Task: S15-P4 · Severity: medium · Status: fixed in the lamp scripts; `CONTROL_DELAY_FRAMES` itself is unchanged
 - Symptom (physical camera, room light): half the exposure gave 0.55 to 1.1 times the expected level. The metadata showed two gains in pictures that should have one.
