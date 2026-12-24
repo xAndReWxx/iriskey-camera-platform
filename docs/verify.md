@@ -11,8 +11,9 @@ Two commands on the Pi:
 go to stderr, the events to stdout. **The exit code of `verify` never says whether the eye
 matched**: read the signed `verify_result` event (or use the screen program, Sprint 16).
 
-**Evidence so far: synthetic only** (drawn eyes, `tests/replay/test_live_path.py`). No real eye
-has been enrolled or verified.
+**Evidence:** the whole path only on drawn eyes (synthetic, `tests/replay/test_live_path.py`). `enrol` and the iris
+comparison also on recordings of one real person (replay, `docs/reports/p5-t5.md`). `verify` was never run on a
+real eye.
 
 ## What `verify` does
 
@@ -111,6 +112,26 @@ scale_source: calculated   # or configured: must be the same as in use
   person. It is **not** a safety device: the smallest distance to a lamp needs a real spacer.
 - The LED flash and the camera clock are the same clock on the Pi; the small delay between the
   LED and the picture is not measured yet (P2-T5).
+
+## In the light of the room (red pictures, A39)
+
+No infrared. The camera uses only the red part of the light: a brown iris is brighter there, the pupil is not.
+
+**The lamp:** a bright **white LED** lamp beside the camera, at least 50 cm from the face. Do not look into it. **Never
+a halogen, filament or heat lamp:** they give most of their power as infrared.
+
+```
+.venv/bin/python -m iriskey --config config/red-light.yaml enrol --subject s001
+.venv/bin/python scripts/eye_match.py --config config/red-light.yaml --subject s001
+```
+
+- Put **one** eye in front of the lens, about 12 cm away. The other eye is outside the search region.
+- While you aim, the program measures the light and sets the exposure. After that it stays fixed.
+- `eye_match.py` says `SAME EYE`, `NOT THE SAME EYE` or `NO ANSWER`. **It is a test of the iris comparison
+  only: a photo of the eye would pass.** It sends no `verify_result` event. Never open anything with it.
+- `iriskey verify` still ends with `no_decision` in this light: the flash LED and the liveness ranges are
+  missing. Whether the reaction of the pupil can be measured in room light was not tried.
+- Evidence: recordings of one person on one day (`docs/reports/p5-t5.md`).
 
 ## With infrared light (Sprint 15, not allowed yet)
 

@@ -365,7 +365,7 @@ def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter)
         demo=getattr(args, "demo", False),
         onset_ns=getattr(args, "onset_ns", None),
     )
-    words = _Words()
+    words = Words()
     app = Recogniser(config, events, camera_source, words, ask=ask_phrase)
     work = app.verify if args.command == "verify" else app.enrol
     try:
@@ -387,7 +387,7 @@ def ask_phrase() -> str:
 
 def _record_eye(args: argparse.Namespace, config: AppConfig, events: EventWriter) -> int:
     request = RecordRequest(args.subject, args.eye, args.day, args.count, args.seconds, args.flash)
-    words = _Words()
+    words = Words()
     recorder = EyeRecorder(config, events, camera_source, words, ask=ask_phrase)
     try:
         return _until_stopped(lambda: recorder.record(request), events)
@@ -395,7 +395,7 @@ def _record_eye(args: argparse.Namespace, config: AppConfig, events: EventWriter
         words.close()
 
 
-class _Words:
+class Words:
     """Words for the person at the camera, on stderr, because stdout holds the events. Written
     by a thread: a terminal that nobody reads must never keep the camera (ISSUE-067, 086).
     Words that do not fit are left out."""

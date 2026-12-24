@@ -34,7 +34,9 @@ ARC_POINTS = 64  # samples per arc (both sectors)
 FIRST_SEARCH = 0.15  # x pupil radius: centres of the first, rough search
 CENTRE_REACH = 0.15  # x iris radius (~0.9 mm): how far the centres may be apart (ISSUE-071)
 RADIUS_SMOOTH = 1.5  # Gaussian sigma (in radius steps) before the derivative
-MIN_EDGE = 2.5  # grey levels per pixel of radius at the iris edge: weaker = no boundary
+# Grey levels per pixel of radius at the iris edge: weaker = no boundary. Real eyes in the red light
+# of the room: 1.7 to 2.7 (it was 2.5, set on drawn eyes: one real eye gave no code, ISSUE-101).
+MIN_EDGE = 1.2
 MAX_SIDE = 4096  # refuse absurd inputs (adversarial images)
 
 

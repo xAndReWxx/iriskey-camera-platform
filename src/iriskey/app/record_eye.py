@@ -41,7 +41,8 @@ from iriskey.app.exit_codes import EXIT_OK
 from iriskey.app.guide import TEXTS, Guide
 from iriskey.app.light import Light, LightError, day_light
 from iriskey.app.live import AFTER_FLASH_S, PULSE_MIN_WAIT_S, SETTLE_S, BusFeed
-from iriskey.app.person import PersonCommand, manual_exposure
+from iriskey.app.meter import manual_exposure
+from iriskey.app.person import PersonCommand
 from iriskey.app.runner import BURST_WRITE_TIMEOUT, HANG_ALLOWANCE_S, UsageError
 from iriskey.app.verify_flow import MAX_BLINK_MS
 from iriskey.camera.capture import CaptureManager

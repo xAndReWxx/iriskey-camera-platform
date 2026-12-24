@@ -37,7 +37,8 @@ SCHEMA_VERSION = 1
 _TOP_KEYS = {"schema_version", "name", "sensor_mode", "output", "fps", "buffer_count", "controls"}
 _SIZE_KEYS = {"width", "height"}
 _CONTROL_KEYS = {"exposure_time_us", "analogue_gain", "lens_position"}
-_OPTIONAL_CONTROL_KEYS = {"auto_exposure"}
+_OPTIONAL_CONTROL_KEYS = {"auto_exposure", "red_only", "measure_light"}
+RED_COLOUR_GAINS = (1.6, 1.0)  # (red, blue) of the P5-T5 recordings of 2026-12-25
 
 
 class ProfileError(ValueError):
@@ -74,6 +75,8 @@ class CameraProfile:
     analogue_gain: float
     lens_position: float
     auto_exposure: bool = False  # AE on: exposure/gain are only the values for AE off
+    red_only: bool = False  # the grey picture is the red part of the light (A39)
+    measure_light: bool = False  # exposure/gain are first values; ``app.meter`` sets them (A39)
 
     @property
     def frame_duration_us(self) -> int:
@@ -90,6 +93,9 @@ class CameraProfile:
         controls["AfMode"] = 0  # libcamera AfModeEnum.Manual
         controls["LensPosition"] = self.lens_position
         controls["FrameDurationLimits"] = (self.frame_duration_us, self.frame_duration_us)
+        if self.red_only:  # fixed colours: an automatic white balance would change the picture
+            controls["AwbEnable"] = False
+            controls["ColourGains"] = RED_COLOUR_GAINS
         return controls
 
 
@@ -136,9 +142,12 @@ def _parse(data: object, expected_name: str) -> CameraProfile:
     sensor = _mapping(top["sensor_mode"], "sensor_mode", _SIZE_KEYS)
     output = _mapping(top["output"], "output", _SIZE_KEYS)
     controls = _mapping(top["controls"], "controls", _CONTROL_KEYS, _OPTIONAL_CONTROL_KEYS)
-    auto = controls.get("auto_exposure", False)
-    if not isinstance(auto, bool):
-        raise ProfileError(f"controls.auto_exposure must be true or false, got {auto!r}")
+    flags = {key: controls.get(key, False) for key in sorted(_OPTIONAL_CONTROL_KEYS)}
+    for key, value in flags.items():
+        if not isinstance(value, bool):
+            raise ProfileError(f"controls.{key} must be true or false, got {value!r}")
+    if flags["auto_exposure"] and flags["measure_light"]:
+        raise ProfileError("controls: auto_exposure and measure_light exclude each other")
 
     mode = (
         _int(sensor["width"], "sensor_mode.width"),
@@ -176,7 +185,7 @@ def _parse(data: object, expected_name: str) -> CameraProfile:
         exposure_time_us=exposure,
         analogue_gain=gain,
         lens_position=lens,
-        auto_exposure=auto,
+        **flags,
     )
 
 

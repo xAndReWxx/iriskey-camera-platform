@@ -12,7 +12,7 @@ import sys
 import numpy as np
 import pytest
 
-pytest.importorskip("cv2")
+cv2 = pytest.importorskip("cv2")
 
 from fixtures.synth_eye import EyeParams, make_eye  # noqa: E402
 from iriskey.modules.eye.detector import PupilDetector  # noqa: E402
@@ -76,6 +76,17 @@ def test_iris_circle_matches_the_ground_truth(kw: dict) -> None:
     assert math.hypot(seg.iris.cx - truth.iris_center[0], seg.iris.cy - truth.iris_center[1]) < 3
     assert abs(seg.iris.r - truth.iris_diameter / 2) < 3
     assert 0.15 < seg.dilation < 0.75
+
+
+def test_the_weak_iris_edge_of_a_real_eye_is_found() -> None:
+    """ISSUE-101: 1.7 to 2.7 grey levels per px in the red light of the room; the limit was 2.5."""
+    img, truth = _eye(3)
+    soft = cv2.GaussianBlur(img, (0, 0), 2.5).astype(np.float32)
+    middle = float(np.median(soft))
+    weak = np.clip(middle + 0.17 * (soft - middle), 0, 255).astype(np.uint8)
+    seg = SEG.segment(weak, _pupil(img))
+    assert seg is not None and 1.2 <= seg.edge_strength < 2.5
+    assert abs(seg.iris.r - truth.iris_diameter / 2) < 4  # type: ignore[attr-defined]
 
 
 def test_no_iris_boundary_gives_none() -> None:

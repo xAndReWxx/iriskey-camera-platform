@@ -21,18 +21,18 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 ---
 
 ### ISSUE-101 — The iris edge of a real eye is weaker than the limit, one eye gives no iris code
-- Date: 2026-12-25 · Sprint/Task: S15 part 1 · Severity: high · Status: open
+- Date: 2026-12-25 · Sprint/Task: S15 part 1 · Severity: high · Status: fixed
 - Symptom: in the first good pictures of real eyes (red part of the light of the room, `docs/reports/p5-t5.md`, third
-  session) `IrisSegmenter` finds no iris circle in one eye (0 of 47 believable pupils) and in only half of the
+  session) `IrisSegmenter` found no iris circle in one eye (0 of 47 believable pupils) and in only half of the
   pictures of the other eye (46 of 91).
 - Root cause: `vision/iris/segment.py` `MIN_EDGE` = 2.5 grey levels per px was set on drawn eyes. The real edge is
   1.7 to 2.7.
-- Fix / workaround: none in the code yet. An analysis run with 1.2 gave codes for 137 of 138 pupils, and no pair
-  of left and right eye came below 0.417. Ten minutes later the same eye was accepted in 81 of 82 pictures and the other
-  eye in none (`docs/reports/p5-t5.md`, fourth session). A new limit must be checked against wrong finds (`scripts/pupil_benchmark.py
-  --iris`) first.
-- Regression test: to be written with the fix.
-- Evidence: replay of physical camera recordings, numbers only.
+- Fix: `MIN_EDGE` = 1.2. Drawn eyes with weak contrast and blur: 54 of 55 right circles instead of 31, and no wrong
+  circle at any limit from 2.5 to 0.7. Cost: a dark spot **without** an iris gets a circle in 150 of 600 drawn pictures
+  instead of 109 (13 instead of 8 if the pupil detector must accept the spot too). Such a code is noise and does not
+  match. Real eyes: 137 of 138 pupils give a code, left against right never came below 0.417.
+- Regression test: `tests/unit/test_iris_core.py::test_the_weak_iris_edge_of_a_real_eye_is_found`.
+- Evidence: replay of physical camera recordings (numbers only) and synthetic.
 
 ### ISSUE-100 — In wide-56 a new gain works some frames later than the code says
 - Date: 2026-12-24 · Sprint/Task: S15-P4 · Severity: medium · Status: fixed in the lamp scripts; `CONTROL_DELAY_FRAMES` itself is unchanged

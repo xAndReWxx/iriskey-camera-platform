@@ -59,6 +59,7 @@ from iriskey.camera.ownership import (
     begin_cleanup,
     owned_camera,
 )
+from iriskey.camera.profiles import ProfileError, load_profile
 from iriskey.camera.source import CameraSource, SourceError, SourceFailedError
 from iriskey.core.bus import FrameBus
 from iriskey.core.events import EventBus, EventWriter
@@ -208,6 +209,11 @@ class Runner:
         codes are handled like those of a recording session; no modules are started.
         ``drives_ir``: the task switches infrared itself (``app.light``)."""
         self._task = task
+        if task is None and self._measures_light():
+            raise UsageError(
+                f"profile {self._config.profile} measures the light only for enrol and verify; "
+                "use another profile here"
+            )
         if self._config.ir.enabled and not (drives_ir and task is not None):
             # Sprint 8 review: never accept IR in the config where nothing drives it.
             raise UsageError("ir.enabled: this command does not drive infrared; keep it false")
@@ -355,6 +361,13 @@ class Runner:
             bus, self._module_events = self._module_events, None
             if bus is not None:
                 bus.close()  # module events are written before camera_stopped
+
+    def _measures_light(self) -> bool:
+        """A wrong profile name is not reported here: the source factory does it."""
+        try:
+            return load_profile(self._config.profile).measure_light
+        except ProfileError:
+            return False
 
     def _work(self, manager: CaptureManager, data: DataDir | None, request: RunRequest) -> int:
         cfg = self._config

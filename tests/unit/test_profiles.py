@@ -35,7 +35,9 @@ def _write(tmp_path: Path, text: str, name: str = "test-120") -> Path:
     return tmp_path
 
 
-@pytest.mark.parametrize("name", ["eye-60", "eye-60-auto", "eye-120", "wide-56", "full-14"])
+@pytest.mark.parametrize(
+    "name", ["eye-60", "eye-60-auto", "eye-120", "eye-red", "wide-56", "full-14"]
+)
 def test_shipped_profiles_load(name: str) -> None:
     profile = load_profile(name)
     assert isinstance(profile, CameraProfile)
@@ -78,6 +80,14 @@ def test_names_that_could_escape_the_directory_are_rejected(tmp_path: Path, name
         load_profile(name, profiles_dir=tmp_path)
 
 
+def test_red_pictures_have_fixed_colours(tmp_path: Path) -> None:
+    assert "AwbEnable" not in load_profile("eye-60").libcamera_controls()
+    red = load_profile("test-120", profiles_dir=_write(tmp_path, VALID + "  red_only: true\n"))
+    controls = red.libcamera_controls()
+    assert controls["AwbEnable"] is False and controls["ColourGains"] == (1.6, 1.0)
+    assert red.red_only and not red.measure_light
+
+
 def test_missing_profile_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(ProfileError, match="not found"):
         load_profile("absent", profiles_dir=tmp_path)
@@ -109,6 +119,9 @@ def test_missing_profile_is_rejected(tmp_path: Path) -> None:
         (VALID.replace("analogue_gain: 2.0", "analogue_gain: 17.0"), "gain"),
         (VALID.replace("lens_position: 8.0", "lens_position: 33.0"), "lens"),
         (VALID.replace("lens_position: 8.0", "lens_position: -1"), "lens"),
+        (VALID + "  red_only: 1\n", "red_only"),
+        (VALID + "  measure_light: soon\n", "measure_light"),
+        (VALID + "  measure_light: true\n  auto_exposure: true\n", "exclude"),
         (VALID + "controls2: {}\n", "unknown"),
         (VALID + "fps: 60.0\n", "duplicate"),
         (VALID.replace("schema_version: 1", "schema_version: 2"), "schema_version"),

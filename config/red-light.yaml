@@ -1,0 +1,12 @@
+# IrisKey in the light of the room, without infrared (A39). Use it with --config:
+#     python -m iriskey --config config/red-light.yaml enrol --subject s001
+# Put a bright white LED lamp beside the camera, at least 50 cm from the face, and do not look into it.
+# Never a halogen, filament or heat lamp: they give most of their power as infrared. Only the differences to config/iriskey.yaml are here.
+profile: eye-red
+still_profile: null
+modules:
+  eye:
+    enabled: false
+    # The picture is wide enough for both eyes: 4.6 iris widths apart, so at least 650 px at the
+    # greatest distance that is accepted. The eye region is narrower than that: never both eyes.
+    settings: {distance_mm: 125.0, roi_x0: 832, roi_y0: 0, roi_x1: 1472, roi_y1: 1296}

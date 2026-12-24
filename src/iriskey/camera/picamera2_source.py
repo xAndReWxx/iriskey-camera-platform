@@ -75,6 +75,7 @@ from iriskey.core.frame import Frame
 REQUIRED_METADATA = ("SensorTimestamp", "ExposureTime", "AnalogueGain", "LensPosition")
 STOP_WAIT_S = 2.0  # longest stop() waits for a busy reader before closing anyway
 CLOSE_WAIT_S = 5.0  # longest a camera stop+close may take before stop() reports failure
+TUNING_FILE = "imx708_noir.json"  # comes with libcamera
 PICAMERA2_TESTED = "0.3.39"  # the internals used by _forget_camera_manager (A9)
 
 
@@ -82,6 +83,21 @@ def _default_factory() -> Any:
     from picamera2 import Picamera2  # lazy: only on the Pi
 
     return Picamera2()
+
+
+RED_ROWS = [1.0, 0.0, 0.0] * 3  # colour matrix: red, green and blue out = red in
+
+
+def _red_factory() -> Any:
+    """The Pi camera with a grey picture (Y) made of the red light only (A39): a brown iris is
+    brighter in red light, the pupil is not. The colour matrix of the camera's own tuning file is
+    replaced, so the image processor does the work and a frame costs nothing more."""
+    from picamera2 import Picamera2  # lazy: only on the Pi
+
+    tuning = Picamera2.load_tuning_file(TUNING_FILE)
+    for entry in Picamera2.find_tuning_algo(tuning, "rpi.ccm")["ccms"]:
+        entry["ccm"] = list(RED_ROWS)
+    return Picamera2(tuning=tuning)
 
 
 EncoderFactory = Callable[[EncoderSettings, BinaryIO], tuple[Any, Any]]
@@ -251,11 +267,10 @@ class Picamera2Source(CameraSource):
         self._encoders: dict[int, Any] = {}  # handle -> Picamera2 encoder
         self._next_handle = 0
         self._max_encoders = max_encoders
-        self._factory = camera_factory
+        real = camera_factory is _default_factory
+        self._factory = _red_factory if real and profile.red_only else camera_factory
         self._poll = poll_interval
-        self._require_owner = (
-            camera_factory is _default_factory if require_owner is None else require_owner
-        )
+        self._require_owner = real if require_owner is None else require_owner
         self._info = SourceInfo(
             name=f"picamera2:{profile.name}",
             width=profile.width,

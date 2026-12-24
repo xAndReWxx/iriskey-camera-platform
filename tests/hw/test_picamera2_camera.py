@@ -48,7 +48,7 @@ def free_camera() -> None:
 
 
 @pytest.mark.hw
-@pytest.mark.parametrize("name", ["eye-60", "eye-120", "wide-56", "full-14"])
+@pytest.mark.parametrize("name", ["eye-60", "eye-120", "eye-red", "wide-56", "full-14"])
 def test_profile_runs_with_complete_metadata_and_applied_controls(
     name: str, free_camera: None
 ) -> None:
@@ -66,6 +66,9 @@ def test_profile_runs_with_complete_metadata_and_applied_controls(
             stamps.append(frame.sensor_ts_ns)
             if frame.index >= SETTLE_FRAMES:
                 m = frame.metadata
+                if profile.red_only:  # A39: every colour out is red in; no white balance
+                    assert m["ColourCorrectionMatrix"] == pytest.approx([1, 0, 0] * 3, abs=0.01)
+                    assert m["ColourGains"] == pytest.approx((1.6, 1.0), abs=0.01)
                 readback.append((m["ExposureTime"], m["AnalogueGain"], m["LensPosition"]))
         applied_fps = source.info.fps
 

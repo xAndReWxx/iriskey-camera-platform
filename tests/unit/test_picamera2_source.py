@@ -15,6 +15,7 @@ import threading
 import time
 import weakref
 from concurrent.futures import CancelledError
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -731,6 +732,53 @@ def test_real_camera_starts_only_inside_owned_camera() -> None:
     source = Picamera2Source(PROFILE)  # default factory: the real Pi camera
     with pytest.raises(SourceNotStartedError, match="owned_camera"):
         source.start()
+
+
+@pytest.mark.parametrize("red", [True, False])
+def test_red_pictures_come_from_the_red_light_only(
+    red: bool, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A39: only the colour matrix of the camera's own tuning is changed, for a red profile."""
+    from iriskey.camera.ownership import CameraLock, owned_camera
+
+    made: list[dict[str, Any]] = []
+
+    class Camera(FakePicamera2):
+        def __init__(self, tuning: dict[str, Any] | None = None) -> None:
+            super().__init__()
+            made.append({"tuning": tuning, "camera": self})
+
+        @staticmethod
+        def load_tuning_file(name: str) -> dict[str, Any]:
+            assert name == "imx708_noir.json"
+            ccms = [{"ct": 2500, "ccm": [2.0] * 9}, {"ct": 6000, "ccm": [3.0] * 9}]
+            return {"algorithms": [{"rpi.awb": {"x": 1}}, {"rpi.ccm": {"ccms": ccms}}]}
+
+        @staticmethod
+        def find_tuning_algo(tuning: dict[str, Any], name: str) -> dict[str, Any]:
+            return next(a[name] for a in tuning["algorithms"] if name in a)
+
+    module = type(sys)("picamera2")
+    module.Picamera2 = Camera  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "picamera2", module)
+    run, procs = tmp_path / "run", tmp_path / "proc"
+    run.mkdir(mode=0o700)
+    procs.mkdir()
+    profile = replace(PROFILE, red_only=red)
+    with pytest.raises(SourceNotStartedError, match="owned_camera"):
+        Picamera2Source(profile).start()  # a red camera needs the one owner too
+    source = Picamera2Source(profile)
+    with owned_camera(source, lock=CameraLock(run / "camera.lock"), proc_root=procs) as cam:
+        cam.read(timeout=1)
+    tuning = made[0]["tuning"]
+    controls = made[0]["camera"].config["controls"]
+    assert len(made) == 1 and controls.get("AwbEnable", True) is not red
+    if not red:
+        assert tuning is None
+        return
+    assert tuning["algorithms"][0] == {"rpi.awb": {"x": 1}}
+    for entry in tuning["algorithms"][1]["rpi.ccm"]["ccms"]:
+        assert entry["ccm"] == [1.0, 0.0, 0.0] * 3
 
 
 def test_owner_check_passes_inside_owned_camera(tmp_path: Any) -> None:

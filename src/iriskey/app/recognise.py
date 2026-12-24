@@ -34,7 +34,8 @@ from iriskey.app.biometrics import AnyThreshold, Gallery
 from iriskey.app.exit_codes import EXIT_OK
 from iriskey.app.light import Light
 from iriskey.app.live import BusFeed, IterFeed, LiveSession, refused
-from iriskey.app.person import PersonCommand, manual_exposure
+from iriskey.app.meter import LightMeter, manual_exposure
+from iriskey.app.person import PersonCommand
 from iriskey.app.runner import HANG_ALLOWANCE_S, UsageError
 from iriskey.app.tries import FILE_NAME, TryLimit
 from iriskey.app.verify_files import load_liveness, load_threshold
@@ -186,7 +187,12 @@ class Recogniser(PersonCommand):
                 return EXIT_OK
             tries.start()
             flow = VerifyFlow(
-                gallery, limit, calibration, self._scale(source.info.width), source.info.fps
+                gallery,
+                limit,
+                calibration,
+                self._scale(source.info.width),
+                source.info.fps,
+                self._settings,
             )
             outcome = flow.run(source, request.onset_ns, request.subject)
             if outcome.verify.decision == "match":
@@ -247,6 +253,7 @@ class Recogniser(PersonCommand):
         source: CameraSource | CaptureManager,
         settled: Callable[[Frame], bool] = lambda _frame: True,
         light: Light | None = None,
+        meter: LightMeter | None = None,
     ) -> LiveSession:
         return LiveSession(
             feed,
@@ -259,6 +266,7 @@ class Recogniser(PersonCommand):
             source=request.input,
             settled=settled,
             light=light,
+            meter=meter,
         )
 
     def _live(
@@ -270,9 +278,11 @@ class Recogniser(PersonCommand):
     ) -> None:
         feed = BusFeed(manager, self._config.stall_timeout_s + HANG_ALLOWANCE_S)
         try:
-            settled = manual_exposure(self._profile())
+            profile = self._profile()
+            meter = LightMeter(profile, manager.set_controls) if profile.measure_light else None
+            settled, width = manual_exposure(profile), manager.info.width
             with self._light(request.lock(), backend) as light:
-                work(self._session(feed, request, manager.info.width, manager, settled, light))
+                work(self._session(feed, request, width, manager, settled, light, meter))
         finally:
             feed.close()
 

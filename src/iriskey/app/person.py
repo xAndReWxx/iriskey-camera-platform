@@ -26,7 +26,6 @@ from iriskey.camera.ownership import CameraLock
 from iriskey.camera.profiles import CameraProfile, ProfileError, load_profile
 from iriskey.camera.source import CameraSource
 from iriskey.core.events import EventWriter
-from iriskey.core.frame import Frame
 from iriskey.core.module import ModuleError, check_settings
 from iriskey.core.recording import error_text
 from iriskey.core.sealed import DataKey
@@ -39,11 +38,14 @@ from iriskey.safety.ir import APPROVED_EXPOSURE_SHA256, ARM_PHRASE
 from iriskey.sinks.datadir import DataDir
 from iriskey.stimulus.controller import StimulusController, build_stimulus
 
-EXPOSURE_TOLERANCE = 0.05  # the sensor rounds the exposure time a little
-GAIN_TOLERANCE = 0.10
 IR_REMINDER = (
     "Reminder: no infrared light on an eye before docs/safety/ir-exposure.md is approved. "
     "Keep the infrared boards unplugged."
+)
+
+LAMP_WORDS = (  # an old lamp gives most of its power as infrared, and this camera sees infrared
+    "Use a white LED lamp, never a halogen, filament or heat lamp. "
+    "Put it at least 50 cm away, beside the camera, and do not look into it."
 )
 
 Ask = Callable[[], str]
@@ -132,6 +134,11 @@ class PersonCommand:
                 f"profile {profile.name} uses auto exposure: it would react to the flash; "
                 "use a profile with a fixed exposure"
             )
+        if profile.measure_light and self._config.ir.enabled:
+            raise UsageError(
+                f"profile {profile.name} measures the light of the room: with infrared use a "
+                "profile with a fixed exposure"
+            )
         return profile
 
     def _check_light(self) -> None:
@@ -142,7 +149,10 @@ class PersonCommand:
             raise UsageError(str(exc)) from None
 
     def _run_camera(self, lock: CameraLock, task: Callable[[CaptureManager], int]) -> int:
-        self._scale(self._profile().width)  # config errors before the camera opens
+        profile = self._profile()
+        self._scale(profile.width)  # config errors before the camera opens
+        if profile.measure_light:
+            self._tell(LAMP_WORDS)
         if self._config.ir.enabled:
             self._check_light()
             self._phrase = self._ask()
@@ -163,21 +173,3 @@ class PersonCommand:
         if not self._config.stimulus.wiring_confirmed:
             raise UsageError("the wiring of the flash LED is not confirmed")
         return build_stimulus(backend, on_event=self._emit)
-
-
-def manual_exposure(profile: CameraProfile) -> Callable[[Frame], bool]:
-    """True for a frame whose metadata shows the exposure and gain of the profile: the
-    first frames after a start, or a camera that changes them, do not count."""
-
-    def settled(frame: Frame) -> bool:
-        exposure = frame.metadata.get("ExposureTime")
-        gain = frame.metadata.get("AnalogueGain")
-        if not isinstance(exposure, int | float) or not isinstance(gain, int | float):
-            return False
-        want_us, want_gain = profile.exposure_time_us, profile.analogue_gain
-        return (
-            abs(exposure - want_us) <= EXPOSURE_TOLERANCE * want_us
-            and abs(gain - want_gain) <= GAIN_TOLERANCE * want_gain
-        )
-
-    return settled

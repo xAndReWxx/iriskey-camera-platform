@@ -1,0 +1,19 @@
+# Eyes in the light of the room, no infrared (A39). The picture is the red part of the light: a brown
+# iris is brighter there, the pupil is not. Full field of view, so aiming is easy; same size of the
+# eye in pixels as the eye-60 mode. Bright white LED light in front of the face, at least 50 cm away;
+# never a halogen, filament or heat lamp (they give most of their power as infrared).
+# exposure_time_us / analogue_gain are only the first values: the program measures the light while
+# the person aims, then keeps it fixed (measure_light, app/meter.py). Only enrol and verify do that,
+# so run, record and still refuse this profile.
+schema_version: 1
+name: eye-red
+sensor_mode: {width: 2304, height: 1296}
+output: {width: 2304, height: 1296}
+fps: 30.0
+buffer_count: 6
+controls:
+  red_only: true
+  measure_light: true
+  exposure_time_us: 10000  # one period of a lamp on 50 Hz mains: no dark bands
+  analogue_gain: 1.5
+  lens_position: 8.0  # dioptres; 8.0 = about 12.5 cm

@@ -52,12 +52,15 @@ class VerifyFlow:
         calibration: Calibration | None,
         scale: Scale,
         fps: float,
+        settings: Mapping[str, object] | None = None,
     ) -> None:
+        """``settings``: the ``eye`` module's settings (detector, eye region)."""
         self._gallery = gallery
         self._spec = spec
         self._calibration = calibration
         self._scale = scale
         self._fps = fps
+        self._settings = {} if settings is None else settings
 
     def run(
         self,
@@ -75,7 +78,7 @@ class VerifyFlow:
         subscription dropped (fifo): any drop, a gap in frame indices, or more than
         ``MAX_RESPONSE_GAP_S`` between two frames (lost by the sensor: the camera numbers
         delivered frames only) makes the liveness invalid (A29)."""
-        tracker = make_tracker(make_detector({}), self._scale, self._fps, MAX_BLINK_MS)
+        tracker = make_tracker(make_detector(self._settings), self._scale, self._fps, MAX_BLINK_MS)
         analysis = AttemptAnalysis(tracker, IrisQuality())
         analysis.set_onset(onset_ns)
         analysis.hole = dropped_frames > 0

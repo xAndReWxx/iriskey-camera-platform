@@ -10,7 +10,7 @@ looks at the same place. A person works the switch; the light is on for about 15
 read at the supply or with a multimeter. Never less than ``--rated-watts``, the power printed for
 the lamp. Distances: from the front of the lamp or lens to the wall, rounded down. Measure at a
 second place on the wall too and keep the higher result.
-The calculation and its strict choices are in ``iriskey.bench.wall_light``.
+The calculation and its strict choices are in ``iriskey.safety.wall_light``.
 
 Evidence: **physical camera** and a calculation. Saves numbers only (``data/ir-wall.jsonl``), no
 pictures. It approves nothing. Exit code: 0 at least 4 s of light are inside the limits with the
@@ -33,9 +33,9 @@ from typing import Any
 import numpy as np
 
 from iriskey.bench import ir_position as ip
-from iriskey.bench import wall_light as wl
 from iriskey.camera.source import CameraSource, SourceError
 from iriskey.core.bus import BusClosedError
+from iriskey.safety import wall_light as wl
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from ir_position import Ask, Place, Stop, Tell, nobody_there, opened  # noqa: E402

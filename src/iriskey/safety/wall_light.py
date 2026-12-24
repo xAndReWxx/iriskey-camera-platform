@@ -28,8 +28,9 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from iriskey.modules.eye.calibration import HFOV_DEG
 from iriskey.safety import exposure as ex
+
+HFOV_DEG = 66.0  # as ``modules.eye.calibration`` (this layer may not import it; a test compares)
 
 UNCERTAINTY = 1.5
 PLACE_MM = 5.0  # width of one place; a wide pupil is 7 mm

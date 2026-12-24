@@ -53,6 +53,7 @@ from iriskey.app.attempt import (
 from iriskey.app.biometrics import AnyThreshold, EnrollmentRefused, Gallery, VerifyResult, enroll
 from iriskey.app.guide import TEXTS, Guide
 from iriskey.app.light import Light, LightError, RoomLight
+from iriskey.app.meter import LightMeter
 from iriskey.app.tries import TryLimit
 from iriskey.app.verify_flow import MAX_BLINK_MS, Emit
 from iriskey.camera.capture import CaptureManager
@@ -159,17 +160,20 @@ class LiveSession:
         source: str,
         settled: Callable[[Frame], bool] = lambda _frame: True,
         light: Light | None = None,
+        meter: LightMeter | None = None,
         rng: random.Random | None = None,
     ) -> None:
         """``settings``: the ``eye`` module's settings (detector). ``settled``: the frame
         has the exposure that was asked for. ``light``: None = the light of the room.
-        ``rng``: tests only."""
+        ``meter``: sets the exposure while the person aims, and then says itself what is
+        ``settled`` (A39). ``rng``: tests only."""
         self._feed = feed
         self._scale = scale
         self._emit = emit
         self._tell = tell
         self._tag = {"attempt_id": attempt_id, "input": source}
-        self._settled = settled
+        self._meter = meter
+        self._settled = settled if meter is None else meter.settled
         self._light: Light = light if light is not None else RoomLight()
         self._lit_from = 0  # ns: frames before this moment do not count
         self._pulses = 0
@@ -268,12 +272,25 @@ class LiveSession:
 
     def enrol(self, store: TemplateStore) -> EnrolOutcome:
         count = len(store.names())
+        best = self.best_code()
+        if isinstance(best, str):
+            return EnrolOutcome("refused", best, count)
+        code, shot = best
+        try:
+            enroll(store, code, quality_passed=True, quality={"edge_blur_px": shot.blur})
+        except EnrollmentRefused:
+            return EnrolOutcome("refused", "too_few_bits", count)
+        return EnrolOutcome("stored", "", len(store.names()))
+
+    def best_code(self) -> tuple[IrisCode, Shot] | str:
+        """Aim, take pictures for two seconds, and give the iris code that agrees best with the
+        others; or the reason why there is none. Stores nothing. **No liveness check.**"""
         while True:
             try:
                 reason = self._aim(ENROL_TIMEOUT_S, ENROL_PULSE_S)
                 reason = reason or self._light_on(ENROL_PULSE_S)
                 if reason:
-                    return EnrolOutcome("refused", reason, count)
+                    return reason
                 shots = self._collect()
             finally:
                 self._light.off()
@@ -281,18 +298,11 @@ class LiveSession:
                 break
         self._say("done")
         if len(shots) < MIN_SHOTS:
-            return EnrolOutcome("refused", "few_good_pictures", count)
+            return "few_good_pictures"
         segmenter = IrisSegmenter()
         codes = [(code_of(segmenter, shot), shot) for shot in shots]
         best = most_typical([(code, shot) for code, shot in codes if code is not None])
-        if best is None:
-            return EnrolOutcome("refused", "pictures_disagree", count)
-        code, shot = best
-        try:
-            enroll(store, code, quality_passed=True, quality={"edge_blur_px": shot.blur})
-        except EnrollmentRefused:
-            return EnrolOutcome("refused", "too_few_bits", count)
-        return EnrolOutcome("stored", "", len(store.names()))
+        return "pictures_disagree" if best is None else best
 
     def _collect(self) -> list[Shot] | None:
         """The sharpest good picture of each slot; None: the eye was lost, aim again."""
@@ -346,6 +356,9 @@ class LiveSession:
             if self._late(now):
                 return "aim_timeout"
             if now < self._lit_from or not self._settled(frame):
+                continue
+            if self._meter is not None and self._meter.adjust(frame):
+                self._guide.restart()  # "good" must be earned with the new exposure
                 continue
             self._look(frame)
             if self._guide.ready(now):

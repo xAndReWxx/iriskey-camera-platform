@@ -23,13 +23,19 @@ import pytest
 
 cv2 = pytest.importorskip("cv2")
 
-from iriskey.bench import wall_light as wl  # noqa: E402
 from iriskey.camera.source import CameraSource, SourceFailedError, SourceInfo  # noqa: E402
 from iriskey.core.frame import Frame  # noqa: E402
+from iriskey.modules.eye import calibration  # noqa: E402
 from iriskey.safety import exposure as ex  # noqa: E402
+from iriskey.safety import wall_light as wl  # noqa: E402
 
 PATH = Path(__file__).resolve().parents[2] / "scripts" / "ir_wall.py"
 W, H = 1152, 648  # the shape of wide-56, half as many pixels
+
+
+def test_the_field_of_view_is_the_one_of_the_eye_module() -> None:
+    """Two layers that may not import each other hold the same number."""
+    assert wl.HFOV_DEG == calibration.HFOV_DEG
 
 
 def _load() -> ModuleType:

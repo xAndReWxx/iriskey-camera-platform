@@ -586,7 +586,7 @@ def test_words_nobody_reads_never_block(monkeypatch: pytest.MonkeyPatch) -> None
     read, write = os.pipe()
     with os.fdopen(write, "w") as full:
         monkeypatch.setattr(sys, "stderr", full)
-        words = cli._Words()
+        words = cli.Words()
         start = time.monotonic()
         for _ in range(5000):
             words("x" * 200)
@@ -601,7 +601,7 @@ def test_a_closed_stderr_is_no_error(monkeypatch: pytest.MonkeyPatch) -> None:
     closed = io.StringIO()
     closed.close()
     monkeypatch.setattr(sys, "stderr", closed)
-    words = cli._Words()
+    words = cli.Words()
     words("Hold still.")
     words.close()
 
