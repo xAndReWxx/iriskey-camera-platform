@@ -28,8 +28,9 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Root cause: `vision/iris/segment.py` `MIN_EDGE` = 2.5 grey levels per px was set on drawn eyes. The real edge is
   1.7 to 2.7.
 - Fix / workaround: none in the code yet. An analysis run with 1.2 gave codes for 137 of 138 pupils, and no pair
-  of left and right eye came below 0.417. A new limit must be checked against wrong finds (`scripts/pupil_benchmark.py
-  --iris`) and against a second session first.
+  of left and right eye came below 0.417. Ten minutes later the same eye was accepted in 81 of 82 pictures and the other
+  eye in none (`docs/reports/p5-t5.md`, fourth session). A new limit must be checked against wrong finds (`scripts/pupil_benchmark.py
+  --iris`) first.
 - Regression test: to be written with the fix.
 - Evidence: replay of physical camera recordings, numbers only.
 
