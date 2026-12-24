@@ -88,7 +88,7 @@ class DimRoom:
             self.i = frame.index
             for at, c in self.asked:
                 if frame.index >= at + 3:
-                    self.now = (c["ExposureTime"], c["AnalogueGain"])
+                    self.now = (c["ExposureTime"], max(1.1228, c["AnalogueGain"]))  # ISSUE-055
             share = (self.lamp * self.now[0] / 1000 * self.now[1]) ** 0.7
             pixels = np.clip(frame.pixels * share, 0, 235).astype(np.uint8)
             self.levels.append(level_of(pixels))
