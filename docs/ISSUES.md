@@ -20,6 +20,14 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-100 — In wide-56 a new gain works some frames later than the code says
+- Date: 2026-12-24 · Sprint/Task: S15-P4 · Severity: medium · Status: fixed in the lamp scripts; `CONTROL_DELAY_FRAMES` itself is unchanged
+- Symptom (physical camera, room light): half the exposure gave 0.55 to 1.1 times the expected level. The metadata showed two gains in pictures that should have one.
+- Root cause: `ControlRequest.effective_index` uses the delays that P2-T2 measured in eye-60. In wide-56 the gain comes later, so the first frames of a mean picture still had the old gain.
+- Fix: `scripts/ir_position.py` and `ir_wall.py` use a frame only if its metadata has the wanted exposure and gain (`bench.ir_position.taken_with`). Other code that changes controls in wide-56 must read the metadata too.
+- Regression test: `tests/unit/test_ir_position.py::test_a_frame_counts_only_with_the_exposure_and_gain_that_were_asked_for`; the simulated camera of `test_ir_wall.py` is 19 frames late
+- Evidence: physical camera, room light
+
 ### ISSUE-099 — No power meter: the light of a lamp from its spot on a wall could come out too low
 - Date: 2026-12-24 · Sprint/Task: S15-P4 · Severity: high (eye safety; found before it was ever used on a lamp) · Status: fixed, not measured on the real lamp yet
 - Why: the user has no power meter and no laser printer. `scripts/ir_wall.py` calculates the **highest possible** light at a distance: electrical power x the share of the light that falls on the brightest place of a white wall.

@@ -213,7 +213,8 @@ def test_the_strict_reading_decides_and_nothing_is_rounded_the_wrong_way() -> No
 
 # --- the whole program with a simulated wall, lamp and person ---------------------------------
 
-DELAY = {"ExposureTime": 11, "AnalogueGain": 12, "LensPosition": 14}  # frames, as on the Pi (P2-T2)
+# Frames until a setting works. In wide-56 the gain comes later than P2-T2 measured (ISSUE-100).
+DELAY = {"ExposureTime": 11, "AnalogueGain": 19, "LensPosition": 14}
 
 
 class WallCamera(CameraSource):

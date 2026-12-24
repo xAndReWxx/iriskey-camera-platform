@@ -48,6 +48,7 @@ OFF_S = 60.0  # then the room is probably brighter than before
 AIM_S = 120.0
 RISE, RISE_LEVEL = 1.5, 8.0  # the lamp is on: this much brighter than dark
 EXTRA_FRAMES = 2
+MAX_LATE_FRAMES = 60
 COARSE, FINE = (2.0, 0.5), (0.4, 0.1)  # focus: reach and step (dioptres)
 FINAL_FRAMES = 15
 
@@ -68,19 +69,28 @@ class Place:
         self._clock = clock
         self._frames = manager.bus.subscribe("ir-position", "latest")
         self._dark = 0.0
+        self._wanted: dict[str, float] = {}
         self._lit_at: float | None = None
         self.may_be_on = True  # until the camera saw it go dark: nobody knows how we found it
 
     # --- pictures -----------------------------------------------------------------------
 
     def _set(self, controls: Mapping[str, float]) -> int:
-        """Returns the first frame that is taken with the new values."""
+        """Returns the first frame that can be taken with the new values."""
+        self._wanted.update(controls)
         return self._manager.set_controls(dict(controls)).effective_index + EXTRA_FRAMES
 
     def _next(self, first: int = 0) -> Frame:
+        """The next frame from ``first`` on that was really taken with the wanted exposure and gain:
+        in wide-56 a new gain comes some frames later than in eye-60 (ISSUE-100)."""
+        late = 0
         while True:
             frame = self._frames.get(timeout=3.0)
-            if frame.index >= first:
+            if frame.index >= first and not ip.taken_with(frame.metadata, self._wanted):
+                late += 1
+                if late > MAX_LATE_FRAMES:
+                    raise Stop("The camera does not take the new setting. Start again.")
+            elif frame.index >= first:
                 if self._lit_at is not None and self._clock() - self._lit_at > MAX_LIGHT_S:
                     raise Stop("The lamp was on for too long.")
                 return frame

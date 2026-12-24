@@ -69,6 +69,18 @@ def test_a_real_eye_moves_so_the_exposure_never_gets_longer_than_4_ms() -> None:
     assert ip.controls_for(1e-6) == {"ExposureTime": 100, "AnalogueGain": 1.0}
 
 
+def test_a_frame_counts_only_with_the_exposure_and_gain_that_were_asked_for() -> None:
+    """ISSUE-100: the metadata of the real camera, 4 ms x gain 8 asked for."""
+    wanted = {"ExposureTime": 4000, "AnalogueGain": 8.0, "LensPosition": 8.0}
+    assert ip.taken_with({"ExposureTime": 3981, "AnalogueGain": 8.0}, wanted)
+    assert not ip.taken_with({"ExposureTime": 3981, "AnalogueGain": 4.0}, wanted)
+    assert not ip.taken_with({"ExposureTime": 2000, "AnalogueGain": 8.0}, wanted)
+    assert not ip.taken_with({}, wanted) and ip.taken_with({}, {"LensPosition": 8.0})
+    lowest = {"ExposureTime": 125, "AnalogueGain": 1.0}
+    assert ip.taken_with({"ExposureTime": 106, "AnalogueGain": 1.1228}, lowest)
+    assert not ip.taken_with({"ExposureTime": 239, "AnalogueGain": 1.1228}, lowest)
+
+
 def test_focus_steps_stay_where_the_lens_can_go() -> None:
     assert ip.focus_steps(8.0, 1.0, 0.5) == [7.0, 7.5, 8.0, 8.5, 9.0]
     assert max(ip.focus_steps(14.8, 2.0, 0.5)) <= 15.0

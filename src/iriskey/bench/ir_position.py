@@ -45,6 +45,22 @@ def controls_for(light_ms: float) -> dict[str, float]:
     return {"ExposureTime": exposure, "AnalogueGain": round(gain, 3)}
 
 
+def taken_with(metadata: Mapping[str, object], wanted: Mapping[str, float]) -> bool:
+    """Was the frame taken with this exposure and gain? The camera rounds the exposure to its lines
+    and its lowest gain is 1.12."""
+    for name, spare in (("ExposureTime", 40.0), ("AnalogueGain", 0.0)):
+        if name not in wanted:
+            continue
+        value, want = metadata.get(name), wanted[name]
+        if not isinstance(value, int | float):
+            return False
+        if abs(value - want) > max(spare, 0.03 * want) and not (
+            name == "AnalogueGain" and want <= 1.13 and value <= 1.13
+        ):
+            return False
+    return True
+
+
 def next_light_ms(light_ms: float, level: float) -> float:
     """The next exposure x gain to try for ``PAPER_LEVEL``; the same value = nothing to change
     or the end of the range."""
