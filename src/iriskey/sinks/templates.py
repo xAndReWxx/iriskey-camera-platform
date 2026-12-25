@@ -10,11 +10,13 @@ this store refuses a DataDir without a key). Deleting a subject (``delete-subjec
 A19) removes its templates with the folder.
 
 The store keeps opaque, versioned records: ``code_format`` (e.g. ``iris-a24-v1``),
-``payload`` bytes (the iris module turns an ``IrisCode`` into them) and a few quality
-numbers. It never decides a match and never returns a list of scores.
+``payload`` bytes (the iris module turns an ``IrisCode`` into them), which eye it is, and a few
+quality numbers. It never decides a match and never returns a list of scores.
 
 Plain layout inside the seal: ``IKTPL1\\n`` + one JSON header line (``code_format``,
-``payload_bytes``, ``quality``) + the payload. Every field is checked on load.
+``payload_bytes``, ``quality``, ``eye``) + the payload. Every field is checked on load.
+``eye`` is one letter for both eyes, so the size of the file says nothing (Sprint 18, A41);
+a template from before has no such field.
 """
 
 from __future__ import annotations
@@ -27,6 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from iriskey.core.eyes import EYES, LEFT, NONE, RIGHT
 from iriskey.core.sealed import SealedFormatError, SealedKeyError, reader_for, writer_for
 from iriskey.sinks.datadir import DataDir, DataDirError
 
@@ -39,6 +42,7 @@ MAX_HEADER = 4096
 MAX_TEMPLATES = 64  # per subject
 FORMAT_RE = re.compile(r"[a-z0-9][a-z0-9.-]{0,31}")
 QUALITY_KEYS = 16
+EYE_LETTERS = {RIGHT: "R", LEFT: "L", NONE: "-"}
 
 
 class TemplateError(ValueError):
@@ -50,8 +54,11 @@ class TemplateRecord:
     code_format: str
     payload: bytes
     quality: Mapping[str, float] = field(default_factory=dict)
+    eye: str = field(default=NONE, repr=False)  # of the person; NONE: nobody noted it
 
     def __post_init__(self) -> None:
+        if self.eye not in (*EYES, NONE):
+            raise TemplateError("eye must be right, left or none")
         if not isinstance(self.code_format, str) or not FORMAT_RE.fullmatch(self.code_format):
             raise TemplateError("code_format must be a short lowercase name")
         if not isinstance(self.payload, bytes) or not 0 < len(self.payload) <= MAX_PAYLOAD:
@@ -99,6 +106,7 @@ class TemplateStore:
                 "code_format": record.code_format,
                 "payload_bytes": len(record.payload),
                 "quality": dict(record.quality),
+                "eye": EYE_LETTERS[record.eye],
             },
             sort_keys=True,
         ).encode()
@@ -172,15 +180,20 @@ def _parse(data: bytes) -> TemplateRecord:
         header = json.loads(rest[:end].decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise TemplateError("template header is not JSON") from None
-    if not isinstance(header, dict) or set(header) != {"code_format", "payload_bytes", "quality"}:
+    known = {"code_format", "payload_bytes", "quality"}
+    if not isinstance(header, dict) or set(header) not in (known, known | {"eye"}):
         raise TemplateError("template header has wrong keys")
+    letter = header.get("eye", EYE_LETTERS[NONE])
+    eye = next((word for word, known_letter in EYE_LETTERS.items() if known_letter == letter), None)
+    if eye is None:
+        raise TemplateError("template eye is not known")
     payload = rest[end + 1 :]
     size = header["payload_bytes"]
     if isinstance(size, bool) or not isinstance(size, int) or size != len(payload):
         raise TemplateError("template payload length does not match")
     if not isinstance(header["quality"], dict):
         raise TemplateError("template quality must be a mapping")
-    return TemplateRecord(header["code_format"], payload, header["quality"])
+    return TemplateRecord(header["code_format"], payload, header["quality"], eye)
 
 
 def _sync_dir(path: Path) -> None:

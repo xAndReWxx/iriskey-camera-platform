@@ -82,7 +82,7 @@ class Place:
     def __init__(self, root: Path, ir: dict[str, object], **more: object) -> None:
         self.data, self.keys = _private(root / "data"), _private(root / "keys")
         self.lock_dir = _private(root / "state")
-        for name in ("data.key", "events.key"):
+        for name in ("data.key", "events.key", "eye.key"):
             create_secret_file(self.keys / name)
         raw = {
             "data_dir": self.data.as_posix(),

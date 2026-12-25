@@ -113,6 +113,7 @@ def test_cli_init_keys_creates_once(tmp_path: Path) -> None:
     assert first.returncode == 0, first.stderr
     assert b'"data_key": "created"' in first.stdout
     assert b'"preview_token": "created"' in first.stdout
+    assert b'"eye_key": "created"' in first.stdout
     secret = (keys / "data.key").read_bytes()
     second = _cli("--config", str(cfg), "init-keys")
     assert second.returncode == 0

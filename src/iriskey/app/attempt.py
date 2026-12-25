@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -39,11 +39,13 @@ from iriskey.app.biometrics import (
     VerifyResult,
     verify_attempt,
 )
+from iriskey.core.eyes import NONE
 from iriskey.core.frame import Frame
 from iriskey.modules.eye.calibration import Scale
 from iriskey.modules.eye.detector import PupilResult
 from iriskey.modules.eye.quality import IrisQuality, QualityResult
 from iriskey.modules.eye.tracker import PupilTracker
+from iriskey.vision.gaze import PupilPlace
 from iriskey.vision.iris import (
     Circle,
     IrisCode,
@@ -97,6 +99,13 @@ class FlowOutcome:
     liveness: LivenessResult
     frames: int
     pupil_found: int
+    look: str = field(default=NONE, repr=False)  # to which side after the flash (A41); hidden
+
+
+def place_of(pupil: PupilResult | None) -> PupilPlace | None:
+    if pupil is None:
+        return None
+    return PupilPlace(pupil.cx, pupil.cy, pupil.major, pupil.minor, pupil.angle)
 
 
 def circle_of(pupil: PupilResult) -> Circle:

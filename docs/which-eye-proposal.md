@@ -1,6 +1,7 @@
 # Proposal (S18-T1): which eye matched
 
-Date: 2026-12-22 · Status: **PROPOSAL, waits for the user. No code is written.**
+Date: 2026-12-22 · Status: **approved by the user on 2026-12-25** (all four questions: yes). Section 8 says how it is
+built and what was added.
 
 Wanted: right eye = open; left eye = open and send a silent alarm. The platform only reports which
 eye matched. Nobody who watches the network, the screen or the logs may see the difference.
@@ -102,3 +103,39 @@ proposal: **no code is written.**
   in section 3.
 
 Question for the user: may every attempt take about 3 seconds longer for this?
+
+## 8. How it is built (2026-12-25, A41)
+
+The four answers of the user: the keyed code is fine; "try again" when it is not clear; one message after every
+attempt; every attempt may take about 3 seconds longer.
+
+**The hidden field.** `eye` = HMAC-SHA256(`eye.key`, "iriskey.eye/v1", `event_id`, `attempt_id`, value). The value has
+two parts of fixed length: the eye (`right`, `left`, `none`) and where it looked (`none`, `right`, `left`). Only a match
+carries them; every other answer carries `none`, `none`. The event writer refuses a plain word in this field. `verify`
+does not start without `eye.key` (`iriskey init-keys` makes it).
+
+**Enrolling.** `iriskey enrol --eye right` or `--eye left`. The letter is inside the encrypted file, with the same length
+for both. A code is refused when it looks like the eye that is saved as the **other** one, or not like the eye saved
+before under the same word: one wrong word would be a false alarm, or no alarm. Codes from before have no word: they can
+match, but nobody knows which eye it was.
+
+**Looking right.** After the flash measurement the platform says "Nearly done. Keep looking into the camera." to
+everybody and watches for 3 seconds, after **every** measured attempt. A look counts when the pupil moves at least 2 mm to
+that side **and** gets narrower, as a turned eye does; a head that only moves does not count. 2 of the 3 seconds are
+needed (`verify.look_hold_s`).
+
+**Same time (added while building).** Searching for an eye that looks away takes longer than following one that looks
+straight. So the answer leaves at a fixed moment after the watching, not when the program is ready. No words are said while
+it watches, because "I cannot see an eye" would show that somebody looked away.
+
+**The door program** (`examples/consumer/iriskey_screen.py --alarm <settings>` and `iriskey_alarm.py`):
+
+- Which eye and which side raise the alarm is in a private settings file, never in the platform or in this repository.
+- The answer is shown first. After that a separate thread reads the hidden code and puts **one sealed message of 60
+  bytes** into a queue file, for every attempt. It is sent after a fixed delay. "Nothing" and "alarm" look the same in
+  the file and on the network, and wait in the same queue when the receiver does not answer.
+- The receiver answers with a code only it can make. Only then is the message removed: a false receiver cannot
+  swallow an alarm.
+- A third kind of message, "trouble", tells the receiver that the hidden code could not be read (wrong `eye.key`) or that
+  the matched code has no eye. Nothing of this is shown at the door.
+- `alarm_receiver.py` is a **simulated** receiver for tests. The message to a trusted person (S18-T5) is not built.

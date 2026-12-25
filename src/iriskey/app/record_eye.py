@@ -49,6 +49,7 @@ from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import CameraLock
 from iriskey.camera.source import SourceError, SourceInfo
 from iriskey.core.bus import FrameBus
+from iriskey.core.eyes import EYES
 from iriskey.core.recording import open_new_private
 from iriskey.core.sealed import writer_for
 from iriskey.modules.eye import make_detector, make_tracker
@@ -67,7 +68,6 @@ GOOD_SHARE = 0.5  # of the pictures that were checked (provisional)
 SAME_DAY_S = 12 * 3600.0
 NOTE_SCHEMA = "iriskey.eye-recording/v1"
 NOTE_SUFFIX = ".note"
-EYES = ("right", "left")
 _random = secrets.SystemRandom()
 NOTE_RE = re.compile(r"eye-(right|left)-day([12])-(\d{8}T\d{6}Z)-\d+-[0-9a-f]+\.note")
 LATE_S = 0.1  # the flash comes with the next picture, and that one may be late (ISSUE-104)

@@ -28,6 +28,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from iriskey.bench.biometric_eval import fmr_upper_bound
+from iriskey.core import eyes
 
 LEFT, RIGHT = (
     "picture_left",
@@ -35,7 +36,7 @@ LEFT, RIGHT = (
 )  # the place in the picture, not left/right of a person
 EYES = (LEFT, RIGHT)
 NOT_NOTED = "eye_not_noted"
-NONE, UNCLEAR = "none", "unclear"
+NONE, UNCLEAR = eyes.NONE, eyes.UNCLEAR
 ANSWERS = (LEFT, RIGHT, NONE, UNCLEAR)
 
 
@@ -50,14 +51,10 @@ class Take:
 
 
 def which_eye(left: float, right: float, limit: float, margin: float) -> str:
-    """The answer for the distances to the two entries (``inf`` or ``nan``: not comparable)."""
-    if not (math.isfinite(left) and math.isfinite(right)):
-        return UNCLEAR  # the other entry could be just as close: nobody knows
-    if min(left, right) > limit:
-        return NONE
-    if max(left, right) <= limit or abs(left - right) < margin:
-        return UNCLEAR
-    return LEFT if left < right else RIGHT
+    """The answer for the distances to the two entries, by the rule of the platform. The words
+    here are places in the picture; the rule itself is the same for both sides."""
+    answer = eyes.closer_entry(right, left, limit, margin)
+    return {eyes.RIGHT: RIGHT, eyes.LEFT: LEFT}.get(answer, answer)
 
 
 def evaluate(

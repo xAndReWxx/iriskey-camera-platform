@@ -54,6 +54,7 @@ DEFAULT_KEYS_DIR = "~/.config/iriskey"
 DATA_KEY_FILE = "data.key"
 PREVIEW_TOKEN_FILE = "preview.token"  # noqa: S105 - a file name, not a secret
 EVENTS_KEY_FILE = "events.key"  # Sprint 12: HMAC key for signed events (A29)
+EYE_KEY_FILE = "eye.key"  # Sprint 18: hides which eye it was (A41); only for the door program
 MAX_CONFIG_BYTES = 64 * 1024
 
 
@@ -80,6 +81,7 @@ class VerifyConfig:
     files_dir: str = "config/verify"
     max_tries: int = 5
     window_minutes: float = 10.0
+    look_hold_s: float = 2.0  # how long the eye must look to one side after the match (A41)
 
     @property
     def files_path(self) -> Path:
@@ -130,6 +132,10 @@ class AppConfig:
     @property
     def events_key_path(self) -> Path:
         return self.keys_path / EVENTS_KEY_FILE
+
+    @property
+    def eye_key_path(self) -> Path:
+        return self.keys_path / EYE_KEY_FILE
 
     def check_keys_dir(self) -> None:
         """S7: the keys must live outside the data dir (not containing it either) and
@@ -241,13 +247,16 @@ def parse_config(data: object) -> AppConfig:
 def _verify(data: object) -> VerifyConfig:
     if not isinstance(data, Mapping):
         raise ConfigError("verify must be a mapping")
-    _check_keys("verify", data, {"files_dir", "max_tries", "window_minutes"})
+    _check_keys("verify", data, {"files_dir", "max_tries", "window_minutes", "look_hold_s"})
     default = VerifyConfig()
     return VerifyConfig(
         files_dir=check_data_dir(data.get("files_dir", default.files_dir), "verify.files_dir"),
         max_tries=_int("verify.max_tries", data.get("max_tries", default.max_tries), 1, 20),
         window_minutes=_number(
             "verify.window_minutes", data.get("window_minutes", default.window_minutes), 1, 1440
+        ),
+        look_hold_s=_number(
+            "verify.look_hold_s", data.get("look_hold_s", default.look_hold_s), 1.6, 2.6
         ),
     )
 

@@ -64,7 +64,10 @@ from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Protocol, TextIO
 
+from iriskey.core.eyes import Hidden
+
 SCHEMA = "iriskey.event/v1"
+HIDDEN_EVENT, HIDDEN_FIELD = "verify_result", "eye"  # the only place for a ``Hidden`` (A41)
 MAX_TEXT = 200
 CUT_FIELDS = frozenset({"error"})  # cut to MAX_TEXT instead of refused
 FIELD_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
@@ -109,7 +112,10 @@ EVENT_FIELDS: Mapping[str, frozenset[str]] = {
     # Sprint 10 (A26): biometric outcomes. Decision and counts only: never a distance,
     # a score list, a template or a subject code.
     # ``demo``: made with a limit that was not tested on enough people (A36).
-    "verify_result": frozenset({"decision", "reason", "templates", "demo", "attempt_id", "input"}),
+    # ``eye``: which eye, and where it looked, as a code only the door program can read (A41).
+    "verify_result": frozenset(
+        {"decision", "reason", "templates", "demo", "attempt_id", "input", HIDDEN_FIELD}
+    ),
     # Sprint 14 (A36): enrolment outcome, and the words that guide the person.
     "enrol_result": frozenset({"decision", "reason", "templates", "attempt_id", "input"}),
     "guide": frozenset({"hint", "attempt_id", "input"}),
@@ -171,13 +177,15 @@ def check_payload(
             allowed = extra.get(event_type)
     if allowed is None:
         raise EventError(f"unknown event {event_type!r}")
-    clean: dict[str, Scalar] = {}
+    clean: dict[str, Any] = {}  # scalars, and at most one Hidden: ``_record`` makes it a text
     for key, value in payload.items():
         if not isinstance(key, str) or not FIELD_RE.fullmatch(key):
             raise EventError(f"field name {key!r} is not allowed")
         if key not in allowed:
             raise EventError(f"field {key!r} is not part of {event_type}")
-        clean[key] = _clean(key, value)
+        if ((event_type, key) == (HIDDEN_EVENT, HIDDEN_FIELD)) != isinstance(value, Hidden):
+            raise EventError("which eye it was leaves the platform only as a hidden code")
+        clean[key] = value if isinstance(value, Hidden) else _clean(key, value)
     return clean
 
 
@@ -231,10 +239,14 @@ class _Identity:
         return record
 
     def _record(self, event_type: str, payload: dict[str, Scalar]) -> Record:
+        event_id = secrets.token_hex(16)
+        for name, value in payload.items():
+            if isinstance(value, Hidden):  # new in every event: it depends on the event id
+                payload = {**payload, name: value.code(event_id)}
         return {
             "schema": SCHEMA,
             "event_type": event_type,
-            "event_id": secrets.token_hex(16),
+            "event_id": event_id,
             "ts_wall": _wall(),
             "ts_mono_ns": time.monotonic_ns(),
             "source": self.source,

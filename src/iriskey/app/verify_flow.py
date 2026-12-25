@@ -21,13 +21,16 @@ There is no door or lock logic here (D5).
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 
-from iriskey.app.attempt import AttemptAnalysis, FlowOutcome, conclude
+from iriskey.app.attempt import AttemptAnalysis, FlowOutcome, conclude, place_of
 from iriskey.app.biometrics import AnyThreshold, Gallery
+from iriskey.core.eyes import NONE, Hidden
 from iriskey.core.frame import Frame
 from iriskey.modules.eye import make_detector, make_tracker
 from iriskey.modules.eye.calibration import Scale
 from iriskey.modules.eye.quality import IrisQuality
+from iriskey.vision.gaze import GazeWatch
 from iriskey.vision.liveness import Calibration
 
 __all__ = ["Emit", "FlowOutcome", "VerifyFlow", "emit_outcome"]
@@ -38,9 +41,16 @@ MAX_BLINK_MS = 500.0
 Emit = Callable[[str, Mapping[str, object]], None]
 
 
-def emit_outcome(emit: Emit, outcome: FlowOutcome, attempt_id: str, source: str) -> None:
-    tag = {"attempt_id": attempt_id, "input": source}
+def emit_outcome(
+    emit: Emit, outcome: FlowOutcome, attempt_id: str, source: str, eye_key: bytes
+) -> None:
+    """The two events of one attempt. Every ``verify_result`` has the hidden code, with the same
+    length; only a match says something in it (A41)."""
+    tag: dict[str, object] = {"attempt_id": attempt_id, "input": source}
     emit("liveness_result", {**outcome.liveness.event_fields(), **tag})
+    match = outcome.verify.decision == "match"
+    look = outcome.look if match else NONE
+    tag["eye"] = Hidden(eye_key, attempt_id, outcome.verify.eye, look)
     emit("verify_result", {**outcome.verify.event_fields(), **tag})
 
 
@@ -53,8 +63,11 @@ class VerifyFlow:
         scale: Scale,
         fps: float,
         settings: Mapping[str, object] | None = None,
+        look_hold_s: float = 2.0,
     ) -> None:
-        """``settings``: the ``eye`` module's settings (detector, eye region)."""
+        """``settings``: the ``eye`` module's settings (detector, eye region). ``look_hold_s``: how
+        long the eye must look to one side after the measurement (A41)."""
+        self._look_hold_s = look_hold_s
         self._gallery = gallery
         self._spec = spec
         self._calibration = calibration
@@ -67,14 +80,10 @@ class VerifyFlow:
         frames: Iterable[Frame],
         onset_ns: int,
         subject: str,
-        emit: Emit | None = None,
         *,
-        attempt_id: str = "",
-        source: str = "replay",
         dropped_frames: int = 0,
     ) -> FlowOutcome:
-        """``attempt_id``: echoed in the events (a consumer matches the answer to its
-        request); ``source``: ``replay`` or ``camera``; ``dropped_frames``: frames the
+        """``dropped_frames``: frames the
         subscription dropped (fifo): any drop, a gap in frame indices, or more than
         ``MAX_RESPONSE_GAP_S`` between two frames (lost by the sensor: the camera numbers
         delivered frames only) makes the liveness invalid (A29)."""
@@ -82,13 +91,18 @@ class VerifyFlow:
         analysis = AttemptAnalysis(tracker, IrisQuality())
         analysis.set_onset(onset_ns)
         analysis.hole = dropped_frames > 0
-        for frame in frames:
-            if analysis.frames >= MAX_FRAMES or frame.sensor_ts_ns > analysis.end_ns:
+        gaze = GazeWatch(self._scale.px_per_mm, self._look_hold_s)
+        for n, frame in enumerate(frames):
+            ts = frame.sensor_ts_ns
+            if n >= MAX_FRAMES or gaze.done:
                 break
-            analysis.add(frame)
+            if ts <= analysis.end_ns:
+                analysis.add(frame)
+                gaze.before(ts, place_of(tracker.last_pupil))
+            else:  # the recording may end before the watching does: then no look was seen
+                tracker.update(frame.index, ts, frame.pixels)
+                gaze.add(ts, place_of(tracker.last_pupil))
         outcome = conclude(
             analysis, self._gallery, subject, self._spec, self._calibration, self._scale
         )
-        if emit is not None:
-            emit_outcome(emit, outcome, attempt_id, source)
-        return outcome
+        return replace(outcome, look=gaze.result())

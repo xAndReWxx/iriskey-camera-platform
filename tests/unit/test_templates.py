@@ -417,6 +417,7 @@ def test_the_biometric_events_are_in_the_schema() -> None:
         "demo",
         "attempt_id",
         "input",
+        "eye",  # a hidden code, never a word (A41)
     }
     check_payload("verify_result", {"decision": "match", "reason": "", "templates": 2})
     with pytest.raises(EventError):

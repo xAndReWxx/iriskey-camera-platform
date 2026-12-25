@@ -21,7 +21,7 @@ from fixtures.eye_cache import drawn_eye, with_noise  # noqa: E402
 from fixtures.synth_eye import EyeParams, make_eye  # noqa: E402
 from fixtures.synth_plr import PlrParams, model  # noqa: E402
 from iriskey.app.biometrics import Gallery, ThresholdSpec, enroll  # noqa: E402
-from iriskey.app.verify_flow import VerifyFlow  # noqa: E402
+from iriskey.app.verify_flow import VerifyFlow, emit_outcome  # noqa: E402
 from iriskey.camera.replay_source import FileReplaySource  # noqa: E402
 from iriskey.core.frame import Frame  # noqa: E402
 from iriskey.core.recording import ReplayWriter  # noqa: E402
@@ -124,7 +124,8 @@ def _run(setup, name: str, calibration=CAL):  # type: ignore[no-untyped-def]
     events: list = []
     flow = VerifyFlow(gallery, SPEC, calibration, SCALE, FPS)
     with FileReplaySource(recordings[name], key=key) as source:
-        out = flow.run(source, ONSET, "s001", emit=lambda n, f: events.append((n, dict(f))))
+        out = flow.run(source, ONSET, "s001")
+    emit_outcome(lambda n, f: events.append((n, dict(f))), out, "", "replay", bytes(32))
     return out, events
 
 
@@ -134,6 +135,7 @@ def test_a_live_genuine_attempt_matches(setup) -> None:  # type: ignore[no-untyp
     assert out.verify.decision == "match"
     assert out.pupil_found == out.frames
     assert [e[0] for e in events] == ["liveness_result", "verify_result"]
+    assert repr(events[1][1].pop("eye")) == "Hidden()"  # which eye it was is never shown (A41)
     assert events[1][1] == {
         "decision": "match",
         "reason": "",
@@ -286,9 +288,8 @@ def test_the_sharpest_picture_of_the_baseline_is_compared(setup, monkeypatch) ->
 
 
 def test_without_a_match_limit_there_is_no_decision(setup) -> None:  # type: ignore[no-untyped-def]
-    events: list = []
     flow = VerifyFlow(setup[0], None, CAL, SCALE, FPS)
-    out = flow.run(_frames(7, LIVE), ONSET, "s001", emit=lambda n, f: events.append(dict(f)))
+    out = flow.run(_frames(7, LIVE), ONSET, "s001")
     assert (out.verify.decision, out.verify.reason) == ("no_decision", "no_threshold")
     assert not out.liveness.passed
 

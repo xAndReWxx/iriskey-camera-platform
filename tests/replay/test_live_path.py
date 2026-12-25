@@ -10,6 +10,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -232,7 +233,16 @@ def test_the_guide_brings_the_eye_to_the_right_place(store: TemplateStore, tmp_p
         return next((scene for end, scene in steps if t < end), Scene())
 
     out, bench, _ = _verify(store, tmp_path, LiveEye(script))
-    assert bench.hints == ["no_eye", "closer", "further", "hold_still", "open_eye", "ok", "done"]
+    assert bench.hints == [
+        "no_eye",
+        "closer",
+        "further",
+        "hold_still",
+        "open_eye",
+        "ok",
+        "wait",
+        "done",
+    ]
     assert out.verify.decision == "match"
     text = " ".join(bench.words)
     assert not any(ch.isdigit() for ch in text)  # words only: no size, distance or score
@@ -252,7 +262,7 @@ def test_looking_away_before_the_flash_starts_the_aiming_again(
 ) -> None:
     eye = LiveEye(lambda t: Scene(person=None if 1.0 < t < 2.0 else 7))
     out, bench, _ = _verify(store, tmp_path, eye)
-    assert bench.hints == ["ok", "no_eye", "ok", "done"]
+    assert bench.hints == ["ok", "no_eye", "ok", "wait", "done"]
     assert eye.onset is not None and eye.onset > 7_000_000_000 + int((2.0 + 1.5) * 1e9)
     assert out.verify.decision == "match"
 
@@ -330,7 +340,7 @@ class Place:
         self.files = tmp_path / "files"
         self.files.mkdir()
         self.lock_dir = _private(tmp_path / "state")
-        for name in ("data.key", "events.key"):
+        for name in ("data.key", "events.key", "eye.key"):
             create_secret_file(self.keys / name)
         (self.files / "liveness.yaml").write_text(yaml.safe_dump(LIVENESS), encoding="utf-8")
         repo = AppConfig().verify.files_path / "threshold-demo.yaml"
@@ -390,7 +400,7 @@ def test_enrol_then_verify_on_a_running_camera(tmp_path: Path) -> None:
     """The real thing except for the hardware: camera thread, bus, one owner, the LED
     controller on a fake pin, sealed templates, signed events, real time."""
     place = Place(tmp_path)
-    assert place.camera().enrol(place.request()) == EXIT_OK
+    assert place.camera().enrol(place.request(eye="right")) == EXIT_OK
     assert place.events("enrol_result")[0]["decision"] == "stored"
     assert place.gpio.log == []  # enrolment never touches the LED
     assert place.camera().verify(place.request(demo=True)) == EXIT_OK
@@ -466,7 +476,7 @@ def test_a_camera_that_ignores_the_exposure_never_gets_a_flash(
 def test_an_unsafe_data_folder_is_a_storage_error(tmp_path: Path) -> None:
     place = Place(tmp_path)
     place.data.rmdir()
-    assert place.camera().enrol(place.request()) == EXIT_STORAGE
+    assert place.camera().enrol(place.request(eye="right")) == EXIT_STORAGE
     assert place.camera().verify(place.request(demo=True)) == EXIT_STORAGE
     assert place.opened == 0
 
@@ -540,9 +550,11 @@ def test_the_commands_on_recordings(recordings, capsys) -> None:  # type: ignore
     code, events, _ = _cli(place, "verify", "right", capsys, *verify)
     assert code == 0 and events["verify_result"]["reason"] == "no_templates"
     assert not (place.data / "subjects").exists()  # verify creates nothing
-    code, events, err = _cli(place, "enrol", "right", capsys)
+    code, events, err = _cli(place, "enrol", "right", capsys, "--eye", "right")
     assert code == 0 and events["enrol_result"]["decision"] == "stored", err
     code, events, err = _cli(place, "verify", "right", capsys, *verify)
+    hidden = events["verify_result"].pop("eye")  # which eye: only for the door program (A41)
+    assert re.fullmatch(r"[0-9a-f]{64}", hidden)
     assert events["verify_result"] == {
         "decision": "match",
         "reason": "",
@@ -568,8 +580,8 @@ def test_the_commands_on_recordings(recordings, capsys) -> None:  # type: ignore
         ["verify", "--subject", "s001", "--recording", "x"],
         ["verify", "--subject", "s001", "--source", "replay"],
         ["verify", "--subject", "s001", "--lock-dir", "x"],
-        ["enrol", "--subject", "s001", "--source", "replay", "--recording", "x"],
-        ["enrol", "--subject", "Real Name"],
+        ["enrol", "--subject", "s001", "--eye", "left", "--source", "replay", "--recording", "x"],
+        ["enrol", "--subject", "Real Name", "--eye", "left"],
         ["verify", "--subject", "s001", "--attempt-id", "a b"],
     ],
 )
@@ -618,12 +630,13 @@ def test_a_missing_or_foreign_recording_is_a_usage_error(
     recordings, tmp_path: Path, capsys
 ) -> None:  # type: ignore[no-untyped-def]
     place, _ = recordings
-    code, _, err = _cli(place, "enrol", "nothing-here", capsys)
+    code, _, err = _cli(place, "enrol", "nothing-here", capsys, "--eye", "right")
     assert code == 2 and "recording" in err
     other = Place(tmp_path)  # another key
     os.replace(other.config_file, other.config_file.with_name("c.yaml"))
     code = cli.main(
         ["--config", str(other.config_file.with_name("c.yaml")), "enrol", "--subject", "s001"]
+        + ["--eye", "right"]
         + ["--source", "replay", "--recording", str(place.lock_dir.parent / "right")]
         + ["--lock-dir", str(other.lock_dir)]
     )

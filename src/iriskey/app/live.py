@@ -19,6 +19,12 @@ eye was right for ``READY_S``. **Wait:** from here every frame counts. The flash
 and only when the last half second is complete. An eye that is lost goes back to aiming.
 The whole aiming time is limited.
 
+**After the measurement (S18-T6, A41)** the eye is watched for 3 s more, after every attempt with a
+flash: did it look to one side? Nobody may see that something happened there. So everybody hears
+the same words, the guide says nothing while it watches, and ``verify`` returns at a **fixed
+moment** of the frames' clock (``ANSWER_S`` after the watching). Without that, the longer search
+for an eye that looks away would give it away.
+
 A **random flash time** makes a video that simply runs useless, unless its reflex falls at the
 right moment by luck: about the width of the accepted latency range divided by the waiting
 range, on each try. That is one reason why the number of tries is limited (``app.tries``).
@@ -36,7 +42,7 @@ import math
 import random
 import secrets
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import numpy as np
@@ -49,8 +55,16 @@ from iriskey.app.attempt import (
     circle_of,
     code_of,
     conclude,
+    place_of,
 )
-from iriskey.app.biometrics import AnyThreshold, EnrollmentRefused, Gallery, VerifyResult, enroll
+from iriskey.app.biometrics import (
+    AnyThreshold,
+    EnrollmentRefused,
+    Gallery,
+    VerifyResult,
+    check_eye,
+    enroll,
+)
 from iriskey.app.guide import TEXTS, Guide
 from iriskey.app.light import Light, LightError, RoomLight
 from iriskey.app.meter import LightMeter
@@ -59,12 +73,14 @@ from iriskey.app.verify_flow import MAX_BLINK_MS, Emit
 from iriskey.camera.capture import CaptureManager
 from iriskey.camera.source import SourceFailedError
 from iriskey.core.bus import BusClosedError
+from iriskey.core.eyes import NONE
 from iriskey.core.frame import Frame
 from iriskey.modules.eye import make_detector, make_tracker
 from iriskey.modules.eye.calibration import Scale
 from iriskey.modules.eye.quality import IrisQuality, QualityResult
 from iriskey.sinks.templates import TemplateStore
 from iriskey.stimulus.controller import StimulusError
+from iriskey.vision.gaze import WATCH_S, GazeWatch
 from iriskey.vision.iris import IrisCode, IrisSegmenter, hamming
 from iriskey.vision.liveness import Calibration, LivenessResult
 from iriskey.vision.plr import RESPONSE_S, WINDOW_S
@@ -82,6 +98,8 @@ AIM_PULSE_S = 5.0
 MEASURE_PULSE_S = 4.5
 ENROL_PULSE_S = 2.5  # SLOT_S x SLOTS, and a little for the first frames
 SETTLE_S = 0.05  # frames of the first moment may be half dark
+WATCH_PULSE_S = WATCH_S + SETTLE_S + 0.1  # looking to one side; only if this much light is left
+ANSWER_S = 1.0  # from the end of the watching to the answer: more than the decision ever takes
 AFTER_FLASH_S = RESPONSE_S + AFTER_WINDOW_S + 0.05  # light that is needed after the flash
 # The flash, counted from the light. The first good moment is about 0.6 s (half a second
 # before the flash must be complete).
@@ -162,11 +180,13 @@ class LiveSession:
         light: Light | None = None,
         meter: LightMeter | None = None,
         rng: random.Random | None = None,
+        look_hold_s: float = 2.0,
     ) -> None:
         """``settings``: the ``eye`` module's settings (detector). ``settled``: the frame
         has the exposure that was asked for. ``light``: None = the light of the room.
         ``meter``: sets the exposure while the person aims, and then says itself what is
-        ``settled`` (A39). ``rng``: tests only."""
+        ``settled`` (A39). ``rng``: tests only. ``look_hold_s``: how long the eye must look to
+        one side after the measurement (A41)."""
         self._feed = feed
         self._scale = scale
         self._emit = emit
@@ -181,6 +201,7 @@ class LiveSession:
         self._tracker = make_tracker(make_detector(settings), scale, fps, MAX_BLINK_MS)
         self._quality = IrisQuality()
         self._guide = Guide(scale)
+        self._gaze = GazeWatch(scale.px_per_mm, look_hold_s)
         self._said = ""
         self._deadline: int | None = None
 
@@ -199,15 +220,42 @@ class LiveSession:
             return refused("too_many_tries")
         try:
             analysis = self._measure(flash, tries)
+            if isinstance(analysis, str):
+                return refused(analysis)
+            self._light.off()
+            self._say("wait")
+            answer_ns = self._watch()
         finally:
             self._light.off()
-        if isinstance(analysis, str):
-            return refused(analysis)
         self._say("done")
         outcome = conclude(analysis, gallery, subject, limit, calibration, self._scale)
         if outcome.verify.decision == "match":
             tries.forgive()
-        return outcome
+        self._wait_until(answer_ns)
+        return replace(outcome, look=self._gaze.result())
+
+    def _watch(self) -> int | None:
+        """Watch the eye for ``WATCH_S``, whatever it does: no words, no early end. Returns when the
+        answer leaves (frames' clock). Trouble with the light only means that no look is seen."""
+        if self._light.timed and self._light.left_s() < WATCH_PULSE_S:
+            return None  # the limits are not raised for this
+        if self._light_on(WATCH_PULSE_S):
+            return None
+        while not self._gaze.done:
+            frame = self._next(newest=True)  # never behind, so the end does not depend on the eye
+            if frame is None:
+                return None
+            if frame.sensor_ts_ns < self._lit_from:
+                continue
+            self._tracker.update(frame.index, frame.sensor_ts_ns, frame.pixels)
+            self._gaze.add(frame.sensor_ts_ns, place_of(self._tracker.last_pupil))
+        return self._gaze.started_ns + int((WATCH_S + ANSWER_S) * 1e9)
+
+    def _wait_until(self, end_ns: int | None) -> None:
+        while end_ns is not None:
+            frame = self._next(newest=True)
+            if frame is None or frame.sensor_ts_ns >= end_ns:
+                return
 
     def _measure(self, flash: Flash, tries: TryLimit) -> AttemptAnalysis | str:
         """The frames around one flash, or the reason why there was none."""
@@ -235,6 +283,7 @@ class LiveSession:
                 analysis.hole = True
                 break
             analysis.add(frame, settled=self._settled(frame))
+            self._gaze.before(frame.sensor_ts_ns, place_of(self._tracker.last_pupil))
         return analysis
 
     def _wait_for_flash(self, analysis: AttemptAnalysis) -> str:
@@ -270,14 +319,19 @@ class LiveSession:
 
     # --- enrol --------------------------------------------------------------------------
 
-    def enrol(self, store: TemplateStore) -> EnrolOutcome:
+    def enrol(self, store: TemplateStore, eye: str = NONE) -> EnrolOutcome:
+        """``eye``: right or left, of the person; it is saved inside the encrypted file."""
         count = len(store.names())
         best = self.best_code()
         if isinstance(best, str):
             return EnrolOutcome("refused", best, count)
         code, shot = best
+        reason = "" if eye == NONE else check_eye(store, code, eye)
+        if reason:
+            return EnrolOutcome("refused", reason, count)
         try:
-            enroll(store, code, quality_passed=True, quality={"edge_blur_px": shot.blur})
+            quality = {"edge_blur_px": shot.blur}
+            enroll(store, code, quality_passed=True, quality=quality, eye=eye)
         except EnrollmentRefused:
             return EnrolOutcome("refused", "too_few_bits", count)
         return EnrolOutcome("stored", "", len(store.names()))

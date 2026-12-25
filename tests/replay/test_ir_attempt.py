@@ -156,27 +156,29 @@ def test_the_pulses_fit_the_limits_that_stay_as_they_are() -> None:
     hard = HARD_LIMITS
     assert (hard.max_on_s, hard.min_off_s, hard.window_s) == (5.0, 1.0, 60.0)
     assert (hard.max_duty, hard.watchdog_s, hard.max_session_s) == (0.25, 0.5, 120.0)
-    longest = max(live.AIM_PULSE_S, live.MEASURE_PULSE_S, live.ENROL_PULSE_S)
+    longest = max(live.AIM_PULSE_S, live.MEASURE_PULSE_S, live.ENROL_PULSE_S, live.WATCH_PULSE_S)
     assert longest <= hard.max_on_s
     allowed = hard.max_duty * hard.window_s
     assert 2 * live.AIM_PULSE_S + live.MEASURE_PULSE_S <= allowed  # aim twice, measure once
+    assert live.AIM_PULSE_S + live.MEASURE_PULSE_S + live.WATCH_PULSE_S <= allowed  # and watch
     assert live.PULSE_MAX_WAIT_S + live.AFTER_FLASH_S <= live.MEASURE_PULSE_S
     assert live.PULSE_MIN_WAIT_S >= live.SETTLE_S + 0.5  # half a second before the flash
     assert live.PULSE_MAX_WAIT_S - live.PULSE_MIN_WAIT_S > 1.5  # still hard to guess
 
 
-def test_the_right_living_eye_matches_within_two_pulses(
+def test_the_right_living_eye_matches_within_three_pulses(
     store: TemplateStore, tmp_path: Path
 ) -> None:
     dark = Dark(tmp_path, LiveEye())
     out = dark.verify(store)
     assert out.liveness.decision == "live" and out.verify.decision == "match", out
-    assert dark.hints == ["ok", "done"]  # the dark rest says nothing to the person
-    aim, measure = dark.pulses
+    assert dark.hints == ["ok", "wait", "done"]  # the dark rest says nothing to the person
+    aim, measure, watch = dark.pulses  # the last one: does the eye look to one side? (A41)
+    assert 3.0 <= watch[1] - watch[0] <= live.WATCH_PULSE_S and watch[0] - measure[1] >= 1.0
     assert aim[1] - aim[0] < 1.5  # an eye that is right at once needs little light
     assert measure[0] - aim[1] >= 1.0 and measure[1] - measure[0] <= live.MEASURE_PULSE_S
     light = sum(b - a for a, b in dark.pulses)
-    assert dark.day.used_s() == pytest.approx(light, abs=SLOW_S) and light < 6.5
+    assert dark.day.used_s() == pytest.approx(light, abs=SLOW_S) and light < 9.7
 
 
 def test_another_eye_and_a_print_do_not_match(store: TemplateStore, tmp_path: Path) -> None:
@@ -224,7 +226,7 @@ def test_an_eye_that_goes_away_gets_dark_at_once_and_a_second_chance(
     assert out.verify.decision == "match", out
     first, lost, *rest = dark.pulses
     assert lost[1] - lost[0] < 0.2 + live.LOST_S + SLOW_S
-    assert len(rest) == 2 and dark.eye.flashes == 1
+    assert len(rest) == 3 and dark.eye.flashes == 1  # aim, measure, and watch where it looks
     assert all(b[0] - a[1] >= 1.0 for a, b in zip(dark.pulses, dark.pulses[1:], strict=False))
     assert sum(b - a for a, b in dark.pulses) <= 15.0
 
@@ -357,7 +359,7 @@ def test_a_stop_while_the_light_is_being_counted_hides_nothing(
 class Place:
     def __init__(self, root: Path, ir: dict[str, object]) -> None:
         self.keys, self.lock_dir = _private(root / "keys"), _private(root / "state")
-        for name in ("data.key", "events.key"):
+        for name in ("data.key", "events.key", "eye.key"):
             create_secret_file(self.keys / name)
         files = _private(root / "files")
         (files / "liveness.yaml").write_text(yaml.safe_dump(LIVENESS), encoding="utf-8")
@@ -400,7 +402,7 @@ class Place:
         )
 
     def request(self) -> RecogniseRequest:
-        return RecogniseRequest("s001", "attempt-1", lock_dir=self.lock_dir, demo=True)
+        return RecogniseRequest("s001", "attempt-1", lock_dir=self.lock_dir, demo=True, eye="right")
 
 
 def test_enrol_on_a_running_camera_with_infrared(
@@ -458,7 +460,10 @@ def test_a_program_without_a_keyboard_gets_no_infrared(
     place = Place(tmp_path, approve(monkeypatch, tmp_path / "repo"))
     monkeypatch.setattr("sys.stdin", io.StringIO(ARM_PHRASE + "\n"))
     monkeypatch.setattr(cli, "camera_source", lambda _c: pytest.fail("the camera was opened"))
-    assert cli.main(["--config", str(place.file), "enrol", "--subject", "s001"]) == EXIT_USAGE
+    assert (
+        cli.main(["--config", str(place.file), "enrol", "--subject", "s001", "--eye", "right"])
+        == EXIT_USAGE
+    )
     assert "phrase" in capsys.readouterr().err
 
 

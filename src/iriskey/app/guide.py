@@ -41,6 +41,7 @@ TEXTS = {
     "too_dark": "The picture is too dark.",
     "too_bright": "The picture is too bright.",
     "ok": "Good. Keep looking into the camera.",
+    "wait": "Nearly done. Keep looking into the camera.",
     "done": "Done. You can move.",
 }
 

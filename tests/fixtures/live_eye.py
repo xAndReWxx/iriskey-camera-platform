@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
+import cv2
 import numpy as np
 
 from fixtures.eye_cache import drawn_eye, with_noise
@@ -44,6 +45,9 @@ class Scene:
     reflex: bool = True  # False: a print or a screen
     lid: float | None = None  # upper lid, px from the iris centre
     level: int | None = None  # a flat picture of this grey level
+    look: float = (
+        0.0  # degrees the eye turns to the right side of the person (= left in the picture)
+    )
 
 
 Script = Callable[[float], Scene]
@@ -66,7 +70,22 @@ def draw(scene: Scene, pupil_mm: float) -> np.ndarray:
             upper_lid=scene.lid,
         )
     )
+    if scene.look:
+        img = turned(img, scene.look, scene.size)
     return np.roll(img, round(scene.dx), axis=1) if scene.dx else img
+
+
+PUPIL_FROM_CENTRE_MM = 9.8  # the pupil lies this far in front of the centre the eye turns around
+
+
+def turned(img: np.ndarray, degrees: float, size: float = 1.0) -> np.ndarray:
+    """The eye turned sideways: it moves, and it gets narrower (simple model, no cornea)."""
+    a = np.radians(degrees)
+    narrow = float(np.cos(a))
+    moved = -PUPIL_FROM_CENTRE_MM * float(np.sin(a)) * SCALE.px_per_mm * size
+    centre = W / 2
+    m = np.array([[narrow, 0.0, centre * (1 - narrow) + moved], [0.0, 1.0, 0.0]])
+    return cv2.warpAffine(img, m, (W, H), borderMode=cv2.BORDER_REPLICATE)
 
 
 def draw_before(scene: Scene, *, reflex: bool = False) -> None:

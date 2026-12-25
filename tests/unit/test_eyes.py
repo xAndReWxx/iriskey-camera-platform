@@ -1,0 +1,164 @@
+"""Sprint 18 (A41): which eye, where it looked, and how that is hidden. Evidence: synthetic."""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+
+import pytest
+
+from iriskey.core.events import EventError, EventWriter, check_payload
+from iriskey.core.eyes import EYES, LEFT, NONE, RIGHT, UNCLEAR, WORDS, Hidden, closer_entry
+from iriskey.vision.gaze import WATCH_S, GazeWatch, PupilPlace
+
+KEY = bytes(range(32))
+RESULT = {"decision": "match", "reason": "", "templates": 2, "demo": False, "input": "camera"}
+
+
+# --- the hidden code --------------------------------------------------------------------------
+
+
+def _event(eye: str, look: str, key: bytes = KEY) -> dict[str, object]:
+    out = io.StringIO()
+    writer = EventWriter(out, sign_key=bytes(32))
+    writer.emit(
+        "verify_result", **RESULT, attempt_id="a" * 32, eye=Hidden(key, "a" * 32, eye, look)
+    )
+    record = json.loads(out.getvalue())
+    record["size"] = len(out.getvalue())
+    return record
+
+
+def test_every_value_has_the_same_length_and_a_new_code_in_every_event() -> None:
+    records = [_event(eye, look) for eye in WORDS for look in WORDS for _ in range(3)]
+    codes = [r["payload"]["eye"] for r in records]  # type: ignore[index]
+    assert {len(c) for c in codes} == {64} and len(set(codes)) == len(codes)
+    assert len({r["size"] for r in records}) == 1
+    assert {tuple(sorted(r["payload"])) for r in records} == {  # type: ignore[arg-type]
+        tuple(sorted([*RESULT, "attempt_id", "eye"]))
+    }
+
+
+def test_the_code_can_be_read_only_with_the_key() -> None:
+    record = _event(LEFT, NONE)
+    code, event_id = record["payload"]["eye"], str(record["event_id"])  # type: ignore[index]
+
+    def read(key: bytes, attempt: str = "a" * 32) -> list[tuple[str, str]]:
+        found = [(e, k) for e in WORDS for k in WORDS]
+        return [(e, k) for e, k in found if Hidden(key, attempt, e, k).code(event_id) == code]
+
+    assert read(KEY) == [(LEFT, NONE)]
+    assert read(bytes(32)) == [] and read(KEY, "b" * 32) == []
+
+
+def test_the_word_itself_can_never_leave() -> None:
+    for word in (LEFT, "0" * 64):
+        with pytest.raises(EventError, match="hidden"):
+            check_payload("verify_result", {**RESULT, "eye": word})
+    with pytest.raises(EventError):
+        check_payload("verify_result", {**RESULT, "reason": Hidden(KEY, "a", LEFT, NONE)})
+    with pytest.raises(EventError):
+        check_payload("enrol_result", {"eye": Hidden(KEY, "a", LEFT, NONE)})
+    hidden = Hidden(KEY, "a", LEFT, RIGHT)
+    assert repr(hidden) == str(hidden) == "Hidden()" and not hasattr(hidden, "__dict__")
+    with pytest.raises(ValueError, match="one of") as caught:
+        Hidden(KEY, "a", "leftt", NONE)
+    assert "leftt" not in str(caught.value)
+    with pytest.raises(ValueError, match="32 bytes"):
+        Hidden(b"short", "a", LEFT, NONE)
+
+
+# --- two saved eyes ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("right", "left", "answer"),
+    [
+        (0.20, 0.45, RIGHT),
+        (0.45, 0.20, LEFT),
+        (0.45, 0.40, NONE),
+        (0.20, 0.25, UNCLEAR),
+        (0.31, 0.34, UNCLEAR),
+        (0.20, math.inf, UNCLEAR),
+        (math.nan, 0.45, UNCLEAR),
+    ],
+)
+def test_never_a_guess(right: float, left: float, answer: str) -> None:
+    assert closer_entry(right, left, 0.32) == answer
+
+
+# --- looking to one side ----------------------------------------------------------------------
+
+PX = 14.0  # px per mm
+FPS = 30
+
+
+def _place(degrees: float = 0.0, moved_mm: float = 0.0) -> PupilPlace:
+    """The pupil of an eye that turned to the right of the person, in a head that moved."""
+    a = math.radians(degrees)
+    x = 768.0 - PX * (9.8 * math.sin(a) + moved_mm)
+    return PupilPlace(x, 432.0, 56.0, 56.0 * math.cos(a), 90.0)
+
+
+def _look(places, hold_s: float = 2.0, before=None) -> str:  # type: ignore[no-untyped-def]
+    watch = GazeWatch(PX, hold_s)
+    for i in range(FPS):
+        watch.before(i * 10**9 // FPS, _place() if before is None else before(i))
+    i = FPS
+    while not watch.done:
+        watch.add(i * 10**9 // FPS, places((i - FPS) / FPS))
+        i += 1
+    assert (i - 1 - FPS) / FPS == pytest.approx(WATCH_S, abs=0.05)  # never earlier, never later
+    return watch.result()
+
+
+@pytest.mark.parametrize(
+    ("places", "side"),
+    [
+        (lambda t: _place(), NONE),
+        (lambda t: _place(30 if t > 0.5 else 0), RIGHT),
+        (lambda t: _place(-30 if t > 0.5 else 0), LEFT),
+        (lambda t: _place(30 if 0.5 < t < 1.9 else 0), NONE),  # too short
+        (lambda t: _place(30 if t % 1.5 < 0.7 else -30), NONE),  # looks around
+        (lambda t: _place(10), NONE),  # not far enough
+        (lambda t: _place(0, moved_mm=5), NONE),  # the head moved, the eye did not turn
+        (lambda t: None if 1.2 < t < 1.45 else _place(30), RIGHT),  # a blink
+        (lambda t: None if 0.3 < t < 1.5 else _place(30), NONE),  # gone for too long
+        (lambda t: None, NONE),
+    ],
+)
+def test_a_look_needs_a_turned_eye_for_long_enough(places, side: str) -> None:  # type: ignore[no-untyped-def]
+    assert _look(places) == side
+
+
+def test_without_a_view_before_nothing_is_claimed() -> None:
+    assert _look(lambda t: _place(30), before=lambda i: None) == NONE
+
+
+def test_the_shape_is_measured_against_the_same_eye_before() -> None:
+    """A camera a little from the side sees every pupil narrower: that alone is no look."""
+    assert _look(lambda t: _place(18, moved_mm=2), before=lambda i: _place(18)) == NONE
+
+
+def test_one_late_picture_does_not_count_for_the_whole_gap() -> None:
+    watch = GazeWatch(PX)
+    for i in range(15):
+        watch.before(i * 33_000_000, _place())
+    for ms in (0, 100, 2900, 3000):
+        watch.add(500_000_000 + ms * 1_000_000, _place(30))
+    assert watch.done and watch.result() == NONE
+
+
+@pytest.mark.parametrize("hold", [0.5, 1.5, 3.0, math.nan])
+def test_a_hold_time_that_two_sides_could_reach_is_refused(hold: float) -> None:
+    with pytest.raises(ValueError, match="hold_s"):
+        GazeWatch(PX, hold)
+
+
+def test_the_width_of_the_ellipse_does_not_depend_on_how_it_is_written() -> None:
+    lying = PupilPlace(0, 0, 60.0, 50.0, 0.0)
+    assert lying.width_to_height == pytest.approx(1.2)
+    assert PupilPlace(0, 0, 60.0, 50.0, 90.0).width_to_height == pytest.approx(1 / 1.2)
+    assert PupilPlace(0, 0, 60.0, 50.0, 45.0).width_to_height == pytest.approx(1.0)
+    assert set(EYES) < set(WORDS)

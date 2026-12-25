@@ -9,7 +9,7 @@
     python -m iriskey record --seconds 60 [--burst 5] [--preview]
     python -m iriskey still [--count 1]
     python -m iriskey supervise -- run --video        # restart after camera_error (A12)
-    python -m iriskey enrol --subject s001            # save an iris code (Sprint 14)
+    python -m iriskey enrol --subject s001 --eye right   # save an iris code (Sprint 14)
     python -m iriskey verify --subject s001           # compare; the answer is a signed event
     python -m iriskey record-eye --subject s001 --eye right --day 1   # infrared (Sprint 15)
 
@@ -151,7 +151,8 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--lock-dir", type=Path, help="lock and state directory (replay only)")
         return p
 
-    recognise("enrol", "save the iris code of one person")
+    enrol = recognise("enrol", "save the iris code of one eye of one person")
+    enrol.add_argument("--eye", required=True, choices=EYES, help="of the person")
     verify = recognise("verify", "compare the eye with the saved code of one person")
     verify.add_argument("--onset-ns", type=int, help="when the flash was (replay only)")
     verify.add_argument(
@@ -225,6 +226,7 @@ def _init_keys(config: AppConfig) -> dict[str, Any]:
         ("data_key", config.data_key_path),
         ("preview_token", config.preview_token_path),
         ("events_key", config.events_key_path),
+        ("eye_key", config.eye_key_path),
     ):
         try:
             create_secret_file(path)
@@ -236,7 +238,8 @@ def _init_keys(config: AppConfig) -> dict[str, Any]:
     result["key_id"] = DataKey.load(config.data_key_path).key_id.hex()
     result["note"] = (
         "back up data.key: without it the recordings cannot be read; copy only "
-        "events.key to an event consumer, never data.key or preview.token"
+        "events.key to an event consumer (and eye.key to the door program, to nobody else), "
+        "never data.key or preview.token"
     )
     return result
 
@@ -364,6 +367,7 @@ def _recognise(args: argparse.Namespace, config: AppConfig, events: EventWriter)
         lock_dir=args.lock_dir,
         demo=getattr(args, "demo", False),
         onset_ns=getattr(args, "onset_ns", None),
+        eye=getattr(args, "eye", ""),
     )
     words = Words()
     app = Recogniser(config, events, camera_source, words, ask=ask_phrase)

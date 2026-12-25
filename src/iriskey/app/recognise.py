@@ -16,6 +16,11 @@ is filmed for nothing:
 ``--source replay`` runs the same decision on a recording with a known flash time
 (``--onset-ns``). Its events say ``input: replay``.
 
+**Which eye (Sprint 18, A41):** ``enrol`` needs ``eye`` (right or left, of the person); the word is
+saved inside the encrypted file. ``verify`` needs ``eye.key`` and says which eye it was, and whether
+it looked to one side afterwards, only as a hidden code in ``verify_result``: never in words, in
+the exit code or in the time it takes.
+
 **Infrared (S15-P5, A38):** only with ``ir.enabled`` in the config, and then only when the safety
 document is approved; ``app.light`` checks that before the camera opens, and somebody must type
 the safety phrase at the keyboard in every run. Without it the light of the room is used.
@@ -36,7 +41,7 @@ from iriskey.app.light import Light
 from iriskey.app.live import BusFeed, IterFeed, LiveSession, refused
 from iriskey.app.meter import LightMeter, manual_exposure
 from iriskey.app.person import PersonCommand
-from iriskey.app.runner import HANG_ALLOWANCE_S, UsageError
+from iriskey.app.runner import HANG_ALLOWANCE_S, KEY_HINT, UsageError
 from iriskey.app.tries import FILE_NAME, TryLimit
 from iriskey.app.verify_files import load_liveness, load_threshold
 from iriskey.app.verify_flow import FlowOutcome, VerifyFlow, emit_outcome
@@ -44,8 +49,10 @@ from iriskey.camera.capture import CaptureManager
 from iriskey.camera.ownership import CameraLock, owned_camera
 from iriskey.camera.replay_source import FileReplaySource
 from iriskey.camera.source import CameraSource, SourceError
+from iriskey.core.eyes import EYES
 from iriskey.core.frame import Frame
 from iriskey.core.recording import error_text
+from iriskey.core.secret_file import KeyFileError, load_secret_file
 from iriskey.gpio.port import OutputBackend
 from iriskey.sinks.datadir import DataDirError, subject_code
 from iriskey.sinks.templates import TemplateError, TemplateStore
@@ -69,6 +76,9 @@ WHY = {  # what the person at the keyboard can do about it
     "few_good_pictures": "Not enough good pictures. Try again.",
     "pictures_disagree": "The pictures do not agree with each other. Try again.",
     "too_few_bits": "Too little of the iris was visible. Open the eye wide and try again.",
+    "unclear": "The answer is not clear. Try again.",
+    "saved_as_other_eye": "This eye is already saved as the other one. Check right and left.",
+    "not_the_saved_eye": "This does not look like the eye saved before. Check right and left.",
 }
 
 
@@ -80,6 +90,7 @@ class RecogniseRequest:
     recording: Path | None = None  # replay instead of the camera
     onset_ns: int | None = None  # verify on a replay: when the flash was
     lock_dir: Path | None = None  # tests and replays: not the camera's lock
+    eye: str = ""  # enrol only: right or left, of the person
 
     def __post_init__(self) -> None:
         try:
@@ -110,6 +121,7 @@ class Recogniser(PersonCommand):
     def verify(self, request: RecogniseRequest) -> int:
         if request.recording is not None and request.onset_ns is None:
             raise UsageError("verify on a replay needs --onset-ns (when the flash was)")
+        self._load_eye_key()
         limit = load_threshold(self._config.verify.files_path, demo=request.demo)
         calibration = load_liveness(self._config.verify.files_path)
         lock = request.lock()
@@ -193,6 +205,7 @@ class Recogniser(PersonCommand):
                 self._scale(source.info.width),
                 source.info.fps,
                 self._settings,
+                self._config.verify.look_hold_s,
             )
             outcome = flow.run(source, request.onset_ns, request.subject)
             if outcome.verify.decision == "match":
@@ -202,17 +215,30 @@ class Recogniser(PersonCommand):
 
     def _result(self, request: RecogniseRequest, outcome: FlowOutcome) -> None:
         verify = replace(outcome.verify, demo=request.demo)  # also when nothing was measured
-        emit_outcome(self._emit, replace(outcome, verify=verify), request.attempt_id, request.input)
+        outcome = replace(outcome, verify=verify)
+        emit_outcome(self._emit, outcome, request.attempt_id, request.input, self._eye_key)
         words = verify.decision.replace("_", " ").upper()
         self._tell(f"{words}. {WHY.get(verify.reason, '')}".strip())
+
+    def _load_eye_key(self) -> None:
+        """Without it nobody could read which eye it was, and a door program would never know that
+        an alarm is missing. So nothing starts, like without ``events.key``."""
+        self._config.check_keys_dir()
+        try:
+            self._eye_key = load_secret_file(self._config.eye_key_path)
+        except KeyFileError as exc:
+            raise UsageError(f"{exc}: {KEY_HINT}") from None
 
     # --- enrol --------------------------------------------------------------------------
 
     def enrol(self, request: RecogniseRequest) -> int:
+        if request.eye not in EYES:
+            raise UsageError("enrol needs --eye right or --eye left (of the person)")
+
         def store_from(session: LiveSession) -> None:
             data = self._data().for_subject(request.subject)
             try:
-                outcome = session.enrol(TemplateStore(data))
+                outcome = session.enrol(TemplateStore(data), request.eye)
             except TemplateError as exc:  # the store is full or damaged
                 raise DataDirError(str(exc)) from None
             tag = {"attempt_id": request.attempt_id, "input": request.input}
@@ -267,6 +293,7 @@ class Recogniser(PersonCommand):
             settled=settled,
             light=light,
             meter=meter,
+            look_hold_s=self._config.verify.look_hold_s,
         )
 
     def _live(

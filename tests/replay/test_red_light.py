@@ -200,7 +200,7 @@ class Desk:
         )
 
     def request(self) -> RecogniseRequest:
-        return RecogniseRequest("s001", lock_dir=self.lock)
+        return RecogniseRequest("s001", lock_dir=self.lock, eye="right")
 
     def store(self) -> TemplateStore:
         key = DataKey.load(self.keys / "data.key")
