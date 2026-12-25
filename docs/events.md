@@ -82,7 +82,7 @@ fit in 64 bits.
 | `eye` | `pupil_lost` | `module`, `frame_index` | no pupil for longer than `max_blink_ms` |
 | `eye` | `blink` | `module`, `frame_index`, `duration_ms` | a short loss that ended (duration from `SensorTimestamp`) |
 | `eye` | `iris_quality_passed` | `module`, `frame_index`, `iris_px`, `edge_blur_px`, `occlusion` | quality result changed to pass |
-| `eye` | `iris_quality_failed` | the same + `reasons` (comma list: `iris_small`, `blur`, `occluded`, `pupil_ratio`, `glints`, `no_iris`) | quality result or reasons changed |
+| `eye` | `iris_quality_failed` | the same + `reasons` (comma list: `iris_small`, `blur`, `occluded`, `pupil_ratio`, `glints`, `weak_pupil`, `no_iris`) | quality result or reasons changed |
 | `eye` | `pupil_summary` | `module`, `frame_index`, `frames`, `found_pct`, `diameter_mm_median`, `diameter_mm_min`, `diameter_mm_max`, `occluded_pct`, `blinks`, `quality_pass_pct`, `scale` (`calculated`/`configured`) | every `summary_every` frames |
 
 The `eye` module never emits pupil positions per frame (A16).

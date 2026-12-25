@@ -2,12 +2,11 @@
 
 How often is each eye accepted, and how often is one eye reported as the other one?
 
-    .venv/bin/python scripts/two_eyes.py --subject s001 \\
-        --both <start of a name> ... --one <start of a name> ...
+    .venv/bin/python scripts/two_eyes.py --subject s001 --recordings <start of a name> ...
 
-``--both``: starts of the names of recordings with **both eyes in the picture**. There the place in
-the picture says which eye it is, never the comparison. ``--one``: recordings with one eye in the
-picture; nobody noted which one, so the output only says what the program would answer.
+**Which eye is it?** The place in the picture says that, never the comparison: at least one picture
+of the recording must show both eyes. A recording that always shows one eye has no such mark
+(``eye_not_noted``): for it the output only says what the program would answer.
 
 The picture is searched with the program's own detector, quality check, iris outline, iris code and
 demo limit. A take = the most typical code of up to 5 good pictures in a row (``app.live``), so it
@@ -37,7 +36,7 @@ from iriskey.app.biometrics import AnyThreshold, Gallery
 from iriskey.app.config import ConfigError, load_config
 from iriskey.app.live import SLOTS, most_typical
 from iriskey.app.verify_files import load_threshold
-from iriskey.bench.two_eyes import EYES, LEFT, RIGHT, Take, evaluate, spread
+from iriskey.bench.two_eyes import EYES, LEFT, NOT_NOTED, RIGHT, Take, evaluate, spread
 from iriskey.camera.replay_source import FileReplaySource
 from iriskey.camera.source import SourceError
 from iriskey.core.sealed import DataKey
@@ -50,6 +49,7 @@ from iriskey.vision.iris import IrisCode, IrisSegmenter, encode, hamming, normal
 
 MARGIN = 0.05  # the two entries must differ by this much (chosen before the first run)
 APART_PX = 450  # two eyes: about 4.6 iris widths, so 552 px at the smallest accepted iris (120 px)
+NO_EYE = {"no_iris", "weak_pupil", "pupil_ratio"}  # quality reasons: this dark spot is no pupil
 SIDE_PX = 250  # a single eye belongs to the place where that eye was in the nearest pair
 
 
@@ -59,8 +59,16 @@ class Look:
 
     n: int  # picture number in the recording
     x: float
-    blur: float
     code: IrisCode
+
+
+@dataclass(frozen=True)
+class Seen:
+    """What one recording gives (in memory only)."""
+
+    counts: dict[str, int]
+    pairs: list[tuple[int, float, float]]  # picture number, place of the left and the right eye
+    looks: list[list[Look]]  # one list per picture
 
 
 def eyes_in(y: np.ndarray, detector: PupilDetector) -> list[PupilResult]:
@@ -80,53 +88,58 @@ def eyes_in(y: np.ndarray, detector: PupilDetector) -> list[PupilResult]:
     return sorted(found, key=lambda p: p.cx)[:2] if len(found) < 3 else []
 
 
-def read(job: tuple[Path, Path, int]) -> tuple[dict[str, int], list[list[Look]]]:
-    """All good eyes of one recording, one list per picture, and what was left out."""
+def read(job: tuple[Path, Path, int]) -> Seen:
+    """All good eyes of one recording, and where the two eyes are."""
     path, key_file, every = job
     cv2.setNumThreads(1)
     detector, quality, segmenter = PupilDetector(), IrisQuality(), IrisSegmenter()
     seen: Counter[str] = Counter()
+    pairs: list[tuple[int, float, float]] = []
     pictures: list[list[Look]] = []
     with FileReplaySource(path, key=DataKey.load(key_file)) as source:
         for n, frame in enumerate(source):
             if n % every:
                 continue
             seen["pictures"] += 1
-            looks = []
+            looks, places = [], []
             for pupil in eyes_in(frame.pixels, detector):
-                seen["pupils"] += 1
-                if not quality.assess(frame.pixels, pupil).passed:
+                seen["dark_spots"] += 1
+                result = quality.assess(frame.pixels, pupil)
+                if not NO_EYE & set(result.reasons):  # an eye, sharp or not
+                    seen["eyes"] += 1
+                    places.append(pupil.cx)
+                if not result.passed:
                     continue
                 seen["good_quality"] += 1
                 iris = segmenter.segment(frame.pixels, circle_of(pupil))
                 if iris is not None:
                     code = encode(normalize(frame.pixels, iris))
-                    looks.append(Look(n, pupil.cx, pupil.edge_blur_px, code))
+                    looks.append(Look(n, pupil.cx, code))
             seen["codes"] += len(looks)
-            seen["both_eyes"] += len(looks) == 2
+            if len(places) == 2:
+                pairs.append((n, places[0], places[1]))
             pictures.append(looks)
-    return dict(seen), pictures
+    seen["both_eyes"] = len(pairs)
+    return Seen(dict(seen), pairs, pictures)
 
 
-def by_place(pictures: Sequence[Sequence[Look]]) -> tuple[dict[str, list[Look]], int]:
-    """Which eye is it? Two eyes in a picture: by their order. One eye: like the nearest picture
-    with both, if it is close to one of their places and far from the other. Else it is left out
-    (the second value counts them)."""
-    pairs = [(p[0].n, p[0].x, p[1].x) for p in pictures if len(p) == 2]
-    out: dict[str, list[Look]] = {eye: [] for eye in EYES}
+def by_place(seen: Seen) -> tuple[dict[str | None, list[Look]], int]:
+    """Which eye is it? Like the nearest picture with both eyes, if it is close to one of their
+    places and far from the other; else it is left out (the second value counts them). Without
+    any picture of both eyes: None, nobody knows."""
+    if not seen.pairs:
+        return {None: [p[0] for p in seen.looks if len(p) == 1]}, sum(
+            len(p) == 2 for p in seen.looks
+        )
+    out: dict[str | None, list[Look]] = {eye: [] for eye in EYES}
     skipped = 0
-    for looks in pictures:
-        if len(looks) == 2:
-            out[LEFT].append(looks[0])
-            out[RIGHT].append(looks[1])
-        elif looks:
-            look = looks[0]
-            _, left, right = min(pairs, key=lambda p: abs(p[0] - look.n), default=(0, 0.0, 0.0))
-            near = sorted((abs(look.x - x), eye) for x, eye in ((left, LEFT), (right, RIGHT)))
-            if pairs and near[0][0] <= SIDE_PX < near[1][0]:
-                out[near[0][1]].append(look)
-            else:
-                skipped += 1
+    for look in (look for picture in seen.looks for look in picture):
+        _, left, right = min(seen.pairs, key=lambda p: abs(p[0] - look.n))
+        near = sorted((abs(look.x - x), eye) for x, eye in ((left, LEFT), (right, RIGHT)))
+        if near[0][0] <= SIDE_PX < near[1][0]:
+            out[near[0][1]].append(look)
+        else:
+            skipped += 1
     return out, skipped
 
 
@@ -148,27 +161,21 @@ def matrix(codes: Sequence[IrisCode]) -> np.ndarray:
 
 
 def report(
-    both: Sequence[tuple[dict[str, int], list[list[Look]]]],
-    one: Sequence[tuple[dict[str, int], list[list[Look]]]],
-    limit: float,
+    seen: Sequence[Seen], limit: float
 ) -> tuple[dict[str, object], list[Take], list[IrisCode]]:
     takes: list[Take] = []
     codes: list[IrisCode] = []
-    seen, no_answer, place_unknown = [], Counter[str](), 0
-    for number, (counts, pictures) in enumerate([*both, *one], 1):
-        labelled = number <= len(both)
-        seen.append({"recording": number, "both_expected": labelled, **counts})
-        if labelled:
-            groups, skipped = by_place(pictures)
-            place_unknown += skipped
-        else:
-            groups = {"eye_not_noted": [p[0] for p in pictures if len(p) == 1]}
+    recordings, no_answer, place_unknown = [], Counter[str](), 0
+    for number, recording in enumerate(seen, 1):
+        recordings.append({"recording": number, **recording.counts})
+        groups, skipped = by_place(recording)
+        place_unknown += skipped
         for eye, looks in groups.items():
             for code in takes_of(looks):
                 if code is None:
-                    no_answer[eye] += 1
+                    no_answer[eye or NOT_NOTED] += 1
                 else:
-                    takes.append(Take(number, eye if labelled else None))
+                    takes.append(Take(number, eye))
                     codes.append(code)
     d = matrix(codes)
     ways = [evaluate(takes, d, limit=limit, margin=MARGIN, stored=k) for k in (1, 2, 3)]
@@ -177,9 +184,9 @@ def report(
         "evidence": "replay",
         "limit": limit,
         "margin": MARGIN,
-        "recordings": seen,
+        "recordings": recordings,
         "place_unknown": place_unknown,
-        "takes": dict(Counter(t.eye or "eye_not_noted" for t in takes)),
+        "takes": dict(Counter(t.eye or NOT_NOTED for t in takes)),
         "takes_without_answer": dict(no_answer),
         "distances": spread(takes, d),
         "two_entries": [w for w in ways if w is not None],
@@ -198,7 +205,7 @@ def saved_eye(
     out: dict[str, Counter[str]] = {}
     for take, code in zip(takes, codes, strict=True):
         answer = gallery.verify(subject, code, limit).decision
-        out.setdefault(take.eye or "eye_not_noted", Counter())[answer] += 1
+        out.setdefault(take.eye or NOT_NOTED, Counter())[answer] += 1
     return {eye: dict(counts) for eye, counts in out.items()}
 
 
@@ -206,8 +213,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--config", type=Path)
     parser.add_argument("--subject", required=True, help="the code, never a name")
-    parser.add_argument("--both", nargs="+", required=True, metavar="NAME")
-    parser.add_argument("--one", nargs="*", default=[], metavar="NAME")
+    parser.add_argument("--recordings", nargs="+", required=True, metavar="NAME")
     parser.add_argument("--every", type=int, default=1, help="use every n-th picture")
     parser.add_argument("--jobs", type=int, choices=(1, 2), default=2)
     args = parser.parse_args(argv)
@@ -221,17 +227,14 @@ def main(argv: list[str] | None = None) -> int:
         folder = DataDir(config.data_path, key=key).existing_subject(args.subject)
         if limit is None or folder is None:
             raise ConfigError("threshold-demo.yaml or the subject is missing")
-        names = [_find(folder.root, starts) for starts in (args.both, args.one)]
-        if set(names[0]) & set(names[1]):
-            raise ConfigError("a recording is in --both and in --one")
-        jobs = [(path, config.data_key_path, args.every) for part in names for path in part]
+        names = _find(folder.root, args.recordings)
+        jobs = [(path, config.data_key_path, args.every) for path in names]
         if args.jobs == 1:
             results = [read(job) for job in jobs]
         else:
             with Pool(args.jobs) as pool:
                 results = pool.map(read, jobs, chunksize=1)
-        split = len(names[0])
-        out, takes, codes = report(results[:split], results[split:], limit.threshold)
+        out, takes, codes = report(results, limit.threshold)
         store = TemplateStore(folder)
         if store.names():
             gallery = Gallery([store])

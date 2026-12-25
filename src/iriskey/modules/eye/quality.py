@@ -13,9 +13,12 @@ Measured around a found pupil (numbers only):
 - ``glint_fraction``: share of the iris disc that is saturated-bright (reflections).
 - ``pupil_iris_ratio``: pupil / iris diameter (very small or very large pupils hide or
   squeeze the iris pattern).
+- ``weak_pupil``: the pupil is not much darker than the iris right beside it. The outline is then
+  not the pupil's (a shadow inside the iris), and the iris code would be a stranger's: the
+  program answered "not the same eye" to the right eye (ISSUE-107, A40).
 
 Pass when every value is inside its limit; otherwise the reasons are named
-(``iris_small``, ``blur``, ``occluded``, ``pupil_ratio``, ``glints``, ``no_pupil``,
+(``iris_small``, ``blur``, ``occluded``, ``pupil_ratio``, ``glints``, ``weak_pupil``, ``no_pupil``,
 ``no_iris``). Limits are starting values for the rig (iris ≈ 166 px at 12.5 cm,
 ``docs/reports/p2-t3.md``), to be tuned on real eyes in Sprint 7.
 """
@@ -41,6 +44,10 @@ MAX_EDGE_BLUR_PX = 2.5
 MAX_OCCLUSION = 0.3
 PUPIL_IRIS_RATIO = (0.2, 0.7)
 MAX_GLINT_FRACTION = 0.02
+# (iris - pupil) / iris, grey levels beside the pupil; a share, so the exposure does not matter. Two
+# real eyes in red light: 0.50 to 0.62; wrong outlines in 5 recordings: 0.22 to 0.37 (A40).
+MIN_PUPIL_CONTRAST = 0.42
+BESIDE_PUPIL = (1.12, 1.4)  # x pupil radius
 
 
 @dataclass(frozen=True)
@@ -96,6 +103,8 @@ class IrisQuality:
         hidden = np.clip((r_iris - border) / ring, 0.0, 1.0)
         hidden = np.where(good, np.where(border < 0.9 * r_iris, hidden, 0.0), 1.0)
         occlusion = float(hidden.mean())
+        beside = (t >= BESIDE_PUPIL[0] * rp) & (t <= BESIDE_PUPIL[1] * rp)
+        level = float(np.median(prof[:, beside])) if beside.any() else 0.0
         # glints: saturated pixels inside the iris disc (OpenCV: fast on the Pi)
         disc = np.zeros(roi.shape, np.uint8)
         centre = (round(pupil.cx - x0), round(pupil.cy - y0))
@@ -115,6 +124,8 @@ class IrisQuality:
             reasons.append("pupil_ratio")
         if glint > MAX_GLINT_FRACTION:
             reasons.append("glints")
+        if pupil.contrast < MIN_PUPIL_CONTRAST * level or level <= 0:
+            reasons.append("weak_pupil")
         return QualityResult(
             passed=not reasons,
             reasons=tuple(reasons),

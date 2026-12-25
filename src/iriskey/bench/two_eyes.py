@@ -33,6 +33,7 @@ LEFT, RIGHT = (
     "picture_right",
 )  # the place in the picture, not left/right of a person
 EYES = (LEFT, RIGHT)
+NOT_NOTED = "eye_not_noted"
 NONE, UNCLEAR = "none", "unclear"
 ANSWERS = (LEFT, RIGHT, NONE, UNCLEAR)
 BOOTSTRAP = 2000
@@ -90,8 +91,9 @@ def evaluate(
     for eye in (*EYES, None):
         rows = [n for n, t in enumerate(takes) if t.eye == eye and counts[n].sum()]
         if rows:
-            name = eye or "eye_not_noted"
-            out[name] = _summary(eye, counts[rows], [takes[n].recording for n in rows], rng)
+            out[eye or NOT_NOTED] = _summary(
+                eye, counts[rows], [takes[n].recording for n in rows], rng
+            )
     return out
 
 

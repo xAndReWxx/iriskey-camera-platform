@@ -137,6 +137,7 @@ def test_a_good_eye_passes_with_its_numbers() -> None:
         (EyeParams(blur_sigma=3.5), "blur"),
         (EyeParams(upper_lid=-40.0, lower_lid=35.0), "occluded"),
         (EyeParams(pupil_axes=(130.0, 130.0)), "pupil_ratio"),
+        (EyeParams(pupil_level=60.0), "weak_pupil"),  # 30 of 90 levels darker: a shadow (ISSUE-107)
         (EyeParams(glints=((30.0, 20.0, 9.0), (-35.0, 15.0, 9.0), (0.0, 45.0, 9.0))), "glints"),
     ],
 )
@@ -144,6 +145,16 @@ def test_failures_name_their_reason(params: EyeParams, reason: str) -> None:
     q = _quality(params)
     assert not q.passed
     assert reason in q.reasons
+
+
+def test_a_dark_picture_of_a_real_pupil_is_not_a_weak_pupil() -> None:
+    """The limit is a share of the iris level, so the exposure does not matter (A40)."""
+    dark = _quality(
+        EyeParams(pupil_level=18.0, iris_level=40.0, sclera_level=90.0, skin_level=70.0)
+    )
+    assert "weak_pupil" not in dark.reasons  # only 22 grey levels, but 0.55 of the iris level
+    same_step = _quality(EyeParams(pupil_level=68.0))
+    assert "weak_pupil" in same_step.reasons  # 22 grey levels too, but 0.24
 
 
 def test_no_pupil_fails_with_no_pupil() -> None:

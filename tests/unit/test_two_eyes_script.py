@@ -89,7 +89,7 @@ def _run(world, capsys, *extra: str) -> tuple[int, str, str]:  # type: ignore[no
 
 
 def test_two_drawn_eyes_are_told_apart(world, capsys) -> None:  # type: ignore[no-untyped-def]
-    code, out, err = _run(world, capsys, "--both", "burst-both", "--one", "burst-one")
+    code, out, err = _run(world, capsys, "--recordings", "burst-both", "burst-one")
     assert (code, err) == (0, "")
     report = json.loads(out)
     assert report["evidence"] == "replay"
@@ -108,30 +108,32 @@ def test_two_drawn_eyes_are_told_apart(world, capsys) -> None:  # type: ignore[n
 
 
 def test_a_name_that_fits_nothing_or_twice_is_refused(world, capsys) -> None:  # type: ignore[no-untyped-def]
-    code, out, err = _run(world, capsys, "--both", "burst-2")
+    code, out, err = _run(world, capsys, "--recordings", "burst-2")
     assert (code, out) == (2, "") and "no (new) recording" in err
-    code, out, err = _run(world, capsys, "--both", "burst-both", "--one", "burst-both-1")
-    assert (code, out) == (2, "") and "--both and in --one" in err
-    code, out, err = _run(world, capsys, "--both", "../s001/burst-both")
+    code, out, err = _run(world, capsys, "--recordings", "burst-both", "burst-both-1")
+    assert (code, out) == (2, "") and "no (new) recording" in err
+    code, out, err = _run(world, capsys, "--recordings", "../s001/burst-both")
     assert (code, out) == (2, "")
 
 
 def test_the_place_says_which_eye_never_the_comparison() -> None:
     m = _load()
-    look = lambda n, x: m.Look(n, x, 1.0, None)  # noqa: E731
+    look = lambda n, x: m.Look(n, x, None)  # noqa: E731
     pictures = [
         [look(0, 400.0), look(0, 1100.0)],
         [look(1, 430.0)],  # close to the left place
         [look(2, 1000.0)],  # close to the right place
         [look(3, 750.0)],  # in the middle: nobody knows
+        [look(8, 1000.0)],  # the person moved: now this is the left place
         [],
     ]
-    groups, skipped = m.by_place(pictures)
-    assert [x.n for x in groups[LEFT]] == [0, 1]
+    seen = m.Seen({}, [(0, 400.0, 1100.0), (7, 980.0, 1680.0)], pictures)
+    groups, skipped = m.by_place(seen)
+    assert [x.n for x in groups[LEFT]] == [0, 1, 8]
     assert [x.n for x in groups[RIGHT]] == [0, 2]
     assert skipped == 1
-    groups, skipped = m.by_place([[look(0, 400.0)]])  # never a pair: no place is known
-    assert groups == {LEFT: [], RIGHT: []} and skipped == 1
+    groups, skipped = m.by_place(m.Seen({}, [], pictures))  # never both eyes: nobody knows
+    assert [x.n for x in groups[None]] == [1, 2, 3, 8] and skipped == 1
 
 
 def test_three_dark_spots_are_no_pair_of_eyes() -> None:
