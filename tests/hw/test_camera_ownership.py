@@ -15,6 +15,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import IO
 
 import pytest
 
@@ -40,11 +41,11 @@ def _readline(proc: subprocess.Popen[str], timeout: float) -> str:
     return proc.stdout.readline().strip()
 
 
-def _start_holder() -> subprocess.Popen[str]:
+def _start_holder(log: IO[str] | int = subprocess.DEVNULL) -> subprocess.Popen[str]:
     return subprocess.Popen(  # noqa: S603 - fixed interpreter and test helper path
         [sys.executable, str(HOLDER), PROFILE],
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,  # libcamera log noise; no frame data is printed
+        stderr=log,  # read only when the exit code is wrong; no frame data is printed
         text=True,
     )
 
@@ -163,6 +164,7 @@ def test_same_process_gets_frames_after_a_libcamera_busy_error(
 @pytest.mark.hw
 def test_ten_open_read_kill_cycles_never_report_busy(
     started: list[subprocess.Popen[str]],
+    tmp_path: Path,
 ) -> None:
     # SIGKILL while streaming can wedge the Pi's ISP driver until reboot (ISSUE-048):
     # opt-in only (IRISKEY_HW_SIGKILL=1, right after a reboot), never in the routine gate.
@@ -170,7 +172,8 @@ def test_ten_open_read_kill_cycles_never_report_busy(
     plan = ([signal.SIGINT, signal.SIGTERM, *kill] * 3) + [signal.SIGINT]
     lines = []
     for cycle, sig in enumerate(plan, start=1):
-        holder = _start_holder()
+        log = (tmp_path / f"holder-{cycle}.txt").open("w+", encoding="utf-8")
+        holder = _start_holder(log)
         started.append(holder)
         t0 = time.monotonic()
         line = _readline(holder, READY_TIMEOUT_S)
@@ -186,7 +189,9 @@ def test_ten_open_read_kill_cycles_never_report_busy(
         if sig == signal.SIGKILL:
             assert code == -signal.SIGKILL
         else:
-            assert code == EXIT_CODES[sig], f"cycle {cycle}: exit code {code}"
+            log.seek(0)
+            said = log.read()[-600:]  # ISSUE-105: the reason was not kept
+            assert code == EXIT_CODES[sig], f"cycle {cycle}: exit code {code}, {said}"
             assert exit_s < EXIT_LIMIT_S, f"cycle {cycle}: exit took {exit_s:.2f} s"
     # Camera is free for a new owner straight after the last kill.
     with owned_camera(Picamera2Source(load_profile(PROFILE))) as camera:

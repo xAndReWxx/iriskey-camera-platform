@@ -57,7 +57,9 @@ from iriskey.camera.ownership import (
     CameraCloseError,
     CameraLock,
     begin_cleanup,
+    keep_stop_order,
     owned_camera,
+    stop_order_behind,
 )
 from iriskey.camera.profiles import ProfileError, load_profile
 from iriskey.camera.source import CameraSource, SourceError, SourceFailedError
@@ -244,9 +246,12 @@ class Runner:
             self._events.emit("camera_error", reason="busy", error=error_text(exc))
             return EXIT_CAMERA_ERROR
         except CameraCloseError as exc:
-            if isinstance(exc.__context__, KeyboardInterrupt | SystemExit):
+            order = exc.__context__
+            if not isinstance(order, KeyboardInterrupt | SystemExit):
+                order = stop_order_behind(exc)
+            if order is not None:
                 # The operator's stop wins: no restart. The CLI reports the close failure.
-                raise exc.__context__ from exc
+                raise order from exc
             self._events.emit("camera_error", reason="close_failed", error=error_text(exc))
             return EXIT_CAMERA_ERROR if self._result is None else self._result
         except SourceError as exc:  # the camera did not start
@@ -287,7 +292,8 @@ class Runner:
                 height=info.height,
                 fps=info.fps,
             )
-            code = self._work(manager, data, request)
+            with keep_stop_order():  # not a camera error or a bug (ISSUE-105)
+                code = self._work(manager, data, request)
         except (SourceError, TimeoutError) as exc:  # before OSError: TimeoutError is one
             if manager.error is None:
                 # e.g. an encoder that failed or a still that never came back.

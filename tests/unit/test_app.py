@@ -599,6 +599,42 @@ def test_unservable_requests_fail_before_the_camera_opens(tmp_path: Path) -> Non
         RunRequest(burst_seconds=10)
 
 
+def test_a_stop_order_inside_a_lock_is_no_camera_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-105: the runner must end as stopped, not with an internal or a camera error."""
+    import signal
+
+    from iriskey.camera.capture import CaptureManager
+
+    def wait(_self: object, timeout: float | None = None) -> None:
+        condition = threading.Condition(threading.Lock())
+        give_up = condition._release_save  # type: ignore[attr-defined]
+
+        def give_up_and_be_stopped() -> object:
+            saved = give_up()
+            signal.raise_signal(signal.SIGTERM)
+            return saved
+
+        condition._release_save = give_up_and_be_stopped  # type: ignore[attr-defined]
+        with condition:
+            condition.wait(5)
+
+    monkeypatch.setattr(CaptureManager, "wait", wait)
+    out, made = io.StringIO(), []
+
+    def factory(_config: AppConfig) -> SyntheticSource:
+        made.append(SyntheticSource(64, 32, 120.0, realtime=True))
+        return made[-1]
+
+    with pytest.raises(SystemExit) as info:
+        _runner(tmp_path, out, factory).run(RunRequest(seconds=5))
+    assert info.value.code == 143 and not made[0].is_running
+    events = _events(out)
+    assert not any(e["event"] in ("internal_error", "camera_error") for e in events)
+    assert events[-1]["exit_code"] == 143
+
+
 def test_a_signal_during_cleanup_waits_for_the_camera_close(tmp_path: Path) -> None:
     import signal
 

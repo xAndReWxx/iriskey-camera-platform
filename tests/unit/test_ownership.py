@@ -5,12 +5,16 @@ Runs on the laptop (Windows lock backend) and on the Pi (flock backend).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import stat
 import subprocess
 import sys
 import threading
+import time
+from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -22,7 +26,7 @@ from iriskey.camera.ownership import (
     foreign_camera_processes,
     owned_camera,
 )
-from iriskey.camera.source import CameraBusyError, CameraCloseError
+from iriskey.camera.source import CameraBusyError, CameraCloseError, SourceFailedError
 from iriskey.camera.synthetic_source import SyntheticSource
 
 POSIX = os.name == "posix"
@@ -245,6 +249,102 @@ def test_signal_stops_camera_releases_lock_and_restores_handlers(
     assert not source.is_running
     assert signal.getsignal(signum) == before
     CameraLock(lock_path).acquire()
+
+
+def wait_and_be_stopped(signum: int) -> None:
+    """A wait of the standard library that a signal interrupts at the one bad moment: just after
+    the lock was given up. No simulation of the error: it comes from ``threading`` itself."""
+    condition = threading.Condition(threading.Lock())
+    give_up = condition._release_save  # type: ignore[attr-defined]
+
+    def give_up_and_be_stopped() -> object:
+        saved = give_up()
+        signal.raise_signal(signum)
+        return saved
+
+    condition._release_save = give_up_and_be_stopped  # type: ignore[attr-defined]
+    with condition:
+        condition.wait(5)
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize(
+    ("signum", "expected"), [(signal.SIGTERM, SystemExit), (signal.SIGINT, KeyboardInterrupt)]
+)
+def test_a_stop_order_inside_a_lock_of_the_library_is_not_lost(
+    lock_path: Path, no_procs: Path, signum: int, expected: type[BaseException], wrapped: bool
+) -> None:
+    """ISSUE-105: "cannot release un-acquired lock" took its place, and the program ended with
+    "capture failed" and exit code 1 instead of 143 (once in 131 stops on the Pi)."""
+    source = _source()
+    with (
+        pytest.raises(expected) as info,
+        owned_camera(source, lock=CameraLock(lock_path), proc_root=no_procs),
+    ):
+        try:
+            wait_and_be_stopped(signum)
+        except RuntimeError as exc:
+            assert "un-acquired" in str(exc)  # this is what the program saw
+            if wrapped:  # as Picamera2Source.read() does
+                raise SourceFailedError(f"capture failed: {exc}") from exc
+            raise
+    if expected is SystemExit:
+        assert info.value.code == 128 + signum
+    assert not source.is_running
+    CameraLock(lock_path).acquire()
+
+
+MANY_SIGNALS = """
+import os, random, sys, time
+target = int(sys.argv[1])
+while os.getppid() == target:
+    end = time.perf_counter() + random.uniform(2e-4, 9e-4)
+    while time.perf_counter() < end:
+        pass
+    os.kill(target, 15)
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason="needs the alarm clock of POSIX")
+def test_stop_orders_at_any_moment_end_as_stop_orders_and_keep_no_lock(
+    lock_path: Path, no_procs: Path
+) -> None:
+    """ISSUE-105: a second program sends SIGTERM at random moments while the main thread waits in
+    the standard library. On the Pi 1 % of the stops were lost and 2 % kept the lock for ever."""
+    ends: Counter[str] = Counter()
+    before = signal.signal(signal.SIGTERM, lambda *_: None)  # between two stops
+    sender = subprocess.Popen([sys.executable, "-c", MANY_SIGNALS, str(os.getpid())])  # noqa: S603
+    try:
+        until = time.monotonic() + 4.0
+        while time.monotonic() < until:
+            future: Future[None] = Future()
+            try:
+                with owned_camera(_source(), lock=CameraLock(lock_path), proc_root=no_procs):
+                    while True:
+                        future = Future()
+                        with contextlib.suppress(TimeoutError):
+                            future.result(timeout=2e-5)
+            except SystemExit as exc:
+                ends["stopped" if exc.code == 143 else f"code {exc.code}"] += 1
+            except BaseException as exc:  # noqa: BLE001 - every other end is the fault
+                ends[repr(exc)] += 1
+            with ThreadPoolExecutor(1) as other:  # the main thread could take its own lock again
+                free = other.submit(future._condition.acquire, blocking=False)  # type: ignore[attr-defined]
+                ends["lock kept"] += not free.result()
+    finally:
+        sender.kill()
+        sender.wait(10)
+        signal.signal(signal.SIGTERM, before)
+    assert ends.pop("lock kept") == 0 and set(ends) == {"stopped"}
+    assert ends["stopped"] > 300  # enough to meet the old faults many times
+
+
+def test_an_error_without_a_stop_order_stays_what_it_is(lock_path: Path, no_procs: Path) -> None:
+    with (
+        pytest.raises(SourceFailedError, match="really broken"),
+        owned_camera(_source(), lock=CameraLock(lock_path), proc_root=no_procs),
+    ):
+        raise SourceFailedError("really broken") from RuntimeError("cable")
 
 
 def test_ignored_sigint_stays_ignored(lock_path: Path, no_procs: Path) -> None:

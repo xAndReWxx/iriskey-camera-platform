@@ -34,6 +34,7 @@ import tempfile
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+from types import FrameType
 
 from iriskey.camera.source import CameraBusyError, CameraCloseError, CameraSource
 
@@ -184,9 +185,62 @@ class _SignalGuard:
 
 
 def _signal_exit(signum: int) -> BaseException:
-    if signum == signal.SIGINT:
-        return KeyboardInterrupt()
-    return SystemExit(128 + signum)
+    order = KeyboardInterrupt() if signum == signal.SIGINT else SystemExit(128 + signum)
+    order.iriskey_signal = signum  # type: ignore[union-attr]  # see ``stop_order_behind``
+    return order
+
+
+def stop_order_behind(exc: BaseException) -> BaseException | None:
+    """The stop order (a signal) that another error has covered, as a new exception, or None.
+
+    The handler raises in the main thread wherever it is. If that is inside a lock of the
+    standard library, just after the lock was given up, the ``with`` around it fails with
+    ``RuntimeError: cannot release un-acquired lock``, and that error takes the place of the
+    order (seen on the Pi in ``Future.result``, ISSUE-105). Python keeps the order as the
+    context of the new error, also when somebody wraps it again."""
+    todo: list[BaseException | None] = [exc]
+    seen: set[int] = set()
+    while todo:
+        error = todo.pop()
+        if error is None or id(error) in seen:
+            continue
+        seen.add(id(error))
+        signum = getattr(error, "iriskey_signal", None)
+        if signum is not None:
+            return _signal_exit(signum)
+        todo += [error.__cause__, error.__context__]
+    return None
+
+
+@contextlib.contextmanager
+def keep_stop_order() -> Iterator[None]:
+    """A signal that arrives in the block ends it as a signal, never as another error. Put it
+    inside every ``except Exception`` that would take the error for a fault of the camera."""
+    try:
+        yield
+    except CameraCloseError:
+        raise  # the camera is not free: the caller must know, and finds the order in it
+    except Exception as exc:
+        order = stop_order_behind(exc)
+        if order is None:
+            raise
+        raise order  # noqa: B904 - the covering error stays as its context
+
+
+RETRY_S = 0.0005  # a stop order inside a lock is raised this much later ...
+MAX_RETRIES = 200  # ... but at the latest after 0.1 s: a lock that nobody gives back
+_LOCK_STEPS = frozenset({"__enter__", "__exit__", "_release_save", "_acquire_restore"})
+
+
+def _taking_a_lock(frame: FrameType | None) -> bool:
+    """The main thread is inside ``threading.Condition``, between taking (or giving up) a lock
+    and the ``try`` that gives it back. An exception raised there keeps the lock for ever, and the
+    thread that closes the camera then waits for it (ISSUE-105)."""
+    if frame is None or frame.f_code.co_filename != threading.__file__:
+        return False
+    if frame.f_code.co_name == "wait":  # safe from the moment when its ``try`` has begun
+        return "saved_state" in frame.f_code.co_varnames and "gotit" not in frame.f_locals
+    return frame.f_code.co_name in _LOCK_STEPS
 
 
 @contextlib.contextmanager
@@ -197,29 +251,57 @@ def _signals_unwind() -> Iterator[_SignalGuard]:
     ``guard.deferring`` is set is held and raised once the block has exited (also when
     the block failed), so it cannot cut the camera close short and is never lost.
     Signals that were ignored (SIG_IGN, e.g. SIGINT in a background job) stay ignored.
+    A signal that arrives while the main thread takes a lock is raised a moment later
+    (``_taking_a_lock``; POSIX only: it needs the alarm clock of the process).
     Main thread only.
     """
     guard = _SignalGuard()
+    waiting: list[int] = []  # the signal that is raised a moment later
+    retries = 0
 
-    def handler(signum: int, frame: object) -> None:
+    def handler(signum: int, frame: FrameType | None) -> None:
         if guard.fired:
             return
         guard.fired = True
+        arrive(signum, frame)
+
+    def arrive(signum: int, frame: FrameType | None) -> None:
+        nonlocal retries
         if guard.deferring:
             guard.pending = signum
             return
+        if alarm is not None and retries < MAX_RETRIES and _taking_a_lock(frame):
+            retries += 1
+            waiting[:] = [signum]
+            signal.setitimer(signal.ITIMER_REAL, RETRY_S)
+            return
         raise _signal_exit(signum)
 
+    def again(_alarm: int, frame: FrameType | None) -> None:
+        if waiting:
+            arrive(waiting.pop(), frame)
+
     previous = {}
-    for sig in _SIGNALS:
-        current = signal.getsignal(sig)
-        if current == signal.SIG_IGN:
-            continue
-        previous[sig] = current
-        signal.signal(sig, handler)
-    try:
-        yield guard
+    alarm = getattr(signal, "SIGALRM", None)  # not on Windows
+    if alarm is not None and signal.getsignal(alarm) not in (signal.SIG_DFL, None):
+        alarm = None  # somebody else uses the alarm clock: raise at once, as before
+    try:  # a signal may come as soon as the first handler is there
+        if alarm is not None:
+            previous[alarm] = signal.SIG_DFL
+            signal.signal(alarm, again)
+        for sig in _SIGNALS:
+            current = signal.getsignal(sig)
+            if current == signal.SIG_IGN:
+                continue
+            previous[sig] = current
+            signal.signal(sig, handler)
+        with keep_stop_order():
+            yield guard
     finally:
+        if alarm is not None:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            if waiting:  # the block ended in the meantime
+                guard.pending = waiting.pop()
         for sig, old in previous.items():
             signal.signal(sig, old if old is not None else signal.SIG_DFL)
         if guard.pending is not None:
@@ -323,6 +405,9 @@ def owned_camera(
                         yield source
                     finally:
                         guard.deferring = True  # from here a signal waits for the close
+                        left = getattr(source, "_reader_left", None)
+                        if left is not None:
+                            left()
             except CameraCloseError:
                 keep_lock = True
                 raise

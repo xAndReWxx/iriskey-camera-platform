@@ -798,6 +798,33 @@ def test_owner_check_passes_inside_owned_camera(tmp_path: Any) -> None:
     assert fake.closed
 
 
+def test_a_signal_on_the_way_out_of_read_does_not_leave_the_camera_open(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-105: the lock was free while the camera was still open, because stop() waited for a
+    read() that had already ended."""
+    from iriskey.camera.ownership import CameraLock, owned_camera
+
+    run = tmp_path / "run"
+    run.mkdir(mode=0o700)
+    procs = tmp_path / "proc"
+    procs.mkdir()
+    fake = FakePicamera2()
+    source = Picamera2Source(PROFILE, camera_factory=lambda: fake, require_owner=True)
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt  # as the handler does, before the first line of the real one
+
+    with (
+        pytest.raises(KeyboardInterrupt),
+        owned_camera(source, lock=CameraLock(run / "camera.lock"), proc_root=procs) as cam,
+    ):
+        monkeypatch.setattr(source, "_leave_busy", interrupted)
+        cam.read(timeout=1)
+    assert fake.closed
+    CameraLock(run / "camera.lock").acquire()
+
+
 def test_deferred_close_and_concurrent_stop_close_the_camera_once() -> None:
     fake = FakePicamera2(stall=True)
     source = _source(fake, poll_interval=0.01)

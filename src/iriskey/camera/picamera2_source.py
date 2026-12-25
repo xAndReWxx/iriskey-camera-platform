@@ -464,6 +464,16 @@ class Picamera2Source(CameraSource):
             self._close_taken(taken, done)
             self._forget_encoders()
 
+    def _reader_left(self) -> None:
+        """Called by ``owned_camera()`` when its block has ended: this thread is not inside read()
+        any more. A signal at the first line of ``_leave_busy`` leaves the mark behind; stop() would
+        then wait for a reader that is gone, and the lock would be free while the camera is still
+        open (ISSUE-105)."""
+        with self._cond:
+            if self._busy_thread == threading.get_ident():
+                self._busy_thread = None
+                self._cond.notify_all()
+
     def _wait_for_request(self, camera: Any, timeout: float | None) -> Any:
         """Return a completed request. Runs inside the busy section."""
         deadline = None if timeout is None else time.monotonic() + timeout

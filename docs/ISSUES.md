@@ -20,16 +20,29 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
-### ISSUE-105 — `test_ten_open_read_kill_cycles_never_report_busy` failed once, reason not known
-- Date: 2026-12-25 · Sprint/Task: S15 part 1 gate · Severity: medium · Status: open
-- Symptom: failed in the second full run on the Pi (commit b2dd6aa), with SIGINT heard by the tests. The failure in the
-  first run has another reason (ISSUE-103).
-- Tried without a second failure: 19 runs alone, with the tests that run before it, after the security checks, and
-  started in the same way as the full run (7 open and stop cycles each). Exit times were 0.4 to 0.6 s, the limit is 2 s.
-- Root cause: not known. The gate kept only the name of the test.
-- Fix so far: the gate keeps the whole output of failed tests in `data/gate-failed-tests.txt` (0600, never in git).
-- Regression test: `tests/unit/test_sprint_gate.py::test_every_failed_test_is_named` (the kept output).
-- Evidence: physical camera.
+### ISSUE-105 — A stop order (SIGTERM, Ctrl+C) at a bad moment was lost or left a lock behind
+- Date: 2026-12-25 · Sprint/Task: S15 part 1 gate (fault since P1-T3) · Severity: high · Status: fixed
+- Symptom: `test_ten_open_read_kill_cycles_never_report_busy` failed in two full runs on the Pi and passed 19 times alone:
+  "cycle 4: exit code 1" instead of 143. The program had said "capture failed: cannot release un-acquired lock".
+- Root cause: the signal handler of `owned_camera()` raises an exception wherever the main thread is. Inside
+  `threading.Condition` (used by `Future.result`, the frame bus and events) there are moments when that breaks the lock:
+  1. just after the lock was given up: the `with` around it fails with a `RuntimeError` that takes the place of the stop
+     order. The program then reports a camera failure, and a supervisor would start it again after a stop;
+  2. just after the lock was taken: it is never given back, the thread that closes the camera waits for it, and the stop
+     takes 5 s or does not end;
+  3. (found by the review) on the first line of `Picamera2Source._leave_busy`: the camera lock was free while the camera
+     was still open;
+  4. between the first handler and the `try` around it: the old handlers were never put back.
+- Fix (`camera/ownership.py`, `camera/picamera2_source.py`): a signal that arrives while a lock is taken is raised 0.5 ms
+  later (POSIX alarm clock, at most 0.1 s); a stop order behind another error always wins (`keep_stop_order`, also in
+  `app/runner.py`); `owned_camera()` tells the source that the reader has left; the handlers are set inside the `try`.
+- Measured on the Pi without the camera, SIGTERM from a second program at random moments: old code 20 545 stops, 207 lost
+  and 491 with a lock left behind; new code 23 142 stops, none lost and no lock left. On the real camera the old code
+  lost 1 of 131.
+- Regression test: `tests/unit/test_ownership.py::test_stop_orders_at_any_moment_end_as_stop_orders_and_keep_no_lock` (Pi),
+  `::test_a_stop_order_inside_a_lock_of_the_library_is_not_lost`, `tests/unit/test_app.py::test_a_stop_order_inside_a_lock_is_no_camera_error`,
+  `tests/unit/test_picamera2_source.py::test_a_signal_on_the_way_out_of_read_does_not_leave_the_camera_open`. All fail without the fix.
+- Evidence: physical (Pi) and synthetic.
 
 ### ISSUE-104 — `record-eye --flash` sometimes gave no flash, and the recording was lost
 - Date: 2026-12-25 · Sprint/Task: S15-P6 · Severity: medium · Status: fixed
