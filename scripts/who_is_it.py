@@ -66,6 +66,7 @@ SETTLED_S = 0.4  # the lens needs 8 pictures
 LOST_S = 1.0  # so long without an eye: the next eye may be somebody else's
 MEMORY_S, MEMORY = 3.0, 5  # good pictures that one answer looks at
 APART_S = 0.15  # neighbouring pictures are nearly the same picture
+STEADY_S = 0.6  # a hint is said only after it stayed the same for so long
 SAVES = 2
 ALIVE_S = 2.0  # a line comes at least this often, so an ended reader is noticed
 
@@ -182,6 +183,21 @@ class Memory:
         return None if best is None else best[0]
 
 
+class Steady:
+    """The hint for the person: it does not jump with every picture."""
+
+    def __init__(self) -> None:
+        self.shown = self._raw = ""
+        self._since = -math.inf
+
+    def update(self, now: float, hint: str) -> str:
+        if hint != self._raw:
+            self._raw, self._since = hint, now
+        if not self.shown or now - self._since >= STEADY_S:
+            self.shown = hint
+        return self.shown
+
+
 def hint_for(quality: QualityResult) -> str:
     reasons = set(quality.reasons)
     if quality.iris_px is None or reasons & NO_EYE:
@@ -272,7 +288,7 @@ class WhoIsIt(PersonCommand):
         # The whole picture: the search region of the config is for one eye in the middle.
         tracker = make_tracker(make_detector({}), self._scale(info.width), info.fps, MAX_BLINK_MS)
         quality, segmenter, memory = IrisQuality(), IrisSegmenter(), Memory()
-        focus = Focus(profile.lens_position or 8.0)
+        focus, steady = Focus(profile.lens_position or 8.0), Steady()
         told: dict[str, object] = {}
         saved, away, start, alive = 0, True, None, -math.inf
 
@@ -299,6 +315,7 @@ class WhoIsIt(PersonCommand):
                 look = quality.assess(frame.pixels, pupil)
                 hint = hint_for(look)
                 eye = pupil is not None and hint != "no_eye"
+                shown = steady.update(now, hint)
                 if view is not None:
                     good = hint not in ("closer", "further")
                     size = look.iris_px or 0.0
@@ -315,7 +332,7 @@ class WhoIsIt(PersonCommand):
                 gone = memory.lost(now)
                 away = away or gone
                 if gone or told.get("state") in (None, "looking"):
-                    tell({"state": "looking", "hint": hint})
+                    tell({"state": "looking", "hint": shown})
                 if not look.passed or pupil is None or not memory.wants(now):
                     continue
                 found = segmenter.segment(frame.pixels, circle_of(pupil))

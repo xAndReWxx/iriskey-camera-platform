@@ -107,6 +107,14 @@ def test_pictures_of_the_person_before_do_not_count() -> None:
     assert memory.lost(1.1) and len(memory._codes) == 0
 
 
+def test_the_hint_does_not_jump_with_every_picture() -> None:
+    steady = who.Steady()
+    assert steady.update(0.0, "no_eye") == "no_eye"
+    jumping = [steady.update(0.1 * n, ("closer", "no_eye")[n % 2]) for n in range(1, 30)]
+    assert set(jumping) == {"no_eye"}
+    assert steady.update(3.0, "closer") == "no_eye" and steady.update(3.7, "closer") == "closer"
+
+
 @pytest.mark.parametrize(
     ("reasons", "iris", "hint"),
     [

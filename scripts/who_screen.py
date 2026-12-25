@@ -62,7 +62,7 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Iris
  p { font-size: 2.2vh; color: #cbd5e1 }
  .known { background: #0a7d32 } .stranger { background: #b3261e } .saved { background: #1d4ed8 }
 </style></head><body><div id="big">...</div><div id="small"></div>
-<img src="@LIVE@" alt="live picture">
+<img src="@LIVE@" alt="live picture" onerror="setTimeout(() => { this.src = this.src }, 1000)">
 <p>Demo: a photo of the eye would pass too. Nothing is stored.</p>
 <script>
  async function ask() {
