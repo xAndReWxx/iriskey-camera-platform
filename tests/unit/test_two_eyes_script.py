@@ -97,6 +97,7 @@ def test_two_drawn_eyes_are_told_apart(world, capsys) -> None:  # type: ignore[n
     assert [r["both_eyes"] for r in report["recordings"]] == [4, 4, 0]
     assert report["takes"] == {LEFT: 2, RIGHT: 2, "eye_not_noted": 1}
     assert report["place_unknown"] == 0
+    assert report["no_take"] == {}
     one_code, two_codes = report["two_entries"]  # three stored codes need three recordings
     assert LEFT not in two_codes and "eye_not_noted" in two_codes  # nothing left to test them on
     assert one_code[LEFT]["accepted"] == one_code[RIGHT]["accepted"] == 1.0
@@ -134,6 +135,46 @@ def test_the_place_says_which_eye_never_the_comparison() -> None:
     assert skipped == 1
     groups, skipped = m.by_place(m.Seen({}, [], pictures))  # never both eyes: nobody knows
     assert [x.n for x in groups[None]] == [1, 2, 3, 8] and skipped == 1
+
+
+def test_an_eye_without_a_good_picture_is_counted() -> None:
+    """Review 2026-12-25: the worst failure of all left no trace in the result."""
+    m = _load()
+    seen = m.Seen({}, [(0, 400.0, 1100.0)], [[], []])  # both eyes were there, none was good
+    out, takes, codes = m.report([seen], 0.32)
+    assert (takes, codes) == ([], [])
+    assert out["no_take"] == {LEFT: {"no_good_picture": 1}, RIGHT: {"no_good_picture": 1}}
+    out, _, _ = m.report([m.Seen({}, [], [])], 0.32)  # no eye at all
+    assert out["no_take"] == {"eye_not_noted": {"no_good_picture": 1}}
+
+
+@pytest.mark.parametrize(
+    ("good", "expected"),
+    [
+        (1, ["too_few_pictures"]),
+        (5, ["code"]),
+        (7, ["code"]),  # two pictures left over are not a failed try
+        (8, ["code", "code"]),
+        (11, ["code", "code"]),
+    ],
+)
+def test_pictures_left_over_are_no_failed_try(good, expected, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    m = _load()
+    looks = [m.Look(n, 0.0, None) for n in range(good)]
+    monkeypatch.setattr(m, "most_typical", lambda group: ("code", None))
+    assert list(m.takes_of(looks)) == expected
+    monkeypatch.setattr(m, "most_typical", lambda group: None)
+    assert "code" not in list(m.takes_of(looks))
+
+
+def test_only_two_eyes_of_one_face_are_a_pair() -> None:
+    m = _load()
+    eye = (400.0, 500.0, 150.0)
+    assert m.are_pair([eye, (1070.0, 520.0, 145.0)])
+    assert not m.are_pair([eye])
+    assert not m.are_pair([eye, (1070.0, 520.0, 80.0)])  # half the size: a false spot
+    assert not m.are_pair([eye, (1500.0, 520.0, 145.0)])  # 7 iris widths away
+    assert not m.are_pair([eye, (1070.0, 900.0, 145.0)])  # far too low
 
 
 def test_three_dark_spots_are_no_pair_of_eyes() -> None:

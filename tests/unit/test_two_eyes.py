@@ -56,8 +56,8 @@ def test_clear_eyes_are_always_right_and_the_bound_says_how_little_that_proves()
     for eye in (LEFT, RIGHT):
         part = out[eye]
         assert (part["takes"], part["recordings"], part["accepted"]) == (12, 4, 1.0)
-        assert part["accepted_ci95_by_recording"] == [1.0, 1.0]
         wrong = part["wrong_eye"]
+        assert part["refused"] == wrong  # nothing went wrong, and the bounds are the same
         assert (wrong["takes"], wrong["recordings"]) == (0, 0)
         assert wrong["upper95_if_takes_were_independent"] == pytest.approx(0.2209, abs=1e-3)
         assert wrong["upper95_by_recording"] == pytest.approx(0.5271, abs=1e-3)  # 1 - 0.05^(1/4)
@@ -78,6 +78,9 @@ def test_one_bad_take_counts_even_if_it_is_wrong_in_few_draws() -> None:
     assert (wrong["takes"], wrong["recordings"]) == (1, 1)
     assert 0 < out[LEFT]["answers"][RIGHT] < 0.05
     assert out[RIGHT]["wrong_eye"]["takes"] == 0
+    refused = out[LEFT]["refused"]  # the bad take, and the others when the bad one is stored
+    assert (refused["takes"], refused["recordings"]) == (10, 4)
+    assert refused["upper95_by_recording"] == 1.0
 
 
 def test_takes_of_the_same_recording_are_never_compared() -> None:

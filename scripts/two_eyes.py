@@ -4,13 +4,14 @@ How often is each eye accepted, and how often is one eye reported as the other o
 
     .venv/bin/python scripts/two_eyes.py --subject s001 --recordings <start of a name> ...
 
-**Which eye is it?** The place in the picture says that, never the comparison: at least one picture
-of the recording must show both eyes. A recording that always shows one eye has no such mark
-(``eye_not_noted``): for it the output only says what the program would answer.
+**Which eye is it?** The place in the picture says that, never the comparison: some pictures of the
+recording must show both eyes, of about the same size and as far apart as two eyes are. Without them
+nobody knows (``eye_not_noted``): then the output only says what the program would answer.
 
 The picture is searched with the program's own detector, quality check, iris outline, iris code and
 demo limit. A take = the most typical code of up to 5 good pictures in a row (``app.live``), so it
-is close to one run of ``iriskey enrol``, but without the aiming. Statistics: ``bench.two_eyes``.
+is close to one run of ``iriskey enrol``, but without the aiming. An eye without any take in a
+recording is counted in ``no_take``, with the reason. Statistics: ``bench.two_eyes``.
 
 Prints one JSON object with **numbers only**: no picture, name, path or iris code. Nothing is
 written; iris codes stay in memory. Evidence: **replay** of physical camera recordings.
@@ -34,7 +35,7 @@ import numpy as np
 from iriskey.app.attempt import circle_of
 from iriskey.app.biometrics import AnyThreshold, Gallery
 from iriskey.app.config import ConfigError, load_config
-from iriskey.app.live import SLOTS, most_typical
+from iriskey.app.live import MIN_SHOTS, SLOTS, most_typical
 from iriskey.app.verify_files import load_threshold
 from iriskey.bench.two_eyes import EYES, LEFT, NOT_NOTED, RIGHT, Take, evaluate, spread
 from iriskey.camera.replay_source import FileReplaySource
@@ -50,6 +51,10 @@ from iriskey.vision.iris import IrisCode, IrisSegmenter, encode, hamming, normal
 MARGIN = 0.05  # the two entries must differ by this much (chosen before the first run)
 APART_PX = 450  # two eyes: about 4.6 iris widths, so 552 px at the smallest accepted iris (120 px)
 NO_EYE = {"no_iris", "weak_pupil", "pupil_ratio"}  # quality reasons: this dark spot is no pupil
+MIN_PAIRS = 3  # pictures with both eyes, else one false dark spot could name the eyes
+PAIR_APART = (3.3, 6.0)  # x iris width between two eyes (measured: 4.2 to 4.6)
+PAIR_SIZE = 0.75  # the smaller iris / the larger one, at least
+PAIR_HEIGHT = 1.5  # x iris width: more is no pair of eyes
 SIDE_PX = 250  # a single eye belongs to the place where that eye was in the nearest pair
 
 
@@ -88,6 +93,19 @@ def eyes_in(y: np.ndarray, detector: PupilDetector) -> list[PupilResult]:
     return sorted(found, key=lambda p: p.cx)[:2] if len(found) < 3 else []
 
 
+def are_pair(eyes: Sequence[tuple[float, float, float]]) -> bool:
+    """Two eyes of one face? Each one: x, y, iris width (px)."""
+    if len(eyes) != 2:
+        return False
+    (xa, ya, a), (xb, yb, b) = eyes
+    width = (a + b) / 2
+    return (
+        min(a, b) >= PAIR_SIZE * max(a, b)
+        and PAIR_APART[0] <= abs(xb - xa) / width <= PAIR_APART[1]
+        and abs(yb - ya) <= PAIR_HEIGHT * width
+    )
+
+
 def read(job: tuple[Path, Path, int]) -> Seen:
     """All good eyes of one recording, and where the two eyes are."""
     path, key_file, every = job
@@ -105,9 +123,9 @@ def read(job: tuple[Path, Path, int]) -> Seen:
             for pupil in eyes_in(frame.pixels, detector):
                 seen["dark_spots"] += 1
                 result = quality.assess(frame.pixels, pupil)
-                if not NO_EYE & set(result.reasons):  # an eye, sharp or not
+                if not NO_EYE & set(result.reasons) and result.iris_px:  # an eye, sharp or not
                     seen["eyes"] += 1
-                    places.append(pupil.cx)
+                    places.append((pupil.cx, pupil.cy, result.iris_px))
                 if not result.passed:
                     continue
                 seen["good_quality"] += 1
@@ -116,11 +134,11 @@ def read(job: tuple[Path, Path, int]) -> Seen:
                     code = encode(normalize(frame.pixels, iris))
                     looks.append(Look(n, pupil.cx, code))
             seen["codes"] += len(looks)
-            if len(places) == 2:
-                pairs.append((n, places[0], places[1]))
+            if are_pair(places):
+                pairs.append((n, places[0][0], places[1][0]))
             pictures.append(looks)
     seen["both_eyes"] = len(pairs)
-    return Seen(dict(seen), pairs, pictures)
+    return Seen(dict(seen), pairs if len(pairs) >= MIN_PAIRS else [], pictures)
 
 
 def by_place(seen: Seen) -> tuple[dict[str | None, list[Look]], int]:
@@ -143,12 +161,19 @@ def by_place(seen: Seen) -> tuple[dict[str | None, list[Look]], int]:
     return out, skipped
 
 
-def takes_of(looks: Sequence[Look]) -> Iterator[IrisCode | None]:
-    """Up to ``SLOTS`` good pictures in a row → their most typical code; None: they disagree, or
-    they are too few (the program would say "no answer")."""
+def takes_of(looks: Sequence[Look]) -> Iterator[IrisCode | str]:
+    """Up to ``SLOTS`` good pictures in a row → their most typical code, or the reason why there is
+    none. One or two pictures left over after a full group are no try of their own."""
+    if not looks:
+        yield "no_good_picture"
     for start in range(0, len(looks), SLOTS):
-        best = most_typical([(look.code, None) for look in looks[start : start + SLOTS]])  # type: ignore[misc]
-        yield None if best is None else best[0]
+        group = looks[start : start + SLOTS]
+        if len(group) < MIN_SHOTS:
+            if not start:
+                yield "too_few_pictures"
+            return
+        best = most_typical([(look.code, None) for look in group])  # type: ignore[misc]
+        yield "pictures_disagree" if best is None else best[0]
 
 
 def matrix(codes: Sequence[IrisCode]) -> np.ndarray:
@@ -165,15 +190,16 @@ def report(
 ) -> tuple[dict[str, object], list[Take], list[IrisCode]]:
     takes: list[Take] = []
     codes: list[IrisCode] = []
-    recordings, no_answer, place_unknown = [], Counter[str](), 0
+    recordings, place_unknown = [], 0
+    no_take: dict[str, Counter[str]] = {}
     for number, recording in enumerate(seen, 1):
         recordings.append({"recording": number, **recording.counts})
         groups, skipped = by_place(recording)
         place_unknown += skipped
         for eye, looks in groups.items():
             for code in takes_of(looks):
-                if code is None:
-                    no_answer[eye or NOT_NOTED] += 1
+                if isinstance(code, str):
+                    no_take.setdefault(eye or NOT_NOTED, Counter())[code] += 1
                 else:
                     takes.append(Take(number, eye))
                     codes.append(code)
@@ -187,7 +213,7 @@ def report(
         "recordings": recordings,
         "place_unknown": place_unknown,
         "takes": dict(Counter(t.eye or NOT_NOTED for t in takes)),
-        "takes_without_answer": dict(no_answer),
+        "no_take": {eye: dict(reasons) for eye, reasons in no_take.items()},
         "distances": spread(takes, d),
         "two_entries": [w for w in ways if w is not None],
     }

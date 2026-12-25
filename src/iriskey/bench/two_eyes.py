@@ -12,10 +12,11 @@ the same. Otherwise ``unclear`` ("try again"), never a guess.
 asks about every take from a recording that was **not** used in that draw: pictures of one
 recording are nearly the same picture, so comparing them would only flatter the result.
 
-The takes of one recording are not independent either. So a rate of mistakes comes with two upper
-bounds (95 %, exact): one that counts every take as an independent trial (too optimistic) and one
-that counts every recording as one trial (careful). A take counts as wrong when it was wrong in
-**any** draw.
+The takes of one recording are not independent either. So the mistakes (``wrong_eye``, and
+``refused`` = every other answer than the right one) come with two upper bounds (95 %, exact): one
+that counts every take as an independent trial (too optimistic) and one that counts every recording
+as one trial (careful). A take counts as a mistake when it was one in **any** draw. There is no
+bootstrap: with 3 or 4 recordings its interval looks far too certain (review, 2026-12-25).
 """
 
 from __future__ import annotations
@@ -36,7 +37,6 @@ EYES = (LEFT, RIGHT)
 NOT_NOTED = "eye_not_noted"
 NONE, UNCLEAR = "none", "unclear"
 ANSWERS = (LEFT, RIGHT, NONE, UNCLEAR)
-BOOTSTRAP = 2000
 
 
 @dataclass(frozen=True)
@@ -91,9 +91,8 @@ def evaluate(
     for eye in (*EYES, None):
         rows = [n for n, t in enumerate(takes) if t.eye == eye and counts[n].sum()]
         if rows:
-            out[eye or NOT_NOTED] = _summary(
-                eye, counts[rows], [takes[n].recording for n in rows], rng
-            )
+            out[eye or NOT_NOTED] = _summary(eye, counts[rows], [takes[n].recording for n in rows])
+
     return out
 
 
@@ -113,9 +112,7 @@ def spread(takes: Sequence[Take], distances: np.ndarray) -> dict[str, object]:
     return {name: _stats(values) for name, values in groups.items()}
 
 
-def _summary(
-    eye: str | None, counts: np.ndarray, recordings: list[int], rng: np.random.Generator
-) -> dict[str, object]:
+def _summary(eye: str | None, counts: np.ndarray, recordings: list[int]) -> dict[str, object]:
     shares = counts / counts.sum(axis=1, keepdims=True)  # every take has the same weight
     rec = np.asarray(recordings)
     names = np.unique(rec)
@@ -130,32 +127,21 @@ def _summary(
     }
     if eye is None:
         return out
-    wrong = counts[:, ANSWERS.index(RIGHT if eye == LEFT else LEFT)] > 0
-    bad = len({int(r) for r in rec[wrong]})
-    right = shares[:, ANSWERS.index(eye)]
-    out["accepted"] = round(float(right.mean()), 4)
-    out["accepted_ci95_by_recording"] = _bootstrap(right, rec, names, rng)
-    out["wrong_eye"] = {
-        "takes": int(wrong.sum()),
-        "upper95_if_takes_were_independent": round(fmr_upper_bound(int(wrong.sum()), len(rec)), 4),
-        "recordings": bad,
-        "upper95_by_recording": round(fmr_upper_bound(bad, len(names)), 4),
-    }
+    out["accepted"] = round(float(shares[:, ANSWERS.index(eye)].mean()), 4)
+    out["refused"] = _mistakes(counts[:, ANSWERS.index(eye)] < counts.sum(axis=1), rec)
+    other = RIGHT if eye == LEFT else LEFT
+    out["wrong_eye"] = _mistakes(counts[:, ANSWERS.index(other)] > 0, rec)
     return out
 
 
-def _bootstrap(
-    values: np.ndarray, rec: np.ndarray, names: np.ndarray, rng: np.random.Generator
-) -> list[float] | None:
-    """Percentile interval, whole recordings drawn again; None below 3 recordings."""
-    if len(names) < 3:
-        return None
-    groups = [values[rec == r] for r in names]
-    means = [
-        float(np.concatenate([groups[k] for k in rng.integers(0, len(groups), len(groups))]).mean())
-        for _ in range(BOOTSTRAP)
-    ]
-    return [round(float(np.percentile(means, q)), 4) for q in (2.5, 97.5)]
+def _mistakes(bad: np.ndarray, rec: np.ndarray) -> dict[str, float | int]:
+    takes, recordings = int(bad.sum()), len(np.unique(rec[bad]))
+    return {
+        "takes": takes,
+        "upper95_if_takes_were_independent": round(fmr_upper_bound(takes, len(rec)), 4),
+        "recordings": recordings,
+        "upper95_by_recording": round(fmr_upper_bound(recordings, len(np.unique(rec))), 4),
+    }
 
 
 def _checked(takes: Sequence[Take], distances: np.ndarray) -> np.ndarray:
