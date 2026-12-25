@@ -20,6 +20,16 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-106 — A test in real time fails when the laptop is overloaded
+- Date: 2026-12-25 · Sprint/Task: S15 part 1 gate · Severity: low · Status: workaround
+- Symptom: `test_a_slow_card_before_the_light_loses_no_pictures` failed once in a laptop gate with `--jobs 5` ("pictures are
+  missing").
+- Root cause: the drawn camera works in real time. On a busy computer it loses pictures, and the program rightly calls the
+  recording not good. Alone 3 of 3 runs passed; with 24 at once 6 of 24 failed.
+- Workaround: run the laptop gate with `--jobs 2` (6.5 min instead of 4) when other programs are busy. No test was changed.
+- Regression test: n/a: load of the computer.
+- Evidence: synthetic (laptop).
+
 ### ISSUE-105 — A stop order (SIGTERM, Ctrl+C) at a bad moment was lost or left a lock behind
 - Date: 2026-12-25 · Sprint/Task: S15 part 1 gate (fault since P1-T3) · Severity: high · Status: fixed
 - Symptom: `test_ten_open_read_kill_cycles_never_report_busy` failed in two full runs on the Pi and passed 19 times alone:
