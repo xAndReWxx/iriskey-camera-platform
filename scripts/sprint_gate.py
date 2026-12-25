@@ -18,6 +18,7 @@ import os
 import queue
 import re
 import shutil
+import signal
 import socket
 import stat
 import subprocess
@@ -794,19 +795,33 @@ def failed_tests(stdout: str) -> str:
     return ": " + ", ".join(names) if names else ""
 
 
+TESTS_LIMIT_S = 3600  # one process on the Pi needs about 27 minutes (2026-12-25)
+NAMES_LIMIT = 4000  # every failed test must be named, or nobody can look for the reason
+
+
+def listen_to_sigint() -> None:
+    """A shell starts its background jobs with SIGINT ignored (ISSUE-017), and every test process
+    would inherit that: tests that send SIGINT then fail though the program is right (ISSUE-103)."""
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
 def check_tests(root: Path, jobs: int = 1) -> Result:
     """Every test. ``jobs`` > 1: the test files are shared out over that many processes."""
     pytest = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
     if jobs == 1:
-        out = _run(pytest, root, 1800)
+        out = _run(pytest, root, TESTS_LIMIT_S)
         summary = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr
         summary += failed_tests(out.stdout)
-        return Result("Tests", "PASS" if out.returncode == 0 else "FAIL", _short(summary))
+        status = "PASS" if out.returncode == 0 else "FAIL"
+        return Result("Tests", status, _short(summary, NAMES_LIMIT))
     files = sorted((root / "tests").rglob("test_*.py"), key=lambda p: -p.stat().st_size)
     parts = [[str(f) for f in files[i::jobs]] for i in range(jobs)]
     with tempfile.TemporaryDirectory(prefix="gate") as tmp, ThreadPoolExecutor(jobs) as pool:
         runs = [
-            pool.submit(_run, [*pytest, "--basetemp", str(Path(tmp) / str(i)), *part], root, 1800)
+            pool.submit(
+                _run, [*pytest, "--basetemp", str(Path(tmp) / str(i)), *part], root, TESTS_LIMIT_S
+            )
             for i, part in enumerate(parts)
             if part
         ]
@@ -821,7 +836,7 @@ def check_tests(root: Path, jobs: int = 1) -> Result:
     ok = all(out.returncode == 0 for out in outs) and counts["passed"] > 0
     summary = ", ".join(f"{n} {name}" for name, n in sorted(counts.items()))
     summary += f" ({len(outs)} processes)" + failed_tests("\n".join(out.stdout for out in outs))
-    return Result("Tests", "PASS" if ok else "FAIL", _short(summary))
+    return Result("Tests", "PASS" if ok else "FAIL", _short(summary, NAMES_LIMIT))
 
 
 def extra_ssh_password() -> Result:
@@ -1390,6 +1405,7 @@ def main(argv: list[str] | None = None) -> int:
     data_dir = args.data_dir or configured_data_dir(ROOT)
     if not 1 <= args.jobs <= 8:
         parser.error("--jobs must be 1..8")
+    listen_to_sigint()
     results = run_gate(ROOT, args.sprint, args.skip_tests, data_dir, args.jobs)
     table = to_markdown(results)
     verdict = overall(results)

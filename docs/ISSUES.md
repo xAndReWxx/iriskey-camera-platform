@@ -20,6 +20,21 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-103 — Six tests failed on the Pi because the gate was started as a background job
+- Date: 2026-12-25 · Sprint/Task: S15 part 1 gate · Severity: medium · Status: open (one failure not explained yet)
+- Symptom: gate on the Pi: 6 failed, 2033 passed in 27 min. Five of them send SIGINT to a program and wait for its end.
+- Root cause: the gate was started with `nohup … &` from a script. A shell starts such jobs with SIGINT ignored
+  (ISSUE-017) and every test process inherits it. The same five tests fail again with `trap '' INT` and pass without it.
+- The sixth failure is not known: the gate cut its list of names after 400 letters. The 25 test files that can hold it
+  passed when they were run again.
+- Fix: `sprint_gate.py` listens to SIGINT again before it starts the tests, names every failed test, and gives the tests
+  60 minutes instead of 30 (27 were used).
+- Also seen: two pytest processes at once on the Pi share the one camera lock, so two tests of `test_subject_data.py` fail
+  then. Run the unit tests of the Pi in one process.
+- Regression test: `tests/unit/test_sprint_gate.py::test_the_tests_hear_sigint_also_in_a_background_job`,
+  `::test_every_failed_test_is_named`.
+- Evidence: physical (Pi).
+
 ### ISSUE-102 — Two checks failed because the full tests were not run after Sprint 15 commits
 - Date: 2026-12-25 · Sprint/Task: S15 part 1 · Severity: low · Status: fixed
 - Symptom: the first full gate of this branch failed twice: `test_layering.py` (the wall method in `bench/` imported

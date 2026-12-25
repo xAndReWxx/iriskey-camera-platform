@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import signal
+import subprocess
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -616,3 +618,37 @@ def test_a_good_run_leaves_no_test_files_behind(tmp_path: Path) -> None:
     )
     assert out.returncode == 0, out.stdout + out.stderr
     assert not list(temp.rglob("big.bin"))
+
+
+def test_the_tests_hear_sigint_also_in_a_background_job(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ISSUE-103: a shell starts background jobs with SIGINT ignored, and children inherit it."""
+    seen: list[bool] = []
+
+    def run_gate(*_args: object) -> list[object]:
+        child = "import signal; print(signal.getsignal(signal.SIGINT) is signal.SIG_IGN)"
+        out = subprocess.run(  # noqa: S603 - this interpreter, a fixed text
+            [sys.executable, "-c", child], capture_output=True, text=True, check=True
+        )
+        seen.append(out.stdout.strip() == "True")
+        return [gate.Result("Tests", "PASS", "")]
+
+    monkeypatch.setattr(gate, "run_gate", run_gate)
+    before = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        assert gate.main(["--skip-tests"]) == 0
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert seen == [False]
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_every_failed_test_is_named(tmp_path: Path, jobs: int) -> None:
+    """ISSUE-103: the list was cut after 400 letters, and one failure stayed unknown."""
+    (tmp_path / "tests").mkdir()
+    names = [f"test_with_quite_a_long_name_so_that_the_list_gets_long_{i:02}" for i in range(12)]
+    for part in range(2):
+        text = "".join(f"def {n}():\n    assert False\n\n\n" for n in names[part::2])
+        (tmp_path / "tests" / f"test_part{part}.py").write_text(text, encoding="utf-8")
+    result = gate.check_tests(tmp_path, jobs=jobs)
+    assert result.status == "FAIL"
+    assert all(name in result.detail for name in names)
