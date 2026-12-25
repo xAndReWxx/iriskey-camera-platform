@@ -29,6 +29,7 @@ from pathlib import Path
 PLACEHOLDER = "{token}"
 MAX_LINE = 4096
 HINTS = {
+    "show": "Show your {side} now.",
     "no_eye": "Look into the camera.",
     "closer": "Come closer.",
     "further": "Move back a little.",
@@ -60,17 +61,22 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Iris
  #small { font-size: 6vh; min-height: 8vh }
  img { max-width: 96vw; max-height: 62vh; margin-top: 1vh; background: #000 }
  p { font-size: 2.2vh; color: #cbd5e1 }
- .known { background: #0a7d32 } .stranger { background: #b3261e } .saved { background: #1d4ed8 }
+ .known { background: #0a7d32 } .stranger, .refused { background: #b3261e }
+ .saved { background: #1d4ed8 }
 </style></head><body><div id="big">...</div><div id="small"></div>
-<img src="@LIVE@" alt="live picture" onerror="setTimeout(() => { this.src = this.src }, 1000)">
+<img id="live" alt="live picture">
 <p>Demo: a photo of the eye would pass too. Nothing is stored.</p>
 <script>
+ let live = 0;
+ function picture() { document.getElementById("live").src = "@LIVE@?n=" + live + "-" + Date.now(); }
+ document.getElementById("live").onerror = () => setTimeout(picture, 1000);
  async function ask() {
   try {
    const s = await (await fetch("@STATE@", {cache: "no-store"})).json();
    document.getElementById("big").textContent = s.big;
    document.getElementById("small").textContent = s.small;
    document.body.className = s.kind;
+   if (s.live !== live) { live = s.live; picture(); }
   } catch (e) { document.getElementById("small").textContent = "The program has ended."; }
   setTimeout(ask, 150);
  }
@@ -109,9 +115,11 @@ def words(line: str, names: dict[str, str]) -> dict[str, str] | None:
             f"{name}, {side}. " + ("Finished." if done else "Now move away and come back."),
         )  # noqa: E501
     if state == "refused":
-        return _show(state, "Not saved", WHY.get(str(said.get("reason")), ""))
+        why = WHY.get(str(said.get("reason")), "")
+        return _show(state, "Not saved", f"{why} Now show your {side}.")
     if state == "looking":
-        return _show(state, "...", HINTS.get(str(said.get("hint")), ""))
+        hint = HINTS.get(str(said.get("hint")), "").replace("{side}", side)
+        return _show(state, f"{name}, {side}" if side else "...", hint)
     return None
 
 
@@ -120,13 +128,14 @@ def _show(kind: str, big: str, small: str) -> dict[str, str]:
 
 
 def spoken(shown: dict[str, str]) -> str:
-    return shown["small"] if shown["big"] == "..." else f"{shown['big']}, {shown['small']}"
+    return shown["small"] if shown["kind"] == "looking" else f"{shown['big']}, {shown['small']}"
 
 
 class Screen:
     def __init__(self, names: dict[str, str], live: str, port: int = 0) -> None:
         self._names = names
         self.shown = _show("looking", "...", "Starting the camera.")
+        self._started = 0  # each start of the tool is a new live picture for the page
         self.path = "/" + secrets.token_urlsafe(18)
         page = PAGE.replace("@LIVE@", html.escape(live)).replace("@STATE@", self.path + "/state")
         screen = self
@@ -139,7 +148,8 @@ class Screen:
                 if self.path == screen.path:
                     kind, body = "text/html; charset=utf-8", page
                 elif self.path == screen.path + "/state":
-                    kind, body = "application/json", json.dumps(screen.shown)
+                    state = {**screen.shown, "live": screen._started}
+                    kind, body = "application/json", json.dumps(state)
                 else:
                     self.send_error(404)
                     return
@@ -160,6 +170,7 @@ class Screen:
         return f"http://127.0.0.1:{self._server.server_address[1]}{self.path}"
 
     def feed(self, line: str, say: Callable[[str], None]) -> None:
+        self._started += line.strip() == '{"state": "started"}'
         shown = words(line, self._names)
         if shown is not None and shown != self.shown:
             self.shown = shown

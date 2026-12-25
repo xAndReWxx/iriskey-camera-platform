@@ -68,6 +68,7 @@ MEMORY_S, MEMORY = 3.0, 5  # good pictures that one answer looks at
 APART_S = 0.15  # neighbouring pictures are nearly the same picture
 STEADY_S = 0.6  # a hint is said only after it stayed the same for so long
 SAVES = 2
+SHOW_S = 3.0  # with --save: first only "show your right eye"
 ALIVE_S = 2.0  # a line comes at least this often, so an ended reader is noticed
 
 Say = Callable[[dict[str, object]], None]
@@ -290,6 +291,7 @@ class WhoIsIt(PersonCommand):
         quality, segmenter, memory = IrisQuality(), IrisSegmenter(), Memory()
         focus, steady = Focus(profile.lens_position or 8.0), Steady()
         told: dict[str, object] = {}
+        asked = {"who": save[0], "eye": save[1]} if save else {}
         saved, away, start, alive = 0, True, None, -math.inf
 
         def tell(line: dict[str, object]) -> None:
@@ -300,6 +302,7 @@ class WhoIsIt(PersonCommand):
 
         feed = BusFeed(manager, self._config.stall_timeout_s + HANG_ALLOWANCE_S)
         try:
+            say({"state": "started"})  # the live picture is open now
             while (frame := feed.next(newest=True)) is not None:
                 now = frame.sensor_ts_ns / 1e9
                 start = now if start is None else start
@@ -329,10 +332,13 @@ class WhoIsIt(PersonCommand):
                         pass  # a camera without a movable lens (tests)
                 if eye:
                     memory.seen(now)
+                if asked and now - start < SHOW_S:
+                    tell({"state": "looking", "hint": "show", **asked})
+                    continue
                 gone = memory.lost(now)
                 away = away or gone
                 if gone or told.get("state") in (None, "looking"):
-                    tell({"state": "looking", "hint": shown})
+                    tell({"state": "looking", "hint": shown, **asked})
                 if not look.passed or pupil is None or not memory.wants(now):
                     continue
                 found = segmenter.segment(frame.pixels, circle_of(pupil))
@@ -345,13 +351,13 @@ class WhoIsIt(PersonCommand):
                     near = [(e.who, e.eye, _distance(probe, e.code)) for e in entries]
                     tell(decide(near, limit).line())
                 elif away:  # the second code: only after the eye went away and came back
-                    away, line = False, {"who": save[0], "eye": save[1]}
+                    away = False
                     reason = _save(store, typical, save[1])
-                    if reason:
-                        tell({"state": "refused", "reason": reason, **line})
-                        return
+                    if reason:  # probably the other eye by mistake: wait for the right one
+                        tell({"state": "refused", "reason": reason, **asked})
+                        continue
                     saved += 1
-                    tell({"state": "saved", "count": saved, **line})
+                    tell({"state": "saved", "count": saved, **asked})
                     if saved >= SAVES:
                         return
         except NobodyReads:

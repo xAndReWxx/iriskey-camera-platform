@@ -105,7 +105,7 @@ def _page(view: LiveView, token: str) -> type[http.server.BaseHTTPRequestHandler
             pass  # the address holds the token
 
         def do_GET(self) -> None:  # noqa: N802 - the name http.server wants
-            if self.path != f"/{token}":
+            if self.path.partition("?")[0] != f"/{token}":
                 self.send_error(404)
                 return
             if not view._places.acquire(blocking=False):

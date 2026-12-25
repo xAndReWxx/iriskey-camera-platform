@@ -155,7 +155,8 @@ class Desk:
         )
         lock = CameraLock(self.tmp / "lock" / "camera.lock")
         assert tool.run(subjects, lines.append, lock=lock, **kw) == EXIT_OK
-        return [line for line in lines if line != {"state": "alive"}]
+        assert lines[0] == {"state": "started"}
+        return [line for line in lines[1:] if line != {"state": "alive"}]
 
     def store(self, subject: str) -> TemplateStore:
         key = DataKey.load(self.tmp / "keys" / "data.key")
@@ -165,7 +166,7 @@ class Desk:
 
 
 def _comes_back(person: int):  # type: ignore[no-untyped-def]
-    return lambda t: Scene(person=None if 1.5 < t < 3.0 else person)
+    return lambda t: Scene(person=None if 4.5 < t < 6.0 else person)
 
 
 @pytest.fixture(scope="module")
@@ -177,7 +178,9 @@ def desk(tmp_path_factory: pytest.TempPathFactory) -> Desk:
         saved = [line for line in lines if line["state"] == "saved"]
         assert [line["count"] for line in saved] == [1, 2], lines
         assert {(line["who"], line["eye"]) for line in saved} == {(subject, eye)}
-        assert {"state": "looking", "hint": "no_eye"} in lines  # it went away in between
+        asked = {"state": "looking", "who": subject, "eye": eye}
+        assert lines[0] == {**asked, "hint": "show"}
+        assert {**asked, "hint": "no_eye"} in lines  # it went away in between
     return desk
 
 
@@ -202,10 +205,14 @@ def test_it_says_who_and_which_eye_and_forgets_the_one_before(desk: Desk) -> Non
     assert "s001" not in text and "known" not in text and "verify_result" not in text
 
 
-def test_the_wrong_word_is_refused(desk: Desk) -> None:
-    lines = desk.run(only(person=9), save=(A, "right"), seconds=8)
-    assert lines[-1]["state"] == "refused" and lines[-1]["reason"] == "saved_as_other_eye"
-    assert len(desk.store(A).names()) == 4
+def test_the_wrong_eye_is_refused_and_the_right_one_is_still_taken(desk: Desk) -> None:
+    """The first real person showed the same eye twice, and nobody noticed."""
+    people = lambda t: Scene(person=9 if t < 5 else None if t < 6.5 else 7)  # noqa: E731
+    lines = desk.run(people, save=(A, "right"), seconds=9.5)
+    states = [(line["state"], line.get("reason", "")) for line in lines]
+    refused = states.index(("refused", "saved_as_other_eye"))
+    assert ("saved", "") in states[refused:]
+    assert len(desk.store(A).names()) == 5
 
 
 def test_nobody_is_filmed_without_a_saved_eye(tmp_path: Path) -> None:
@@ -292,6 +299,11 @@ NAMES = {"s001": "First Person", "s002": "Second Person"}
         ({"state": "known", "who": "s009", "eye": "left"}, "s009", "left eye"),
         ({"state": "stranger"}, "Unknown", "I do not know this eye."),
         ({"state": "looking", "hint": "closer"}, "...", "Come closer."),
+        (
+            {"state": "looking", "hint": "show", "who": B, "eye": "left"},
+            "Second Person, left eye",
+            "Show your left eye now.",
+        ),
         ({"state": "looking", "hint": "<b>"}, "...", ""),
     ],
 )
@@ -313,8 +325,10 @@ def test_the_page_shows_the_newest_answer_only_at_its_secret_address() -> None:
         page.feed(line, said.append)
         page.feed(line, said.append)  # said once
         assert said == ["First Person, right eye"]
+        page.feed('{"state": "started"}\n', said.append)
         with urllib.request.urlopen(page.url + "/state", timeout=5) as answer:  # noqa: S310
-            assert json.load(answer)["big"] == "First Person"
+            state = json.load(answer)
+        assert (state["big"], state["live"]) == ("First Person", 1)  # 1: load the picture now
         with urllib.request.urlopen(page.url, timeout=5) as answer:  # noqa: S310
             text = answer.read().decode()
         assert "http://127.0.0.1:1/x" in text and "First Person" not in text and "@" not in text
