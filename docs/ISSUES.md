@@ -20,6 +20,18 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-111 — Infrared tests failed because another test file had used up the light
+- Date: 2026-12-25 · Sprint/Task: S18 gate (fault since S15-P5) · Severity: low · Status: fixed
+- Symptom: laptop gate FAIL, 15 errors in `test_ir_attempt.py`: the drawn enrolment ended with `frames_ended`.
+- Root cause: the interlock remembers the light of each pin for the whole process, on purpose. The enrolment that all tests
+  of this file share is made before the clean-up of each test, so it met the history of `test_ir_interlock.py`. The two
+  files met in one process only because new test files changed how the gate shares them out. First guess (a busy computer)
+  was tested and was wrong.
+- Fix: the shared enrolment starts with an empty history. The same file also waited for no real time while the lamp was ending
+  a pulse by itself; now it does (`tests/fixtures/approved_ir.py::let_the_watchdog_see`).
+- Regression test: `pytest tests/unit/test_ir_interlock.py tests/replay/test_ir_attempt.py` (failed before).
+- Evidence: synthetic.
+
 ### ISSUE-110 — One message that the receiver cannot read blocked every later alarm
 - Date: 2026-12-25 · Sprint/Task: S18-T4 · Severity: high · Status: fixed (found by the code review, never used for real)
 - Symptom: a message in the queue file that was made with another `alarm.key`, or with one changed digit, is never taken by the
@@ -29,7 +41,9 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
   gets "trouble". Found in the same review and fixed: a strange network error (a typing mistake in the address) ended the
   sending for good; an alarm was only in memory while a slow delivery ran; two door programs with one queue file overwrote
   each other; a dead first address used up the time for the answer; a log that cannot be written was not reported; a look
-  was thrown away when the matched code had no eye.
+  was thrown away when the matched code had no eye. A second review found three more, also fixed: a queue file that could
+  not be written for a moment was not written again when the program ended; the folder was not synced, so a power cut could
+  bring back the old file; the note about unreadable messages was written later than their removal.
 - Regression test: `tests/unit/test_alarm.py` (each point has its own test; gate line `X18-not-lost`).
 - Evidence: synthetic.
 
@@ -40,7 +54,15 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
   Both can be read in plain text in the events.
 - Root cause: only the answer had a fixed moment. "Done" and the end of the light came when the last picture was searched,
   and a lost pupil takes about three times as long (ISSUE-056).
-- Fix: "done" and the end of the light come 0.4 s after the watching, whatever was seen (`DONE_S`, `app/live.py`).
+- Fix: "done" and the end of the light come 0.4 s after the watching, whatever was seen (`DONE_S`, `app/live.py`). A second
+  review found the same at the end of the measurement (looking away a little too early): now that ends at a fixed moment
+  too (`MEASURED_S`, 0.5 s).
+- Known limit: at 60 pictures a second the Pi can fall behind by more than 0.5 s during the measurement (real recordings: 22 ms
+  for a picture with a pupil, 66 ms without, 17 ms between pictures). Then "Nearly done" comes later when pictures without
+  a pupil were among them, a blink too. In the red light mode (33 ms between pictures, at most 65 ms, median 13 to 16 ms) it
+  does not. To be solved before infrared is used with this.
+- Also found there: with infrared, the word "Nearly done" came before the dark second, so a look of two seconds was not seen.
+  Now the word comes when the lamp is on again (`test_a_look_that_starts_at_the_word_is_seen`).
 - Regression test: `tests/replay/test_which_eye.py::test_a_slow_search_changes_no_moment` and
   `test_the_infrared_light_ends_the_same_way` (both fail with the old behaviour).
 - Evidence: synthetic, on a clock that goes on while the program works.

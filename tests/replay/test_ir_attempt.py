@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 import random
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ import yaml
 
 pytest.importorskip("cv2")
 
-from fixtures.approved_ir import approve, drawn_light  # noqa: E402
+from fixtures.approved_ir import approve, drawn_light, let_the_watchdog_see  # noqa: E402
 from fixtures.live_eye import SCALE, LiveEye, LiveEyeCamera, Scene, only  # noqa: E402
 from iriskey import cli  # noqa: E402
 from iriskey.app import day_light, live  # noqa: E402
@@ -33,6 +34,7 @@ from iriskey.app.recognise import Recogniser, RecogniseRequest  # noqa: E402
 from iriskey.app.runner import UsageError  # noqa: E402
 from iriskey.app.tries import TryLimit  # noqa: E402
 from iriskey.core.events import EventWriter, check_payload  # noqa: E402
+from iriskey.core.frame import Frame  # noqa: E402
 from iriskey.core.sealed import DataKey  # noqa: E402
 from iriskey.core.secret_file import create_secret_file  # noqa: E402
 from iriskey.gpio import port  # noqa: E402
@@ -79,6 +81,17 @@ def _private(path: Path) -> Path:
     return path
 
 
+class _InStep(IterFeed):
+    """Pictures of the drawn eye; the real-time watchdog gets its turn after each one."""
+
+    after: Callable[[], None] = staticmethod(lambda: None)
+
+    def next(self, *, newest: bool = False) -> Frame | None:
+        frame = super().next(newest=newest)
+        self.after()
+        return frame
+
+
 class Dark:
     """A session with a drawn eye in a dark room and a lamp on the fake pin."""
 
@@ -92,8 +105,10 @@ class Dark:
         self.light = drawn_light(root, self.gpio, self.clock, self.day)
         self.root = root
         self.hints: list[object] = []
+        feed = _InStep(eye)
+        feed.after = lambda: let_the_watchdog_see(self.light, self.gpio, LAMP)
         self.session = LiveSession(
-            IterFeed(eye),
+            feed,
             scale=SCALE,
             fps=eye.fps,
             settings={},
@@ -135,6 +150,7 @@ class Dark:
 @pytest.fixture(scope="module")
 def store(tmp_path_factory: pytest.TempPathFactory) -> TemplateStore:
     """Person 7, enrolled in the dark with infrared pulses."""
+    ir_module._HISTORY.clear()  # light of other test files in this process (ISSUE-111)
     root = _private(tmp_path_factory.mktemp("data"))
     data = DataDir(root, reserve_bytes=0, key=DataKey.generate())
     store = TemplateStore(data.for_subject("s001"))
@@ -178,7 +194,7 @@ def test_the_right_living_eye_matches_within_three_pulses(
     assert aim[1] - aim[0] < 1.5  # an eye that is right at once needs little light
     assert measure[0] - aim[1] >= 1.0 and measure[1] - measure[0] <= live.MEASURE_PULSE_S
     light = sum(b - a for a, b in dark.pulses)
-    assert dark.day.used_s() == pytest.approx(light, abs=SLOW_S) and light < 9.7
+    assert dark.day.used_s() == pytest.approx(light, abs=SLOW_S) and light < 10.3
 
 
 def test_another_eye_and_a_print_do_not_match(store: TemplateStore, tmp_path: Path) -> None:

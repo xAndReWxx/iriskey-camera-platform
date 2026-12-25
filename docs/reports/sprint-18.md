@@ -36,11 +36,14 @@ For right, left, looking right, looking left and going away after the measuremen
 the answer leaves at a fixed moment, 1 second after the watching ends.
 
 **Found by the code review and fixed:** the same leak one step earlier, in the moment of "Done" and in the end of the
-infrared light (ISSUE-109), and seven ways in which an alarm could be lost or never sent (ISSUE-110). The new timing tests use a
-clock that goes on while the program works, and fail on the old version.
+infrared light (ISSUE-109), and seven weak points of the alarm; the worst one: a single message that nobody can read
+blocked every later alarm (ISSUE-110). The new timing tests use a clock that goes on while the program works, and fail on
+the old version. A second review of the fixes found five smaller points, fixed as well. Known limit: the 60-picture mode
+(meant for infrared, not allowed today) can still fall behind during the measurement (ISSUE-109).
 
-On the Pi (drawn eyes, no camera): the decision takes 0.18 to 0.19 s, so it always fits into that second. One picture takes 5 ms
-to search, 14 ms at most, also when the eye looks away or is gone.
+On the Pi, without the camera: the decision takes 0.18 to 0.19 s (drawn eyes), so it fits into that second. A picture without a pupil
+takes 13 to 16 ms (median) and at most 65 ms in the red light mode (real recordings), so the margins of 0.4 and 0.5 s are enough
+there.
 
 ## What is not shown
 

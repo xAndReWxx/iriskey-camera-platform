@@ -260,6 +260,79 @@ def test_an_alarm_is_in_the_file_while_the_network_is_slow(
     sender.close()
 
 
+def _kinds(folder: Path) -> list[str]:
+    lines = (folder / "alarm.queue").read_text(encoding="ascii").split()
+    return [alarm.open_message(ALARM_KEY, bytes.fromhex(line))[0] for line in lines]
+
+
+class _BusyFile:
+    """Another program holds the queue file for a moment: it cannot be exchanged."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.busy = True
+        real = Path.replace
+
+        def replace(path: Path, target: Path) -> Path:
+            if self.busy and Path(target).name == "alarm.queue":
+                raise PermissionError(13, "in use")
+            return real(path, target)
+
+        monkeypatch.setattr(alarm.Path, "replace", replace)
+
+
+def test_an_alarm_that_could_not_be_saved_is_saved_when_the_program_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Second review: it was only in memory, and gone."""
+    monkeypatch.setattr(alarm, "NETWORK_S", 0.1)
+    monkeypatch.setattr(alarm, "deliver", lambda *_a: time.sleep(3) or False)  # it hangs
+    sender = _sender(tmp_path, 9)
+    sender.report(_record(RIGHT), True)
+    time.sleep(0.3)
+    file = _BusyFile(monkeypatch)
+    sender.report(_record(LEFT), True)
+    time.sleep(0.3)
+    file.busy = False
+    assert _kinds(tmp_path) == ["nothing"]
+    sender.close()
+    assert _kinds(tmp_path) == ["nothing", "alarm"]
+
+
+def test_a_delivered_alarm_does_not_stay_in_the_file(
+    tmp_path: Path, post: Post, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Second review: after a restart of both programs it was shown a second time."""
+    sender = _sender(tmp_path, post.port)
+    real = alarm.deliver
+    file = _BusyFile(monkeypatch)
+    file.busy = False
+
+    def deliver(settings, message: bytes) -> bool:  # type: ignore[no-untyped-def]
+        done = real(settings, message)
+        file.busy = True  # just now the file cannot be changed
+        return done
+
+    monkeypatch.setattr(alarm, "deliver", deliver)
+    sender.report(_record(LEFT), True)
+    assert post.wait(1) == ["alarm"]
+    time.sleep(0.2)
+    file.busy = False
+    end = time.monotonic() + 3
+    while _kinds(tmp_path) and time.monotonic() < end:
+        time.sleep(0.02)
+    assert _kinds(tmp_path) == []  # tried again by itself, without a new attempt
+    sender.close()
+
+
+def test_the_note_about_unreadable_messages_cannot_get_lost(tmp_path: Path) -> None:
+    """Second review: it was written after the lines were gone, so a crash between lost it."""
+    old = alarm.seal(bytes(32), "alarm", time.time()).hex()
+    _private(tmp_path / "alarm.queue", f"{old}\n")
+    waiting = alarm.Queue(tmp_path / "alarm.queue", ALARM_KEY)
+    assert _kinds(tmp_path) == ["trouble"]  # before anything else happens
+    waiting.close()
+
+
 def test_a_second_door_program_with_the_same_queue_is_refused(tmp_path: Path) -> None:
     """Review: each one overwrote the alarms of the other."""
     first = _sender(tmp_path, 9)

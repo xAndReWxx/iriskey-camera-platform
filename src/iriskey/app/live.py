@@ -21,9 +21,11 @@ The whole aiming time is limited.
 
 **After the measurement (S18-T6, A41)** the eye is watched for 3 s more, after every attempt with a
 flash: did it look to one side? Nobody may see that something happened there. So everybody hears
-the same words, the guide says nothing while it watches, and everything after it comes at a **fixed
-moment** of the frames' clock: "done" and the end of the light ``DONE_S``, the answer ``ANSWER_S``
-after the watching. Without that, the longer search for an eye that looks away would give it away.
+the same words, the guide says nothing while it watches, and everything comes at a **fixed moment**
+of the frames' clock: the end of the measurement ``MEASURED_S`` after its last frame, "done" and the
+end of the light ``DONE_S``, the answer ``ANSWER_S`` after the watching. Without that, the longer
+search for an eye that looks away would give it away. (Known limit: at 60 fps the program can fall
+behind by more than ``MEASURED_S`` during the measurement, ISSUE-109.)
 
 A **random flash time** makes a video that simply runs useless, unless its reflex falls at the
 right moment by luck: about the width of the accepted latency range divided by the waiting
@@ -99,6 +101,7 @@ MEASURE_PULSE_S = 4.5
 ENROL_PULSE_S = 2.5  # SLOT_S x SLOTS, and a little for the first frames
 SETTLE_S = 0.05  # frames of the first moment may be half dark
 WATCH_PULSE_S = WATCH_S + SETTLE_S + 0.1  # looking to one side; only if this much light is left
+MEASURED_S = 0.5  # after the last frame of the measurement: time to work off what was waiting
 DONE_S = 0.4  # from the end of the watching to "done": more than the slowest search of a picture
 ANSWER_S = 1.0  # from the end of the watching to the answer: more than the decision ever takes
 AFTER_FLASH_S = RESPONSE_S + AFTER_WINDOW_S + 0.05  # light that is needed after the flash
@@ -225,7 +228,6 @@ class LiveSession:
             if isinstance(analysis, str):
                 return refused(analysis)
             self._light.off()
-            self._say("wait")
             answer_ns = self._watch()
         finally:
             self._light.off()
@@ -240,7 +242,9 @@ class LiveSession:
         """Watch the eye for ``WATCH_S``, whatever it does: no words, no early end. Returns when the
         answer leaves (frames' clock). Trouble with the light only means that no look is seen."""
         too_little = self._light.timed and self._light.left_s() < WATCH_PULSE_S
-        if too_little or self._light_on(WATCH_PULSE_S):  # the limits are not raised for this
+        dark = too_little or bool(self._light_on(WATCH_PULSE_S))  # no limit is raised for this
+        self._say("wait")  # with infrared after the dark rest: from now on a look is seen
+        if dark:
             return self._now_ns + int(ANSWER_S * 1e9)
         while not self._gaze.done:
             frame = self._next(newest=True)  # never far behind the camera
@@ -286,6 +290,7 @@ class LiveSession:
                 break
             analysis.add(frame, settled=self._settled(frame))
             self._gaze.before(frame.sensor_ts_ns, place_of(self._tracker.last_pupil))
+        self._wait_until(analysis.end_ns + int(MEASURED_S * 1e9))
         return analysis
 
     def _wait_for_flash(self, analysis: AttemptAnalysis) -> str:

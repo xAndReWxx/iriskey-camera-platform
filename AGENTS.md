@@ -65,7 +65,7 @@ The platform **reports** events; it never controls a door or lock.
 | Lint + tests incl. `hw` (on Pi) | `cd <pi-project-path> && .venv/bin/ruff check . && .venv/bin/python -m pytest` |
 | Environment report | `.venv/bin/python -m iriskey.envcheck` (Pi copy in `docs/reports/env-pi.json`) |
 | Dependency audit (S2) | `.venv/bin/pip-audit -r requirements.lock` |
-| Sprint gate (S1–S9 + tests) | `scripts/sprint_gate.sh --sprint <n> [--markdown docs/reports/sprint-<n>-gate.md]` (laptop: run with `sh`; `--sprint 13` runs the extras of every sprint; S5, S5-swap, S6 and the camera extras only on the Pi; `PARTIAL` = passed, but some tests were skipped; laptop: `--jobs 6` runs test processes at the same time; allowed ports in `pyproject.toml` `[tool.iriskey.gate]`) |
+| Sprint gate (S1–S9 + tests) | `scripts/sprint_gate.sh --sprint <n> [--markdown docs/reports/sprint-<n>-gate.md]` (laptop: run with `sh`; `--sprint 18` runs the extras of every sprint so far; S5, S5-swap, S6 and the camera extras only on the Pi; `PARTIAL` = passed, but some tests were skipped; laptop: `--jobs 6` runs test processes at the same time; allowed ports in `pyproject.toml` `[tool.iriskey.gate]`) |
 | Camera check | `ssh <pi-user>@<pi-host> rpicam-hello --list-cameras` |
 | Frame timing per mode (Pi, P2-T1) | `.venv/bin/python scripts/frame_timing.py --seconds 600 --target "printed eye"` (JSON line per mode; `--fps`, `--encode video`, numbers only) |
 | Recorder acceptance (Pi, D16) | `.venv/bin/python scripts/recorder_acceptance.py --minutes 5 --burst-seconds 5` (prints JSON; deletes its recordings) |

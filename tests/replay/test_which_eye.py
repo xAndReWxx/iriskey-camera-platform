@@ -10,7 +10,6 @@ from __future__ import annotations
 import io
 import json
 import random
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,7 +17,7 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from fixtures.approved_ir import drawn_light  # noqa: E402
+from fixtures.approved_ir import drawn_light, let_the_watchdog_see  # noqa: E402
 from fixtures.live_eye import METADATA, SCALE, LiveEye, Scene  # noqa: E402
 from iriskey.app import live  # noqa: E402
 from iriskey.app.biometrics import DemoThreshold, EnrollmentRefused, Gallery, enroll  # noqa: E402
@@ -43,7 +42,7 @@ CAL = Calibration(0.08, 0.1, 0.6, 0.5, subjects=1, attempts=5, source="docs/repo
 EYE_KEY, ATTEMPT = bytes(range(32)), "attempt-1"
 PERSON = {RIGHT: 7, LEFT: 9}  # seeds of the two drawn irises
 STRANGER = 8
-AFTER_FLASH_S = 4.6  # the measurement is over, the watching has begun
+AFTER_FLASH_S = 4.8  # the measurement is over, the watching has begun
 
 
 class Run:
@@ -184,7 +183,8 @@ def test_nobody_else_can_see_or_time_it(runs: dict[str, Run]) -> None:
     assert runs["stranger looks right"].visible == runs["stranger"].visible
     assert runs["stranger"].answer_after_ns == runs["right"].answer_after_ns
     after = runs["right"].answer_after_ns / 1e9
-    assert after == pytest.approx(4.0 + live.AFTER_WINDOW_S + WATCH_S + live.ANSWER_S, abs=0.15)
+    measured = 4.0 + live.AFTER_WINDOW_S + live.MEASURED_S
+    assert after == pytest.approx(measured + WATCH_S + live.ANSWER_S, abs=0.15)
     text = " ".join(runs["left looks right"].words) + runs["left looks right"].out.getvalue()
     assert "left" not in text.lower() and "right" not in text.lower()
     assert "left" not in repr(runs["left"].outcome) and "right" not in repr(runs["right"].outcome)
@@ -224,12 +224,21 @@ class CameraClock:
         return frame
 
 
-def _moments(folder: Path, store: TemplateStore, look: Callable, infrared: bool = False):  # type: ignore[no-untyped-def]
+def _moments(  # type: ignore[no-untyped-def]
+    folder: Path,
+    store: TemplateStore,
+    look: Callable,
+    infrared: bool = False,
+    from_the_word: bool = False,
+):
     """[(event, its fields, ns after the flash)] of everything after the measurement."""
 
     def script(t: float) -> Scene:
+        if from_the_word:
+            word = next((ns for n, fields, ns in seen if "wait" in fields), None)
+            return look(-1.0 if word is None else t - (word - 7_000_000_000) / 1e9)
         since = -1.0 if eye.onset is None else t - (eye.onset - 7_000_000_000) / 1e9
-        return look(since - (2.7 if infrared else AFTER_FLASH_S))  # after the dark rest
+        return look(since - (3.2 if infrared else AFTER_FLASH_S))  # after the dark rest
 
     eye = LiveEye(script)
     clock = CameraClock(eye)
@@ -245,12 +254,7 @@ def _moments(folder: Path, store: TemplateStore, look: Callable, infrared: bool 
         eye.lamp = lambda: gpio.levels.get(17, False)
         light = drawn_light(folder, gpio, lambda: clock.now / 1e9, on_event=emit)
 
-        def watchdog() -> None:  # it lives in real time: let it see that the pulse is over
-            end = time.monotonic() + 2
-            while gpio.levels.get(17) and light.lasting_s() <= 0 and time.monotonic() < end:
-                time.sleep(0.005)
-
-        clock.after = watchdog
+        clock.after = lambda: let_the_watchdog_see(light, gpio)
     session = LiveSession(
         clock,
         scale=SCALE,
@@ -298,9 +302,15 @@ def test_a_slow_search_changes_no_moment(store: TemplateStore, tmp_path: Path) -
     none, straight = _moments(tmp_path / "a", store, lambda _t: Scene())
     right, far = _moments(tmp_path / "b", store, _far)
     _, gone = _moments(tmp_path / "c", store, _gone)
-    assert (none, right) == (NONE, RIGHT)
+    # ... and an eye that looks away a little too early, at the end of the measurement
+    right_too, early = _moments(
+        tmp_path / "d",
+        store,
+        lambda t: Scene(look=70.0 if -0.9 < t < -0.5 else 30.0 if t > 0 else 0.0),
+    )  # noqa: E501
+    assert (none, right, right_too) == (NONE, RIGHT, RIGHT)
     assert [n for n, _, _ in straight] == ["guide", "guide", "answer"]  # wait, done, answer
-    assert straight == far == gone
+    assert straight == far == gone == early
 
 
 def test_the_infrared_light_ends_the_same_way(
@@ -311,14 +321,27 @@ def test_the_infrared_light_ends_the_same_way(
     for n, look in enumerate((lambda _t: Scene(), _far, _gone)):
         monkeypatch.setattr(ir_module, "_HISTORY", {})
         runs.append(_moments(tmp_path / str(n), store, look, infrared=True))
-    names = [[(name, fields) for name, fields, _ in seen] for _, seen in runs]
-    assert names[0] == names[1] == names[2]
-    ends = [fields for name, fields in names[0] if name == "ir_off"]
+    lamp = [[(n, f) for n, f, _ in seen if n.startswith("ir_")] for _, seen in runs]
+    rest = [[(n, f) for n, f, _ in seen if not n.startswith("ir_")] for _, seen in runs]
+    assert lamp[0] == lamp[1] == lamp[2] and rest[0] == rest[1] == rest[2]
+    ends = [fields for name, fields in lamp[0] if name == "ir_off"]
     assert "deadline" in ends[-1]  # the watching: always over by itself
     for name in ("guide", "answer"):
         moments = [[ns for n, _, ns in seen if n == name] for _, seen in runs]
         assert moments[0] == moments[1] == moments[2], name
     assert [look for look, _ in runs] == [NONE, RIGHT, NONE]
+
+
+@pytest.mark.parametrize("infrared", [False, True])
+def test_a_look_that_starts_at_the_word_is_seen(
+    store: TemplateStore, tmp_path: Path, infrared: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Second review: with infrared the word came before the dark second, so a look of two seconds
+    was not seen, and nobody was told."""
+    monkeypatch.setattr(ir_module, "_HISTORY", {})
+    at_the_word = _aside(30, start=0.25, seconds=2.1)  # the person needs a moment to react
+    seen, _ = _moments(tmp_path / "a", store, at_the_word, infrared, from_the_word=True)
+    assert seen == RIGHT
 
 
 def test_a_recording_gives_the_same_answer_and_a_short_one_no_look(store: TemplateStore) -> None:

@@ -5,6 +5,7 @@ supervisor sign it (D3)."""
 from __future__ import annotations
 
 import hashlib
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -31,6 +32,16 @@ def approve(monkeypatch, root: Path) -> dict[str, object]:  # type: ignore[no-un
     monkeypatch.setattr(light_module, "CHECKOUT", folder)
     monkeypatch.setattr(ir_module, "APPROVED_EXPOSURE_SHA256", frozenset({digest}))
     return {"enabled": True, "hardware_ready": True, "exposure_doc_sha256": digest}
+
+
+def let_the_watchdog_see(light: InfraredLight, gpio: FakeGpio, pin: int = 17) -> None:
+    """The interlock ends a pulse in real time, the drawn eye lives on its own, faster clock. Call
+    it after each picture: when the pulse is over, wait until the lamp is really off."""
+    end = time.monotonic() + 2.0
+    while gpio.levels.get(pin) and light.lasting_s() <= 0 and light._interlock.fault is None:
+        if time.monotonic() > end:
+            break
+        time.sleep(0.002)
 
 
 def drawn_light(

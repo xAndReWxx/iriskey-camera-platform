@@ -125,8 +125,8 @@ that side **and** gets narrower, as a turned eye does; a head that only moves do
 needed (`verify.look_hold_s`).
 
 **Same time (added while building).** Searching for an eye that looks away takes longer than following one that looks
-straight. So everything after the watching comes at a fixed moment, not when the program is ready: "Done" (and the end
-of an infrared pulse) 0.4 s after it, the answer 1 s after it. No words are said while it watches, because "I cannot
+straight. So everything comes at a fixed moment, not when the program is ready: "Nearly done" 0.5 s after the last picture
+of the measurement, "Done" (and the end of an infrared pulse) 0.4 s and the answer 1 s after the watching. No words are said while it watches, because "I cannot
 see an eye" would show that somebody looked away.
 
 **The door program** (`examples/consumer/iriskey_screen.py --alarm <settings>` and `iriskey_alarm.py`):

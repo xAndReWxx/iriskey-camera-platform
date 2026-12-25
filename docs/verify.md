@@ -237,8 +237,8 @@ Set it up:
 7. Start the screen program with `--alarm settings.json`.
 
 How the person does it: after the flash the program says "Nearly done. Keep looking into the camera." **From then on** look
-clearly to the side (more than 20 degrees) for at least 2 seconds. Looking away before that spoils the measurement, and then there
-is no match.
+clearly to the side (more than 20 degrees) for at least 2 seconds. Do not look away before these words: that can spoil the
+measurement, and then there is no match.
 
 Simulated receiver: `python examples/consumer/alarm_receiver.py --key-file alarm.key`. The whole way on drawn eyes:
 `python scripts/screen_demo.py --case left` (also `look`, `right`).

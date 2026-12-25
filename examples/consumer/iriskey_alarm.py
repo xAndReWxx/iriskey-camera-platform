@@ -298,6 +298,16 @@ def _hold(path: Path) -> int:
     return fd
 
 
+def _sync_folder(folder: Path) -> None:
+    """A new name in a folder survives a power cut only after this (POSIX)."""
+    if os.name == "posix":
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 class Queue:
     """Sealed messages, oldest first. The file is a copy for a restart, one line of the same
     length for each message; what is in memory counts."""
@@ -332,6 +342,7 @@ class Queue:
                 self._items.append(item)
         self.unreadable = len(strange)
         if strange:  # kept, because one of them may be an alarm made with an older key
+            self._items.append(seal(key, TROUBLE, time.time()))  # the receiver must know about it
             aside = self._path.with_name(self._path.name + ".unreadable")
             fd = _open_private(aside, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
             with os.fdopen(fd, "ab") as stream:
@@ -366,11 +377,14 @@ class Queue:
                 stream.flush()
                 os.fsync(stream.fileno())
             new.replace(self._path)
+            _sync_folder(self._path.parent)
             self.saved = True
         except (OSError, AlarmError):  # a full disk: the message is still in memory and is sent
             self.saved = False
 
     def close(self) -> None:
+        if not self.saved:
+            self.save()
         if self._lock >= 0:
             os.close(self._lock)
             self._lock = -1
@@ -408,8 +422,6 @@ class AlarmSender:
         self._stopping = self._closed = False
         self._next = clock()  # not before this moment
         self._reports: queue.SimpleQueue[Report | None] = queue.SimpleQueue()
-        if strange:  # the receiver must know that something may be missing
-            self._queue.add(seal(settings.alarm_key, TROUBLE, time.time()))
         self._writer = threading.Thread(target=self._write, name="messages-file", daemon=True)
         self._sender = threading.Thread(target=self._send, name="messages", daemon=True)
         self._writer.start()
@@ -436,6 +448,8 @@ class AlarmSender:
         with self._changed:
             self._closed = True  # a delivery that still runs changes nothing any more
             self._queue.close()
+            if not self._queue.saved:
+                self._log(f"stopped, {len(self._queue)} waiting")
 
     def _write(self) -> None:
         while (report := self._reports.get()) is not None:
@@ -457,8 +471,12 @@ class AlarmSender:
                 while not len(self._queue) or self._clock() < self._next:
                     if self._stopping and not len(self._queue):
                         return
-                    left = self._next - self._clock()
-                    self._changed.wait(max(0.0, left) if len(self._queue) else None)
+                    left = max(0.0, self._next - self._clock()) if len(self._queue) else None
+                    if not self._queue.saved:  # try again soon, whatever the network does
+                        left = min(self._retry, left if left is not None else self._retry)
+                    self._changed.wait(left)
+                    if not self._queue.saved:
+                        self._queue.save()
                 message, last_try = self._queue.first, self._stopping
             try:  # without the lock: the network may be slow
                 sent = deliver(self._settings, message)
@@ -471,8 +489,6 @@ class AlarmSender:
                     self._queue.drop_first()  # only this thread takes messages out
                 else:
                     self._next = self._clock() + self._retry
-                    if not self._queue.saved:
-                        self._queue.save()
                 word = "reached" if sent else "not reached"
                 if not (sent and len(self._queue)):  # not one line for each of a long queue
                     self._log(f"receiver {word}, {len(self._queue)} waiting")
