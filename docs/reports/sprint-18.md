@@ -61,3 +61,12 @@ there.
 1. Both eyes on another day (S15-T1), and in the same session: look into the camera, then clearly to the right for 2 seconds.
 2. From that: how often a look is found, and how often it is found when nobody meant it.
 3. S18-T5: who gets the message, and how (user).
+
+## Checks (sprint gate with `--sprint 18`, commit `c261884`)
+
+| Machine | Result | Tests |
+|---|---|---|
+| Laptop | PASS | 2150 passed, 58 skipped (they need the Pi or Linux) |
+| Pi, with the camera tests | PASS | 2208 passed, 1 skipped |
+
+The first laptop run failed because of the tests, not the program (ISSUE-111).
