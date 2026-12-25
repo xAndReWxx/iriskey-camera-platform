@@ -20,6 +20,17 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-105 — `test_ten_open_read_kill_cycles_never_report_busy` failed once, reason not known
+- Date: 2026-12-25 · Sprint/Task: S15 part 1 gate · Severity: medium · Status: open
+- Symptom: failed in the second full run on the Pi (commit b2dd6aa), with SIGINT heard by the tests. The failure in the
+  first run has another reason (ISSUE-103).
+- Tried without a second failure: 19 runs alone, with the tests that run before it, after the security checks, and
+  started in the same way as the full run (7 open and stop cycles each). Exit times were 0.4 to 0.6 s, the limit is 2 s.
+- Root cause: not known. The gate kept only the name of the test.
+- Fix so far: the gate keeps the whole output of failed tests in `data/gate-failed-tests.txt` (0600, never in git).
+- Regression test: `tests/unit/test_sprint_gate.py::test_every_failed_test_is_named` (the kept output).
+- Evidence: physical camera.
+
 ### ISSUE-104 — `record-eye --flash` sometimes gave no flash, and the recording was lost
 - Date: 2026-12-25 · Sprint/Task: S15-P6 · Severity: medium · Status: fixed
 - Symptom: `test_one_flash_at_a_time_that_leaves_enough_light` failed once in a full laptop run ("there was no flash").
@@ -33,17 +44,18 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Evidence: synthetic. The command is still refused: infrared is not approved.
 
 ### ISSUE-103 — Six tests failed on the Pi because the gate was started as a background job
-- Date: 2026-12-25 · Sprint/Task: S15 part 1 gate · Severity: medium · Status: open (one failure not explained yet)
-- Symptom: gate on the Pi: 6 failed, 2033 passed in 27 min. Five of them send SIGINT to a program and wait for its end.
-- Root cause: the gate was started with `nohup … &` from a script. A shell starts such jobs with SIGINT ignored
-  (ISSUE-017) and every test process inherits it. The same five tests fail again with `trap '' INT` and pass without it.
-- The sixth failure is not known: the gate cut its list of names after 400 letters. The 25 test files that can hold it
-  passed when they were run again.
-- Fix: `sprint_gate.py` listens to SIGINT again before it starts the tests, names every failed test, and gives the tests
-  60 minutes instead of 30 (27 were used).
+- Date: 2026-12-25 · Sprint/Task: S15 part 1 gate · Severity: medium · Status: fixed
+- Symptom: gate on the Pi: 6 failed, 2033 passed in 27 min; after the first fix 2 failed, 2042 passed. All of them send
+  SIGINT or SIGHUP to a program and wait for its end.
+- Root cause: the gate was started with `nohup … &` from a script. A shell starts such jobs with SIGINT ignored (ISSUE-017),
+  `nohup` ignores SIGHUP, and every test process inherits both. The same tests fail again when they are started like that and
+  pass when they are started normally.
+- Fix: `sprint_gate.py` gives its child processes normal signals (`hear_signals`), names every failed test (the list was
+  cut after 400 letters, so the SIGHUP test stayed unknown for one run), and gives the tests 60 minutes instead of 30
+  (27 were used).
 - Also seen: two pytest processes at once on the Pi share the one camera lock, so two tests of `test_subject_data.py` fail
   then. Run the unit tests of the Pi in one process.
-- Regression test: `tests/unit/test_sprint_gate.py::test_the_tests_hear_sigint_also_in_a_background_job`,
+- Regression test: `tests/unit/test_sprint_gate.py::test_the_tests_hear_signals_also_in_a_background_job`,
   `::test_every_failed_test_is_named`.
 - Evidence: physical (Pi).
 

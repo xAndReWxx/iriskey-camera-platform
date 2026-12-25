@@ -797,13 +797,29 @@ def failed_tests(stdout: str) -> str:
 
 TESTS_LIMIT_S = 3600  # one process on the Pi needs about 27 minutes (2026-12-25)
 NAMES_LIMIT = 4000  # every failed test must be named, or nobody can look for the reason
+FAILED_OUTPUT = "gate-failed-tests.txt"
 
 
-def listen_to_sigint() -> None:
-    """A shell starts its background jobs with SIGINT ignored (ISSUE-017), and every test process
-    would inherit that: tests that send SIGINT then fail though the program is right (ISSUE-103)."""
+def hear_signals() -> None:
+    """A shell starts its background jobs with SIGINT ignored (ISSUE-017) and ``nohup`` ignores
+    SIGHUP. Every test process would inherit that, and tests that send these signals would fail
+    though the program is right (ISSUE-103). A signal with a handler is normal again in a child."""
     if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
         signal.signal(signal.SIGINT, signal.default_int_handler)
+    hangup = getattr(signal, "SIGHUP", None)  # not on Windows
+    if hangup is not None and signal.getsignal(hangup) is signal.SIG_IGN:
+        signal.signal(hangup, lambda *_: None)  # the gate itself still goes on, as nohup wants
+
+
+def keep_output(root: Path, outs: Iterable[subprocess.CompletedProcess[str]]) -> None:
+    """What the tests said, for the person who looks for the reason. Only in ``data/``: never in git
+    and never in the report, because it can hold values and paths (ISSUE-105)."""
+    path = root / "data" / FAILED_OUTPUT
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        for part in outs:
+            out.write((part.stdout + "\n" + part.stderr + "\n").encode("utf-8", "replace"))
 
 
 def check_tests(root: Path, jobs: int = 1) -> Result:
@@ -814,6 +830,8 @@ def check_tests(root: Path, jobs: int = 1) -> Result:
         summary = out.stdout.strip().splitlines()[-1] if out.stdout.strip() else out.stderr
         summary += failed_tests(out.stdout)
         status = "PASS" if out.returncode == 0 else "FAIL"
+        if status == "FAIL":
+            keep_output(root, [out])
         return Result("Tests", status, _short(summary, NAMES_LIMIT))
     files = sorted((root / "tests").rglob("test_*.py"), key=lambda p: -p.stat().st_size)
     parts = [[str(f) for f in files[i::jobs]] for i in range(jobs)]
@@ -826,6 +844,8 @@ def check_tests(root: Path, jobs: int = 1) -> Result:
             if part
         ]
         outs = [r.result() for r in runs]
+    if any(out.returncode for out in outs):
+        keep_output(root, outs)
     counts: Counter[str] = Counter()
     for out in outs:
         last = (out.stdout.strip().splitlines() or [""])[-1]
@@ -1405,7 +1425,7 @@ def main(argv: list[str] | None = None) -> int:
     data_dir = args.data_dir or configured_data_dir(ROOT)
     if not 1 <= args.jobs <= 8:
         parser.error("--jobs must be 1..8")
-    listen_to_sigint()
+    hear_signals()
     results = run_gate(ROOT, args.sprint, args.skip_tests, data_dir, args.jobs)
     table = to_markdown(results)
     verdict = overall(results)
