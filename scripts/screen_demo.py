@@ -1,11 +1,14 @@
-"""Try the screen program of Sprint 16 with replayed, **drawn** eyes (no camera, no person).
+"""Try the door program with replayed, **drawn** eyes (Sprints 16 and 18; no camera, no person).
 
 It makes a private temporary folder with new keys, a liveness file with example numbers and
-drawn recordings, enrols the drawn eye, and starts ``examples/consumer/iriskey_screen.py``
-with the real ``iriskey verify`` command on the chosen recording. Everything is deleted at
-the end.
+drawn recordings, enrols both drawn eyes, starts a simulated alarm receiver and
+``examples/consumer/iriskey_screen.py`` with the real ``iriskey verify`` command on the chosen
+recording. Everything is deleted at the end. In this demo the left eye, or looking right after the
+match, raises the alarm. The door shows the same for the first three; only the receiver differs.
 
-    python scripts/screen_demo.py --case right       # MATCH, marked DEMO
+    python scripts/screen_demo.py --case right       # MATCH, marked DEMO; receiver: nothing
+    python scripts/screen_demo.py --case left        # MATCH, marked DEMO; receiver: ALARM
+    python scripts/screen_demo.py --case look        # MATCH, marked DEMO; receiver: ALARM
     python scripts/screen_demo.py --case other       # NO MATCH: another eye
     python scripts/screen_demo.py --case print       # NO DECISION: the pupil does not react
     python scripts/screen_demo.py --case right --real   # NO DECISION: --demo was not given
@@ -17,9 +20,11 @@ real eye is recognised.
 from __future__ import annotations
 
 import argparse
+import json
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 import yaml
@@ -32,10 +37,20 @@ from iriskey.core.recording import ReplayWriter  # noqa: E402
 from iriskey.core.sealed import DataKey  # noqa: E402
 from iriskey.core.secret_file import create_secret_file  # noqa: E402
 
-SCREEN = ROOT / "examples" / "consumer" / "iriskey_screen.py"
+CONSUMER = ROOT / "examples" / "consumer"
+sys.path.insert(0, str(CONSUMER))
+
+from alarm_receiver import Receiver  # noqa: E402
+from iriskey_alarm import load_key, make_key  # noqa: E402
+
+SCREEN = CONSUMER / "iriskey_screen.py"
 ONSET_NS = 9_000_000_000  # 2 s after the start of each recording
+LEFT_EYE = 9  # another drawn iris
+SAVE_S, CASE_S, LOOK_S = 3.4, 6.5, 9.6  # seconds of a recording; 40 MB each
 CASES = {
     "right": Scene(),
+    "left": Scene(person=LEFT_EYE),
+    "look": Scene(),
     "other": Scene(person=8),
     "print": Scene(reflex=False),
 }
@@ -57,7 +72,7 @@ def prepare(folder: Path) -> Path:
     """Keys, files and config in ``folder``; returns the config file."""
     for name in ("data", "keys", "state", "files"):
         (folder / name).mkdir(mode=0o700)
-    for name in ("data.key", "events.key"):
+    for name in ("data.key", "events.key", "eye.key"):
         create_secret_file(folder / "keys" / name)
     (folder / "files" / "liveness.yaml").write_text(yaml.safe_dump(EXAMPLE_LIVENESS), "utf-8")
     limit = (ROOT / "config" / "verify" / "threshold-demo.yaml").read_bytes()
@@ -73,8 +88,12 @@ def prepare(folder: Path) -> Path:
     return path
 
 
-def record(folder: Path, name: str) -> None:
-    eye = LiveEye(only(**vars(CASES[name])), seconds=6.5)
+def look_right(t: float) -> Scene:
+    return Scene(look=30.0 if t > 7.0 else 0.0)  # after the measurement of the reflex
+
+
+def record(folder: Path, name: str, scene: Scene, seconds: float) -> None:
+    eye = LiveEye(look_right if name == "look" else only(**vars(scene)), seconds=seconds)
     eye.onset = ONSET_NS
     key = DataKey.load(folder / "keys" / "data.key")
     with ReplayWriter(folder / name, width=W, height=H, fps=30.0, key=key) as writer:
@@ -88,6 +107,29 @@ def command(folder: Path, name: str, recording: str, *extra: str) -> list[str]:
     return [*base, "--lock-dir", str(folder / "state"), *extra]
 
 
+def alarm_settings(folder: Path) -> tuple[Path, Receiver, list[str]]:
+    """A simulated receiver on this computer, and the private settings of the door."""
+    private = folder / "keys"
+    make_key(private / "alarm.key")
+    got: list[str] = []
+    key = load_key(private / "alarm.key")
+    receiver = Receiver(("127.0.0.1", 0), key, lambda kind, _when: got.append(kind))
+    settings = {
+        "eye_key_file": "eye.key",
+        "alarm_key_file": "alarm.key",
+        "receiver": f"127.0.0.1:{receiver.server_address[1]}",
+        "alarm_eye": "left",
+        "alarm_look": "right",
+        "queue_file": "alarm.queue",
+        "log_file": "alarm.log",
+    }
+    path = private / "alarm.json"
+    path.touch(mode=0o600)
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    threading.Thread(target=receiver.serve_forever, args=(0.05,), daemon=True).start()
+    return path, receiver, got
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--case", choices=sorted(CASES), default="right")
@@ -98,19 +140,29 @@ def main(argv: list[str] | None = None) -> int:
         folder = Path(name)
         prepare(folder)
         sys.stderr.write("Drawing the eyes (some seconds the first time) ...\n")
-        for recording in sorted({"right", args.case}):
-            record(folder, recording)
-        enrol = subprocess.run(  # noqa: S603 - our own command
-            command(folder, "enrol", "right"), stdout=subprocess.DEVNULL, check=False
-        )
-        if enrol.returncode != 0:
-            return enrol.returncode
+        for eye, scene in (("right", Scene()), ("left", Scene(person=LEFT_EYE))):
+            record(folder, f"save-{eye}", scene, SAVE_S)
+            enrol = subprocess.run(  # noqa: S603 - our own command
+                command(folder, "enrol", f"save-{eye}", "--eye", eye),
+                stdout=subprocess.DEVNULL,
+                check=False,
+            )
+            if enrol.returncode != 0:
+                return enrol.returncode
+        record(folder, args.case, CASES[args.case], LOOK_S if args.case == "look" else CASE_S)
+        settings, receiver, got = alarm_settings(folder)
         verify = command(
             folder, "verify", args.case, "--onset-ns", str(ONSET_NS), "--demo", "--attempt-id"
         )
         screen = [sys.executable, str(SCREEN), "--key-file", str(folder / "keys" / "events.key")]
+        screen += ["--alarm", str(settings)]
         screen += ["--demo"] * (not args.real) + ["--text"] * args.text
-        done = subprocess.run([*screen, "--", *verify, "{attempt_id}"], check=False)  # noqa: S603
+        with receiver:
+            done = subprocess.run(  # noqa: S603 - our own command
+                [*screen, "--", *verify, "{attempt_id}"], check=False
+            )
+            receiver.shutdown()
+        print(f"Simulated receiver got: {', '.join(got) or 'no message'}", file=sys.stderr)
         return done.returncode
 
 

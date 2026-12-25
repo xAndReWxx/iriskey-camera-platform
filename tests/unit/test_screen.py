@@ -169,6 +169,7 @@ def test_junk_never_crashes_it() -> None:
 def test_the_words_cover_what_the_platform_says() -> None:
     assert set(screen.HINTS) == set(TEXTS)
     only_enrol = {"few_good_pictures", "pictures_disagree"}
+    only_enrol |= {"saved_as_other_eye", "not_the_saved_eye"}
     assert set(WHY) - only_enrol <= set(screen.WHY)
 
 
@@ -284,13 +285,18 @@ def test_the_window(tmp_path: Path) -> None:
         window.close()
 
 
-def test_it_imports_nothing_from_iriskey_and_uses_no_shell() -> None:
-    text = (FOLDER / "iriskey_screen.py").read_text(encoding="utf-8")
+@pytest.mark.parametrize("name", ["iriskey_screen", "iriskey_alarm", "alarm_receiver"])
+def test_it_imports_nothing_from_iriskey_and_uses_no_shell(name: str) -> None:
+    text = (FOLDER / f"{name}.py").read_text(encoding="utf-8")
     names = set()
     for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Import):
             names |= {a.name.split(".")[0] for a in node.names}
         elif isinstance(node, ast.ImportFrom) and node.module:
             names.add(node.module.split(".")[0])
-    assert names <= set(sys.stdlib_module_names) | {"__future__", "iriskey_consumer"}
+    assert names <= set(sys.stdlib_module_names) | {
+        "__future__",
+        "iriskey_consumer",
+        "iriskey_alarm",
+    }
     assert "shell=" not in text and "os.system" not in text

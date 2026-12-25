@@ -20,6 +20,10 @@ program was started with ``--demo``. Then the word DEMO stays on the screen all 
         ssh <user>@<pi> "cd <project> && .venv/bin/python -m iriskey verify \\
         --subject s001 --attempt-id {attempt_id}"
 
+**Silent alarm** (Sprint 18): with ``--alarm settings.json`` one message goes to a receiver after
+**every** attempt. This program never looks at what it says: ``iriskey_alarm.py`` does that later,
+on its own thread, so the screen, its words and its timing are the same for every match.
+
 ``{attempt_id}`` must be in the command; it is replaced for every attempt. SPACE starts an
 attempt, ESC ends the program. ``--text`` writes to the terminal instead of a window. The exit
 code never says whether the eye matched.
@@ -41,6 +45,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from iriskey_alarm import AlarmError, AlarmSender, load_settings
 from iriskey_consumer import Consumer, bounded_lines, load_key
 
 PLACEHOLDER = "{attempt_id}"
@@ -58,6 +63,7 @@ HINTS = {
     "too_dark": "Too dark.",
     "too_bright": "Too bright.",
     "ok": "Good. Hold still.",
+    "wait": "Nearly done. Look into the camera.",
     "done": "Done.",
 }
 WHY = {
@@ -75,6 +81,7 @@ WHY = {
     "too_few_bits": "Too little of the iris was visible.",
     "too_many_templates": "Too many saved codes for this person.",
     "liveness": "The pupil did not react like a living eye.",
+    "unclear": "The answer is not clear. Try again.",
 }
 
 
@@ -95,6 +102,7 @@ class Attempt:
         self._allow_demo = allow_demo
         self.hint = ""
         self.answer: Answer | None = None
+        self.record: dict[str, object] | None = None  # the event behind the answer
         self.refused: Counter[str] = Counter()
 
     def feed(self, line: str, now: dt.datetime | None = None) -> None:
@@ -114,7 +122,7 @@ class Attempt:
         if record["event_type"] == "guide":
             self.hint = HINTS.get(str(payload.get("hint")), "")
         elif record["event_type"] == "verify_result":
-            self.answer = self._judge(payload)
+            self.answer, self.record = self._judge(payload), record
 
     def _judge(self, payload: dict[str, object]) -> Answer:
         decision = payload.get("decision")
@@ -217,7 +225,14 @@ class Session:
             self._process.terminate()
 
 
-def run_text(session: Session, demo: bool) -> None:
+AfterAnswer = Callable[[Attempt], None]  # what follows when the answer is on the screen
+
+
+def nothing_follows(_attempt: Attempt) -> None:
+    pass
+
+
+def run_text(session: Session, demo: bool, after: AfterAnswer = nothing_follows) -> None:
     if demo:
         print("*** DEMO ***", flush=True)
     session.start()
@@ -230,6 +245,7 @@ def run_text(session: Session, demo: bool) -> None:
     print(attempt.answer.verdict + (" (DEMO)" if demo else ""), flush=True)
     if attempt.answer.why:
         print(attempt.answer.why, flush=True)
+    after(attempt)
 
 
 COLOURS = {MATCH: "#0a7d32", NO_MATCH: "#b3261e", NO_DECISION: "#5f6368", READY: "#111827"}
@@ -238,10 +254,18 @@ COLOURS = {MATCH: "#0a7d32", NO_MATCH: "#b3261e", NO_DECISION: "#5f6368", READY:
 class Window:
     """The large letters. After ``hold_s`` the answer goes away: it is for one person."""
 
-    def __init__(self, session: Session, demo: bool, hold_s: float, fullscreen: bool) -> None:
+    def __init__(
+        self,
+        session: Session,
+        demo: bool,
+        hold_s: float,
+        fullscreen: bool,
+        after: AfterAnswer = nothing_follows,
+    ) -> None:
         import tkinter as tk  # not needed for --text
 
         self._session = session
+        self._after = after
         self._hold = hold_s
         self._running = False
         self._clear_at: float | None = None
@@ -285,6 +309,7 @@ class Window:
                 self._running = False
                 self._clear_at = time.monotonic() + self._hold
                 self.show(attempt.answer.verdict, attempt.answer.why)
+                self._after(attempt)
             elif attempt.hint:
                 self.show("...", attempt.hint)
         elif self._clear_at is not None and time.monotonic() >= self._clear_at:
@@ -305,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="also show untested matches, as DEMO")
     parser.add_argument("--text", action="store_true", help="terminal instead of a window")
     parser.add_argument("--fullscreen", action="store_true")
+    parser.add_argument("--alarm", type=Path, help="settings of the silent alarm (private file)")
     parser.add_argument("--timeout", type=float, default=60.0, help="seconds for one attempt")
     parser.add_argument("--max-age", type=float, default=10.0, help="seconds an event stays valid")
     parser.add_argument("--hold", type=float, default=5.0, help="seconds the answer stays visible")
@@ -318,18 +344,32 @@ def main(argv: list[str] | None = None) -> int:
         consumer = Consumer(load_key(args.key_file), args.max_age)
     except (OSError, ValueError) as exc:
         parser.error(f"cannot use the key file ({type(exc).__name__})")
+    sender = None
+    if args.alarm is not None:
+        try:  # a mistake is shown now, to the operator, and never later at the door
+            sender = AlarmSender(load_settings(args.alarm))
+        except (AlarmError, OSError) as exc:
+            why = exc if isinstance(exc, AlarmError) else type(exc).__name__
+            parser.error(f"cannot use the alarm settings: {why}")
+
+    def after(attempt: Attempt) -> None:  # the same for every answer: it only fills a queue
+        if sender is not None and attempt.answer is not None:
+            sender.report(attempt.record, attempt.answer.verdict == MATCH)
+
     session = Session(args.command, consumer, allow_demo=args.demo, timeout_s=args.timeout)
     try:
         if args.text:
-            run_text(session, args.demo)
+            run_text(session, args.demo, after)
         else:
-            window = Window(session, args.demo, args.hold, args.fullscreen)
+            window = Window(session, args.demo, args.hold, args.fullscreen, after)
             window.tick()
             window.root.mainloop()
     except KeyboardInterrupt:
         pass
     finally:
         session.stop()
+        if sender is not None:
+            sender.close()
     return 0
 
 

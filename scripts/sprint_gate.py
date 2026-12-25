@@ -1248,6 +1248,50 @@ SPRINT16_EXTRAS = {
 }
 
 
+EYE_TESTS, ALARM_TESTS = "tests/unit/test_eyes.py", "tests/unit/test_alarm.py"
+WHICH_EYE_TESTS = "tests/replay/test_which_eye.py"
+SPRINT18_EXTRAS = {
+    "X18-hidden": (
+        "right, left and a look cannot be told apart: event, words, hints, answer time",
+        [
+            f"{EYE_TESTS}::test_every_value_has_the_same_length_and_a_new_code_in_every_event",
+            f"{EYE_TESTS}::test_the_code_can_be_read_only_with_the_key",
+            f"{EYE_TESTS}::test_the_word_itself_can_never_leave",
+            f"{WHICH_EYE_TESTS}::test_nobody_else_can_see_or_time_it",
+            f"{WHICH_EYE_TESTS}::test_no_hint_is_given_while_it_watches",
+        ],
+    ),
+    "X18-which-eye": (
+        "both eyes are always compared; never a guess; a code under the wrong word is refused",
+        [
+            f"{EYE_TESTS}::test_never_a_guess",
+            f"{WHICH_EYE_TESTS}::test_the_door_program_can_read_it",
+            f"{WHICH_EYE_TESTS}::test_the_wrong_word_is_refused",
+            f"{WHICH_EYE_TESTS}::test_the_same_eye_under_both_words_never_matches",
+        ],
+    ),
+    "X18-door": (
+        "screen, log, network bytes and timing are the same with and without an alarm",
+        [
+            f"{ALARM_TESTS}::test_the_door_shows_and_logs_the_same_for_an_alarm",
+            f"{ALARM_TESTS}::test_the_network_shows_the_same_bytes_at_the_same_moment",
+            f"{ALARM_TESTS}::test_the_window_treats_every_match_the_same",
+            f"{ALARM_TESTS}::test_all_kinds_look_the_same_and_only_the_key_tells_them_apart",
+        ],
+    ),
+    "X18-not-lost": (
+        "receiver down, slow, false or back again; restart; full disk: no alarm is lost",
+        [
+            f"{ALARM_TESTS}::test_nothing_is_lost_when_the_receiver_is_down_and_comes_back",
+            f"{ALARM_TESTS}::test_nothing_is_lost_when_the_door_program_ends_first",
+            f"{ALARM_TESTS}::test_a_report_during_a_slow_delivery_is_sent_too",
+            f"{ALARM_TESTS}::test_a_false_receiver_cannot_make_an_alarm_disappear",
+            f"{ALARM_TESTS}::test_a_full_disk_does_not_stop_the_alarm",
+        ],
+    ),
+}
+
+
 def extra_hardening_docs(root: Path) -> Result:
     needed = [
         "deploy/systemd/iriskey.service",
@@ -1334,6 +1378,7 @@ EXTRAS: dict[int, dict[str, tuple[str, list[str]]]] = {
     14: SPRINT14_EXTRAS,
     15: SPRINT15_EXTRAS,
     16: SPRINT16_EXTRAS,
+    18: SPRINT18_EXTRAS,
 }
 ALL_FROM = 13  # from this sprint on, a gate also runs the extras of every sprint before it
 

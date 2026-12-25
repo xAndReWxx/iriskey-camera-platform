@@ -3,7 +3,7 @@
 Two commands on the Pi:
 
 ```
-.venv/bin/python -m iriskey enrol  --subject s001    # save the iris code of one person
+.venv/bin/python -m iriskey enrol  --subject s001 --eye right   # save the iris code of one eye
 .venv/bin/python -m iriskey verify --subject s001    # compare the eye with the saved code
 ```
 
@@ -23,12 +23,17 @@ real eye.
    still, open your eye. Limit: 20 seconds.
 3. **Waits 1.5 to 4 seconds.** Nobody can know how long. The eye must stay in place.
 4. **Flashes the visible LED** for 0.2 s and records 4 seconds: a living pupil gets smaller.
-5. **Decides.** It takes the **sharpest** good picture of the half second before the flash,
+5. **Watches 3 seconds more** (Sprint 18): did the eye look to one side? Everybody hears the same words, and
+   nothing shows what was seen.
+6. **Decides.** It takes the **sharpest** good picture of the half second before the flash,
    checks that the picture with the smallest pupil after the flash shows the same iris at the
    same size, checks the reaction of the pupil, and only then compares with the saved code.
 
 `enrol` aims the same way, takes the sharpest picture of each of 5 short parts of 2 seconds,
 checks that they agree with each other, and saves **one** encrypted code. It does not flash.
+`--eye right` or `--eye left` is the eye **of the person**. **Save each eye twice**: in the recordings of one person that
+removed every wrong refusal (`docs/reports/sprint-15-part2.md`). A code is refused when it looks like the eye saved as
+the other one (`saved_as_other_eye`), or not like the eye saved before (`not_the_saved_eye`).
 
 ## The three files it decides with (`config/verify/`)
 
@@ -82,6 +87,7 @@ scale_source: calculated   # or configured: must be the same as in use
 | `aim_timeout` | the eye was not right within 20 seconds (with infrared: within the light that is allowed) |
 | `light_limit`, `no_light` | the infrared light is used up for this minute or this day / it did not switch on |
 | `frames_ended`, `quality` | the pictures stopped / none was good enough |
+| `unclear` | it could be either of the two saved eyes: try again, never a guess |
 | `liveness` | the reaction was missing, wrong, or of another eye; the `liveness_result` event names the check |
 
 ## Limits that protect
@@ -121,7 +127,7 @@ No infrared. The camera uses only the red part of the light: a brown iris is bri
 a halogen, filament or heat lamp:** they give most of their power as infrared.
 
 ```
-.venv/bin/python -m iriskey --config config/red-light.yaml enrol --subject s001
+.venv/bin/python -m iriskey --config config/red-light.yaml enrol --subject s001 --eye right
 .venv/bin/python scripts/eye_match.py --config config/red-light.yaml --subject s001
 ```
 
@@ -207,3 +213,32 @@ python -m iriskey verify --subject s001 --source replay --recording <folder> \
 ```
 
 The events then say `input: replay`. The recording must be sealed with the same data key.
+
+## The silent alarm (Sprint 18)
+
+One saved eye, or looking to one side after the match, can send a silent alarm. The platform only reports which eye it was and
+where it looked, as a hidden code. **The door program decides** (`--alarm`), and at the door nothing shows it.
+How it works and what it does not solve: `docs/which-eye-proposal.md`.
+
+**Not ready for real use.** Tested on drawn eyes only. How often a wrong eye is reported and how often a look is
+missed or seen by mistake must be measured first; there is no liveness yet, and the receiver is simulated.
+
+Set it up:
+
+1. On the Pi: `.venv/bin/python -m iriskey init-keys` makes `eye.key` (keys that exist are kept).
+2. Save both eyes, each one twice: `iriskey enrol --subject s001 --eye right`, then `--eye left`. A code from before
+   Sprint 18 has no eye: it matches, but then the receiver gets "trouble" instead of an answer.
+3. Copy `events.key` and `eye.key` over SSH to a private folder of the door computer. **Who has `eye.key` can read which
+   eye it was.**
+4. There, make a key for the receiver and give the receiver a copy: `python examples/consumer/iriskey_alarm.py make-key alarm.key`
+5. Write the settings (names in the head of `iriskey_alarm.py`), mode 0600, never in a repository. What raises the
+   alarm stands only there.
+6. Test the way to the receiver: `python examples/consumer/iriskey_alarm.py test settings.json`
+7. Start the screen program with `--alarm settings.json`.
+
+How the person does it: after the flash the program says "Nearly done. Keep looking into the camera." **From then on** look
+clearly to the side (more than 20 degrees) for at least 2 seconds. Looking away before that spoils the measurement, and then there
+is no match.
+
+Simulated receiver: `python examples/consumer/alarm_receiver.py --key-file alarm.key`. The whole way on drawn eyes:
+`python scripts/screen_demo.py --case left` (also `look`, `right`).

@@ -13,6 +13,7 @@ preview to a laptop, event consumers. The platform **reports**; it never opens a
 | Iris templates (biometric) | same folders, `.iktpl` | sealed, bound to subject + name, versioned format, strict parse (A26) |
 | Data key | `~/.config/iriskey/data.key` | 0600 in 0700, outside data dir and repo (checked at start); user keeps a backup off the Pi |
 | Preview token, events key | `~/.config/iriskey/` | same as the data key |
+| Which eye matched, and a look to one side (silent alarm) | `verify_result.eye`, `eye.key` | keyed code, new in every event, same length (A41); `eye.key` like the data key, a copy only on the door computer |
 | Code-to-person list | off the Pi, never in the repo | procedure (A19) |
 | Decisions (match / liveness) | events | HMAC-signed (A29); decisions and counts only (A26, A28) |
 | Eyes of participants | the rig | IR interlock + hardware time limit (Sprint 8, ISSUE-059), LED < 3 Hz (A28), consent (P6-T4) |
@@ -47,6 +48,9 @@ preview to a laptop, event consumers. The platform **reports**; it never opens a
 | T11 | Supply chain | pip-audit on the pip lock (S2); offline wheelhouse; runtime packages from apt | apt packages not audited (ISSUE-013); the lock has no hashes (ISSUE-065) |
 | T12 | Wrong person deleted / data kept | `delete-subject` dry run first, refused while the camera is owned | supervisor back-off window (ISSUE-051) |
 | T13 | Restored files: a deleted template (or a deleted subject's templates under a reused code) copied back from an old card image still authenticates | **never reuse a subject code** (procedure, A19) | per-subject seal generation not built (ISSUE-065) |
+
+| T14 | Somebody who forces the person sees that an alarm was sent (event, log, screen, network, or the time) | hidden code in every answer; no words while it watches; the answer leaves at a fixed moment; the door program sends one equal message after every attempt (A41, Sprint 18) | the repository is public: such a person knows that an alarm can exist and can watch the eye itself; the end of the camera session was not compared on a real camera |
+| T15 | An alarm is lost or false: wrong eye reported, a look missed, receiver not reached | never a guess between two eyes; a code under the wrong word is refused; queue file, retry, answer that only the real receiver can make; "trouble" when the code cannot be read | rates on real eyes not measured (S15-T4 has 36 tries of one night); a cut network is noticed only when the receiver misses the person, not by itself |
 
 ## 4. Not covered
 
