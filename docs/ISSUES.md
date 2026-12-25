@@ -74,8 +74,10 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
   the tool saves nothing, so the two answers cannot be explained: a mix-up of the order, or a wrong answer.
 - Root cause: unknown yet. A wrong outline of the pupil can explain a wrong "not the same eye" (ISSUE-107). It does not
   explain a wrong "same eye": in the recordings the closest two different eyes are at 0.408, the limit is 0.32.
-- Next: before each run the helper asks who is in front and which eye, and waits for the answer. **Until this is explained,
-  do not say that the program refuses other people.**
+- Next: before each run the helper asks who is in front and which eye, and waits for the answer.
+- Later on the same day: 64 pictures of another person's eye, 0 accepted, lowest distance 0.423
+  (`docs/reports/s17-first-person.md`). A mix-up is now more likely, but not proven. **Do not say how often the program
+  refuses other people: it was one person.**
 - Regression test: none yet.
 - Evidence: physical camera.
 
