@@ -20,6 +20,31 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-110 — One message that the receiver cannot read blocked every later alarm
+- Date: 2026-12-25 · Sprint/Task: S18-T4 · Severity: high · Status: fixed (found by the code review, never used for real)
+- Symptom: a message in the queue file that was made with another `alarm.key`, or with one changed digit, is never taken by the
+  receiver. All later messages waited behind it for ever, while the `test` command said that the receiver answers.
+- Root cause: the queue checked only the length of a line, and messages leave it strictly in their order.
+- Fix: lines that the present key cannot read are moved to `<queue_file>.unreadable`, counted in the log, and the receiver
+  gets "trouble". Found in the same review and fixed: a strange network error (a typing mistake in the address) ended the
+  sending for good; an alarm was only in memory while a slow delivery ran; two door programs with one queue file overwrote
+  each other; a dead first address used up the time for the answer; a log that cannot be written was not reported; a look
+  was thrown away when the matched code had no eye.
+- Regression test: `tests/unit/test_alarm.py` (each point has its own test; gate line `X18-not-lost`).
+- Evidence: synthetic.
+
+### ISSUE-109 — The moment of "Done" showed that the eye had looked away
+- Date: 2026-12-25 · Sprint/Task: S18-T6 · Severity: medium · Status: fixed (found by the code review)
+- Symptom: with a pupil that is lost at the end of the 3 s, the hint `done` came up to 0.1 s later than for an eye that looks
+  straight, while the answer came at its fixed moment. With infrared, `ir_off` also said `deadline` instead of `requested`.
+  Both can be read in plain text in the events.
+- Root cause: only the answer had a fixed moment. "Done" and the end of the light came when the last picture was searched,
+  and a lost pupil takes about three times as long (ISSUE-056).
+- Fix: "done" and the end of the light come 0.4 s after the watching, whatever was seen (`DONE_S`, `app/live.py`).
+- Regression test: `tests/replay/test_which_eye.py::test_a_slow_search_changes_no_moment` and
+  `test_the_infrared_light_ends_the_same_way` (both fail with the old behaviour).
+- Evidence: synthetic, on a clock that goes on while the program works.
+
 ### ISSUE-108 — The live test tool does not note who is in front of the camera
 - Date: 2026-12-25 · Sprint/Task: S15 part 2 · Severity: high until explained · Status: open
 - Symptom: in a short live try with `scripts/eye_match.py`, one "same eye" came in a part where a different eye was

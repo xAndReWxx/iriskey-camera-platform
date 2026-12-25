@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import random
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -17,7 +18,8 @@ import pytest
 
 pytest.importorskip("cv2")
 
-from fixtures.live_eye import SCALE, LiveEye, Scene  # noqa: E402
+from fixtures.approved_ir import drawn_light  # noqa: E402
+from fixtures.live_eye import METADATA, SCALE, LiveEye, Scene  # noqa: E402
 from iriskey.app import live  # noqa: E402
 from iriskey.app.biometrics import DemoThreshold, EnrollmentRefused, Gallery, enroll  # noqa: E402
 from iriskey.app.live import IterFeed, LiveSession  # noqa: E402
@@ -25,7 +27,10 @@ from iriskey.app.tries import TryLimit  # noqa: E402
 from iriskey.app.verify_flow import VerifyFlow, emit_outcome  # noqa: E402
 from iriskey.core.events import EventWriter  # noqa: E402
 from iriskey.core.eyes import LEFT, NONE, RIGHT, WORDS, Hidden  # noqa: E402
+from iriskey.core.frame import Frame  # noqa: E402
 from iriskey.core.sealed import DataKey  # noqa: E402
+from iriskey.gpio.fake import FakeGpio  # noqa: E402
+from iriskey.safety import ir as ir_module  # noqa: E402
 from iriskey.sinks.datadir import DataDir  # noqa: E402
 from iriskey.sinks.templates import TemplateStore  # noqa: E402
 from iriskey.vision.gaze import WATCH_S  # noqa: E402
@@ -189,6 +194,131 @@ def test_no_hint_is_given_while_it_watches(runs: dict[str, Run]) -> None:
     for name in ("right looks right", "goes away"):
         hints = [r["payload"]["hint"] for r in runs[name].records if r["event_type"] == "guide"]
         assert hints == ["ok", "wait", "done"], name
+
+
+# --- on a clock that goes on while the program works (review of Sprint 18) ----------------------
+
+
+class CameraClock:
+    """A camera that does not wait: while the program searches a picture, time goes by and newer
+    pictures come. A pupil that is not found costs three times as much, as on the Pi (ISSUE-056)."""
+
+    FOUND_NS, MISSED_NS = 20_000_000, 65_000_000
+
+    def __init__(self, eye: LiveEye) -> None:
+        self.eye, self.i, self.now = eye, 0, eye.now
+        self.after = lambda: None
+
+    def _due(self, i: int) -> int:
+        return 7_000_000_000 + round(i * 1e9 / self.eye.fps)
+
+    def next(self, *, newest: bool = False) -> Frame | None:
+        while newest and self._due(self.i + 1) <= self.now:
+            self.i += 1
+        ts = self._due(self.i)
+        self.now = max(self.now, ts)
+        self.eye.now = ts
+        frame = Frame(self.i, ts, self.eye.picture(ts), METADATA)
+        self.i += 1
+        self.after()
+        return frame
+
+
+def _moments(folder: Path, store: TemplateStore, look: Callable, infrared: bool = False):  # type: ignore[no-untyped-def]
+    """[(event, its fields, ns after the flash)] of everything after the measurement."""
+
+    def script(t: float) -> Scene:
+        since = -1.0 if eye.onset is None else t - (eye.onset - 7_000_000_000) / 1e9
+        return look(since - (2.7 if infrared else AFTER_FLASH_S))  # after the dark rest
+
+    eye = LiveEye(script)
+    clock = CameraClock(eye)
+    seen: list[tuple[str, str, int]] = []
+
+    def emit(name: str, fields) -> None:  # type: ignore[no-untyped-def]
+        seen.append((name, str(dict(fields)), clock.now))
+
+    folder.mkdir()
+    light = None
+    if infrared:
+        gpio = FakeGpio()
+        eye.lamp = lambda: gpio.levels.get(17, False)
+        light = drawn_light(folder, gpio, lambda: clock.now / 1e9, on_event=emit)
+
+        def watchdog() -> None:  # it lives in real time: let it see that the pulse is over
+            end = time.monotonic() + 2
+            while gpio.levels.get(17) and light.lasting_s() <= 0 and time.monotonic() < end:
+                time.sleep(0.005)
+
+        clock.after = watchdog
+    session = LiveSession(
+        clock,
+        scale=SCALE,
+        fps=eye.fps,
+        settings={},
+        emit=emit,
+        tell=lambda _t: None,
+        attempt_id=ATTEMPT,
+        source="camera",
+        rng=random.Random(3),  # noqa: S311 - a test
+        light=light,
+    )
+    update = session._tracker.update
+
+    def slow(*args):  # type: ignore[no-untyped-def]
+        result = update(*args)
+        found = session._tracker.last_pupil is not None
+        clock.now += clock.FOUND_NS if found else clock.MISSED_NS
+        return result
+
+    session._tracker.update = slow  # type: ignore[method-assign]
+    tries = TryLimit(folder / "tries.json", 5, 600.0)
+    try:
+        out = session.verify(Gallery([store]), "s001", LIMIT, CAL, eye.flash, tries)
+    finally:
+        if light is not None:
+            light.close()
+    emit("answer", {})
+    assert out.verify.decision == "match", out
+    assert eye.onset is not None
+    return out.look, [(n, f, ns - eye.onset) for n, f, ns in seen if ns > eye.onset]
+
+
+def _far(t: float) -> Scene:
+    """Looks right for long enough, and then so far that the pupil is not found any more."""
+    return Scene(look=30.0 if 0.2 < t < 2.5 else 70.0 if t >= 2.5 else 0.0)
+
+
+def _gone(t: float) -> Scene:
+    return Scene(person=None if t > 0.2 else 7)
+
+
+def test_a_slow_search_changes_no_moment(store: TemplateStore, tmp_path: Path) -> None:
+    """Review: "done" came up to 0.1 s later when the pupil was lost at the end."""
+    none, straight = _moments(tmp_path / "a", store, lambda _t: Scene())
+    right, far = _moments(tmp_path / "b", store, _far)
+    _, gone = _moments(tmp_path / "c", store, _gone)
+    assert (none, right) == (NONE, RIGHT)
+    assert [n for n, _, _ in straight] == ["guide", "guide", "answer"]  # wait, done, answer
+    assert straight == far == gone
+
+
+def test_the_infrared_light_ends_the_same_way(
+    store: TemplateStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review: ``ir_off`` said "requested" or "deadline", depending on where the eye looked."""
+    runs = []
+    for n, look in enumerate((lambda _t: Scene(), _far, _gone)):
+        monkeypatch.setattr(ir_module, "_HISTORY", {})
+        runs.append(_moments(tmp_path / str(n), store, look, infrared=True))
+    names = [[(name, fields) for name, fields, _ in seen] for _, seen in runs]
+    assert names[0] == names[1] == names[2]
+    ends = [fields for name, fields in names[0] if name == "ir_off"]
+    assert "deadline" in ends[-1]  # the watching: always over by itself
+    for name in ("guide", "answer"):
+        moments = [[ns for n, _, ns in seen if n == name] for _, seen in runs]
+        assert moments[0] == moments[1] == moments[2], name
+    assert [look for look, _ in runs] == [NONE, RIGHT, NONE]
 
 
 def test_a_recording_gives_the_same_answer_and_a_short_one_no_look(store: TemplateStore) -> None:

@@ -80,3 +80,14 @@ the old check fail this one. The four recordings of 2026-12-21 had no picture th
 ## Still open in this part
 
 - S15-T1 and S15-T2: the same on **another day**, both eyes, at least 4 recordings each.
+
+## Checks (sprint gate, commit `4fdd661`)
+
+| Machine | Result | Tests |
+|---|---|---|
+| Laptop | PASS | 2038 passed, 53 skipped (they need the Pi) |
+| Pi, with the camera tests | PASS | 2091 passed, 1 skipped |
+
+The code review found no fault in the program and four in the evaluation (failures that were not counted, an interval that
+looked too certain, a label that hung on one dark spot, left-over pictures counted as a failed try). All four were
+fixed before the numbers above were made.

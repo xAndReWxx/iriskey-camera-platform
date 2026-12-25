@@ -1259,6 +1259,8 @@ SPRINT18_EXTRAS = {
             f"{EYE_TESTS}::test_the_word_itself_can_never_leave",
             f"{WHICH_EYE_TESTS}::test_nobody_else_can_see_or_time_it",
             f"{WHICH_EYE_TESTS}::test_no_hint_is_given_while_it_watches",
+            f"{WHICH_EYE_TESTS}::test_a_slow_search_changes_no_moment",
+            f"{WHICH_EYE_TESTS}::test_the_infrared_light_ends_the_same_way",
         ],
     ),
     "X18-which-eye": (
@@ -1287,6 +1289,9 @@ SPRINT18_EXTRAS = {
             f"{ALARM_TESTS}::test_a_report_during_a_slow_delivery_is_sent_too",
             f"{ALARM_TESTS}::test_a_false_receiver_cannot_make_an_alarm_disappear",
             f"{ALARM_TESTS}::test_a_full_disk_does_not_stop_the_alarm",
+            f"{ALARM_TESTS}::test_a_message_made_with_an_older_key_does_not_block_the_next_alarm",
+            f"{ALARM_TESTS}::test_an_alarm_is_in_the_file_while_the_network_is_slow",
+            f"{ALARM_TESTS}::test_a_strange_network_error_does_not_end_the_sending",
         ],
     ),
 }

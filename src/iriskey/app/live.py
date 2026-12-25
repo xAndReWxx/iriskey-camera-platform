@@ -21,9 +21,9 @@ The whole aiming time is limited.
 
 **After the measurement (S18-T6, A41)** the eye is watched for 3 s more, after every attempt with a
 flash: did it look to one side? Nobody may see that something happened there. So everybody hears
-the same words, the guide says nothing while it watches, and ``verify`` returns at a **fixed
-moment** of the frames' clock (``ANSWER_S`` after the watching). Without that, the longer search
-for an eye that looks away would give it away.
+the same words, the guide says nothing while it watches, and everything after it comes at a **fixed
+moment** of the frames' clock: "done" and the end of the light ``DONE_S``, the answer ``ANSWER_S``
+after the watching. Without that, the longer search for an eye that looks away would give it away.
 
 A **random flash time** makes a video that simply runs useless, unless its reflex falls at the
 right moment by luck: about the width of the accepted latency range divided by the waiting
@@ -99,6 +99,7 @@ MEASURE_PULSE_S = 4.5
 ENROL_PULSE_S = 2.5  # SLOT_S x SLOTS, and a little for the first frames
 SETTLE_S = 0.05  # frames of the first moment may be half dark
 WATCH_PULSE_S = WATCH_S + SETTLE_S + 0.1  # looking to one side; only if this much light is left
+DONE_S = 0.4  # from the end of the watching to "done": more than the slowest search of a picture
 ANSWER_S = 1.0  # from the end of the watching to the answer: more than the decision ever takes
 AFTER_FLASH_S = RESPONSE_S + AFTER_WINDOW_S + 0.05  # light that is needed after the flash
 # The flash, counted from the light. The first good moment is about 0.6 s (half a second
@@ -196,6 +197,7 @@ class LiveSession:
         self._settled = settled if meter is None else meter.settled
         self._light: Light = light if light is not None else RoomLight()
         self._lit_from = 0  # ns: frames before this moment do not count
+        self._now_ns = 0  # the time of the last frame
         self._pulses = 0
         self._rng = rng if rng is not None else secrets.SystemRandom()
         self._tracker = make_tracker(make_detector(settings), scale, fps, MAX_BLINK_MS)
@@ -234,27 +236,27 @@ class LiveSession:
         self._wait_until(answer_ns)
         return replace(outcome, look=self._gaze.result())
 
-    def _watch(self) -> int | None:
+    def _watch(self) -> int:
         """Watch the eye for ``WATCH_S``, whatever it does: no words, no early end. Returns when the
         answer leaves (frames' clock). Trouble with the light only means that no look is seen."""
-        if self._light.timed and self._light.left_s() < WATCH_PULSE_S:
-            return None  # the limits are not raised for this
-        if self._light_on(WATCH_PULSE_S):
-            return None
+        too_little = self._light.timed and self._light.left_s() < WATCH_PULSE_S
+        if too_little or self._light_on(WATCH_PULSE_S):  # the limits are not raised for this
+            return self._now_ns + int(ANSWER_S * 1e9)
         while not self._gaze.done:
-            frame = self._next(newest=True)  # never behind, so the end does not depend on the eye
+            frame = self._next(newest=True)  # never far behind the camera
             if frame is None:
-                return None
+                return self._now_ns  # no more frames: nothing to wait for
             if frame.sensor_ts_ns < self._lit_from:
                 continue
             self._tracker.update(frame.index, frame.sensor_ts_ns, frame.pixels)
             self._gaze.add(frame.sensor_ts_ns, place_of(self._tracker.last_pupil))
-        return self._gaze.started_ns + int((WATCH_S + ANSWER_S) * 1e9)
+        end_ns = self._gaze.started_ns + int(WATCH_S * 1e9)
+        self._wait_until(end_ns + int(DONE_S * 1e9))  # infrared is off by then, always by itself
+        return end_ns + int(ANSWER_S * 1e9)
 
-    def _wait_until(self, end_ns: int | None) -> None:
-        while end_ns is not None:
-            frame = self._next(newest=True)
-            if frame is None or frame.sensor_ts_ns >= end_ns:
+    def _wait_until(self, end_ns: int) -> None:
+        while self._now_ns < end_ns:
+            if self._next(newest=True) is None:
                 return
 
     def _measure(self, flash: Flash, tries: TryLimit) -> AttemptAnalysis | str:
@@ -421,6 +423,8 @@ class LiveSession:
 
     def _next(self, *, newest: bool = False) -> Frame | None:
         frame = self._feed.next(newest=newest)
+        if frame is not None:
+            self._now_ns = frame.sensor_ts_ns
         self._light.beat()
         return frame
 

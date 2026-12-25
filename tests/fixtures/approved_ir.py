@@ -5,7 +5,7 @@ supervisor sign it (D3)."""
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from iriskey.app import light as light_module
@@ -34,12 +34,18 @@ def approve(monkeypatch, root: Path) -> dict[str, object]:  # type: ignore[no-un
 
 
 def drawn_light(
-    root: Path, gpio: FakeGpio, clock: Callable[[], float], day: DayLight | None = None
+    root: Path,
+    gpio: FakeGpio,
+    clock: Callable[[], float],
+    day: DayLight | None = None,
+    on_event: Callable[[str, Mapping[str, object]], None] | None = None,
 ) -> InfraredLight:
     """The real interlock with its real limits, on a fake pin and the clock of a drawn eye."""
     folder, digest = approved_folder(root)
     config = IrConfig(enabled=True, hardware_ready=True, exposure_doc_sha256=digest)
-    interlock = build_ir_interlock(config, gpio, folder, approved=frozenset({digest}), clock=clock)
+    interlock = build_ir_interlock(
+        config, gpio, folder, approved=frozenset({digest}), clock=clock, on_event=on_event
+    )
     interlock.arm(ARM_PHRASE)
     day = day or DayLight(root / "day.json", clock=clock, boot=lambda: "test")
     return InfraredLight(interlock, day)

@@ -9,12 +9,15 @@ same for both answers "alarm" and "nothing":
 - the screen shows its answer first; ``AlarmSender.report`` only puts it into a queue;
 - **one message after every attempt**, 60 bytes, after the same delay. Without the key nobody can
   tell the kinds apart, on the network or in the queue file;
-- when the receiver does not answer, both kinds wait in the same queue (a private file, so they
-  survive a restart) and are sent again in the same rhythm;
+- when the receiver does not answer, both kinds wait in the same queue and are sent again in the
+  same rhythm. The queue is a private file, written at once and not only when the network is
+  free, so what waits survives a restart;
 - the log is private (0600) and says only how many messages wait, never which kind.
 
 The receiver answers with a code that only the owner of the key can make. A message leaves the
-queue only after that, so a false receiver cannot make an alarm disappear.
+queue only after that, so a false receiver cannot make an alarm disappear. Lines of the queue file
+that the present key cannot read (the key was changed, the file is damaged) would block it for
+ever: they are moved to ``<queue_file>.unreadable``, and the receiver gets "trouble".
 
 **Settings** (JSON, private, never in a repository; file names are relative to this file)::
 
@@ -42,6 +45,7 @@ import hashlib
 import hmac
 import json
 import os
+import queue
 import secrets
 import socket
 import stat
@@ -157,13 +161,18 @@ def load_settings(path: Path) -> Settings:
     if data["alarm_eye"] == data["alarm_look"] == NONE:
         raise AlarmError("nothing would ever raise the alarm")
     host, _, port = data["receiver"].rpartition(":")
-    if not host or not port.isdecimal() or not 0 < int(port) < 65536:
+    host = host.strip("[]")
+    try:
+        usable = bool(host.encode("idna")) and port.isdecimal() and 0 < int(port) < 65536
+    except UnicodeError:  # a part of the name is empty or too long
+        usable = False
+    if not usable:
         raise AlarmError("receiver must be <address>:<port>")
     folder = path.resolve().parent
     return Settings(
         load_key(folder / data["eye_key_file"]),
         load_key(folder / data["alarm_key_file"]),
-        (host.strip("[]"), int(port)),
+        (host, int(port)),
         data["alarm_eye"],
         data["alarm_look"],
         folder / data["queue_file"],
@@ -196,11 +205,17 @@ def judge(settings: Settings, record: Mapping[str, object] | None, matched: bool
     seen = read_eye(settings.eye_key, record or {})
     if not matched:
         return NOTHING
-    if seen is None or seen[0] == NONE:
-        return TROUBLE  # wrong eye.key, or the matched code was saved without an eye
+    if seen is None:
+        return TROUBLE  # wrong eye.key
     eye, look = seen
-    raised = (eye == settings.alarm_eye, look != NONE and look == settings.alarm_look)
-    return ALARM if any(raised) else NOTHING
+    raised = (
+        eye != NONE and eye == settings.alarm_eye,
+        look != NONE and look == settings.alarm_look,
+    )
+    if any(raised):
+        return ALARM
+    # The matched code was saved without an eye: an alarm by the eye would never come.
+    return TROUBLE if eye == NONE and settings.alarm_eye != NONE else NOTHING
 
 
 # --- messages -----------------------------------------------------------------------------------
@@ -251,12 +266,12 @@ def receive_exactly(connection: socket.socket, size: int, until: float) -> bytes
 
 def deliver(settings: Settings, message: bytes) -> bool:
     """One connection for one message. True: the real receiver has it."""
-    until = time.monotonic() + NETWORK_S
     try:
         with socket.create_connection(settings.receiver, timeout=NETWORK_S) as connection:
+            until = time.monotonic() + NETWORK_S  # a name with a dead first address takes longer
             connection.sendall(message)
             answer = receive_exactly(connection, ANSWER_BYTES, until)
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a name that cannot be written as an address
         return False
     return hmac.compare_digest(answer, answer_to(settings.alarm_key, message))
 
@@ -264,26 +279,66 @@ def deliver(settings: Settings, message: bytes) -> bool:
 # --- the queue ----------------------------------------------------------------------------------
 
 
+def _hold(path: Path) -> int:
+    """An exclusive lock for as long as this program lives (also after a crash it is free again).
+    Two programs with one queue file would overwrite each other's alarms."""
+    fd = _open_private(path, os.O_RDWR | os.O_CREAT)
+    try:
+        if os.name == "posix":
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        else:
+            import msvcrt
+
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        os.close(fd)
+        raise AlarmError("another door program already uses this queue file") from None
+    return fd
+
+
 class Queue:
     """Sealed messages, oldest first. The file is a copy for a restart, one line of the same
     length for each message; what is in memory counts."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, key: bytes) -> None:
         self._path = path
-        self.saved = True
-        self.damaged = 0  # lines that were cut off or changed
+        self._lock = _hold(path.with_name(path.name + ".lock"))
         self._items: deque[bytes] = deque()
-        if path.exists() or path.is_symlink():
-            with os.fdopen(_open_private(path, os.O_RDONLY), "rb") as stream:
-                lines = [line for line in stream.read().splitlines() if line]
-            for line in lines:
-                with contextlib.suppress(ValueError):
-                    item = bytes.fromhex(line.decode("ascii", "replace"))
-                    if len(item) == MESSAGE_BYTES:
-                        self._items.append(item)
-            self.damaged = len(lines) - len(self._items)
-        else:
-            os.close(_open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+        self.saved = True
+        self.unreadable = 0  # lines that this key cannot read
+        try:
+            if path.exists() or path.is_symlink():
+                self._load(key)
+            else:
+                os.close(_open_private(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+        except BaseException:
+            self.close()
+            raise
+
+    def _load(self, key: bytes) -> None:
+        with os.fdopen(_open_private(self._path, os.O_RDONLY), "rb") as stream:
+            lines = [line for line in stream.read().splitlines() if line]
+        strange = []
+        for line in lines:
+            try:
+                item = bytes.fromhex(line.decode("ascii"))
+            except ValueError:
+                item = b""
+            if open_message(key, item) is None:
+                strange.append(line)
+            else:
+                self._items.append(item)
+        self.unreadable = len(strange)
+        if strange:  # kept, because one of them may be an alarm made with an older key
+            aside = self._path.with_name(self._path.name + ".unreadable")
+            fd = _open_private(aside, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            with os.fdopen(fd, "ab") as stream:
+                stream.write(b"".join(line + b"\n" for line in strange))
+                stream.flush()
+                os.fsync(stream.fileno())
+            self.save()
 
     def __len__(self) -> int:
         return len(self._items)
@@ -294,13 +349,13 @@ class Queue:
 
     def add(self, message: bytes) -> None:
         self._items.append(message)
-        self._save()
+        self.save()
 
     def drop_first(self) -> None:
         self._items.popleft()
-        self._save()
+        self.save()
 
-    def _save(self) -> None:
+    def save(self) -> None:
         """Written new and exchanged, so a crash leaves the old or the new queue."""
         new = self._path.with_name(self._path.name + ".new")
         try:
@@ -312,13 +367,24 @@ class Queue:
                 os.fsync(stream.fileno())
             new.replace(self._path)
             self.saved = True
-        except OSError:  # a full disk: the message is still in memory and is sent
+        except (OSError, AlarmError):  # a full disk: the message is still in memory and is sent
             self.saved = False
+
+    def close(self) -> None:
+        if self._lock >= 0:
+            os.close(self._lock)
+            self._lock = -1
+
+
+Report = tuple[Mapping[str, object] | None, bool, float]  # event, matched, time of the attempt
 
 
 class AlarmSender:
-    """Sends one message after every attempt, on its own thread. ``report`` never blocks, never
-    raises, and is the same for every answer."""
+    """Sends one message after every attempt. ``report`` never blocks, never raises, and is the
+    same for every answer.
+
+    Two threads: one seals each message and writes it to the queue file at once, the other one
+    sends. So a slow network never keeps an alarm out of the file."""
 
     def __init__(
         self,
@@ -330,79 +396,88 @@ class AlarmSender:
     ) -> None:
         self._settings = settings
         self._delay, self._retry, self._clock = delay_s, retry_s, clock
-        self._queue = Queue(settings.queue_file)
+        # A log that cannot be written is a mistake to show now: it is the only place that says
+        # that the receiver cannot be reached.
+        os.close(_open_private(settings.log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND))
+        self._queue = Queue(settings.queue_file, settings.alarm_key)
         self._log_state = ""
-        damaged = f", {self._queue.damaged} damaged" if self._queue.damaged else ""
-        self._log(f"started, {len(self._queue)} waiting{damaged}")
-        # (event, matched, time of the attempt, when its message is due)
-        self._reports: deque[tuple[Mapping[str, object] | None, bool, float, float]] = deque()
-        self._next = clock() if len(self._queue) else float("inf")
-        self._stopping = False
-        self._wake = threading.Condition()
-        self._thread = threading.Thread(target=self._run, name="messages", daemon=True)
-        self._thread.start()
+        strange = self._queue.unreadable
+        extra = f", {strange} unreadable" if strange else ""
+        self._log(f"started, {len(self._queue)} waiting{extra}")
+        self._changed = threading.Condition()
+        self._stopping = self._closed = False
+        self._next = clock()  # not before this moment
+        self._reports: queue.SimpleQueue[Report | None] = queue.SimpleQueue()
+        if strange:  # the receiver must know that something may be missing
+            self._queue.add(seal(settings.alarm_key, TROUBLE, time.time()))
+        self._writer = threading.Thread(target=self._write, name="messages-file", daemon=True)
+        self._sender = threading.Thread(target=self._send, name="messages", daemon=True)
+        self._writer.start()
+        self._sender.start()
 
     def report(self, record: Mapping[str, object] | None, matched: bool) -> None:
         """Call it after every attempt, when its answer is on the screen."""
-        with self._wake:
-            self._reports.append((record, matched, time.time(), self._clock() + self._delay))
-            self._wake.notify()
+        self._reports.put((record, matched, time.time()))
 
     @property
     def waiting(self) -> int:
-        with self._wake:
-            return len(self._queue) + len(self._reports)
+        with self._changed:
+            return len(self._queue) + self._reports.qsize()
 
     def close(self) -> None:
-        """Send what is due once more, then stop. What is left stays in the queue file."""
-        with self._wake:
+        """Everything is in the file when this returns. What is due is sent once more; the rest is
+        sent after the next start."""
+        self._reports.put(None)
+        self._writer.join()
+        with self._changed:
             self._stopping = True
-            self._wake.notify()
-        self._thread.join(self._delay + 2 * NETWORK_S)
+            self._changed.notify_all()
+        self._sender.join(self._delay + 3 * NETWORK_S)
+        with self._changed:
+            self._closed = True  # a delivery that still runs changes nothing any more
+            self._queue.close()
 
-    def _run(self) -> None:
+    def _write(self) -> None:
+        while (report := self._reports.get()) is not None:
+            record, matched, when = report
+            try:
+                kind = judge(self._settings, record, matched)
+            except Exception:  # noqa: BLE001 - a strange event must not end the alarm for ever
+                kind = TROUBLE
+            message = seal(self._settings.alarm_key, kind, when)
+            with self._changed:
+                if not len(self._queue):  # nothing waits for the receiver: the usual delay
+                    self._next = self._clock() + self._delay
+                self._queue.add(message)
+                self._changed.notify_all()
+
+    def _send(self) -> None:
         while True:
-            with self._wake:
-                while not self._reports and self._clock() < self._next:
+            with self._changed:
+                while not len(self._queue) or self._clock() < self._next:
                     if self._stopping and not len(self._queue):
                         return
                     left = self._next - self._clock()
-                    self._wake.wait(None if left == float("inf") else max(0.0, left))
-                stopping = self._stopping
-                while self._reports:  # also one that came while the last ones were sent
-                    record, matched, when, due_at = self._reports[0]
-                    self._queue.add(self._message(record, matched, when))
-                    self._reports.popleft()
-                    self._next = min(self._next, due_at)
-                due = len(self._queue) > 0 and self._clock() >= self._next
-            if not due:
-                continue
-            sent = self._send()
-            with self._wake:
-                self._next = float("inf") if sent else self._clock() + self._retry
-            if stopping:
+                    self._changed.wait(max(0.0, left) if len(self._queue) else None)
+                message, last_try = self._queue.first, self._stopping
+            try:  # without the lock: the network may be slow
+                sent = deliver(self._settings, message)
+            except Exception:  # noqa: BLE001 - whatever it is, the next try comes
+                sent = False
+            with self._changed:
+                if self._closed:
+                    return
+                if sent:
+                    self._queue.drop_first()  # only this thread takes messages out
+                else:
+                    self._next = self._clock() + self._retry
+                    if not self._queue.saved:
+                        self._queue.save()
+                word = "reached" if sent else "not reached"
+                if not (sent and len(self._queue)):  # not one line for each of a long queue
+                    self._log(f"receiver {word}, {len(self._queue)} waiting")
+            if last_try and not sent:
                 return
-
-    def _message(self, record: Mapping[str, object] | None, matched: bool, when: float) -> bytes:
-        try:
-            kind = judge(self._settings, record, matched)
-        except Exception:  # noqa: BLE001 - a strange event must not end the alarm for ever
-            kind = TROUBLE
-        return seal(self._settings.alarm_key, kind, when)
-
-    def _send(self) -> bool:
-        """Everything that waits, oldest first; stops at the first one that is not taken."""
-        while True:
-            with self._wake:
-                if not len(self._queue):
-                    self._log("receiver reached, 0 waiting")
-                    return True
-                message = self._queue.first
-            if not deliver(self._settings, message):
-                self._log(f"receiver not reached, {len(self._queue)} waiting")
-                return False
-            with self._wake:
-                self._queue.drop_first()
 
     def _log(self, text: str) -> None:
         """Changes only. Never which kind of message it is."""

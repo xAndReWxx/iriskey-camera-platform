@@ -5,7 +5,7 @@ are not ready. This script shows how well the **iris comparison alone** works: i
 ``iriskey enrol``, takes pictures for two seconds, saves nothing, and compares the iris code with
 the saved one (demo limit from published work, ``config/verify/threshold-demo.yaml``).
 
-    .venv/bin/python -m iriskey --config config/red-light.yaml enrol --subject s001
+    .venv/bin/python -m iriskey --config config/red-light.yaml enrol --subject s001 --eye right
     .venv/bin/python scripts/eye_match.py --config config/red-light.yaml --subject s001
 
 **A photo or a video of the eye passes this test.** So it is not a verification: it sends no

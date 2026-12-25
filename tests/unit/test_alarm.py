@@ -119,7 +119,9 @@ def test_the_door_program_reads_what_the_platform_hid(eye: str, look: str) -> No
         (RIGHT, LEFT, True, "nothing"),
         (LEFT, RIGHT, True, "alarm"),
         (LEFT, RIGHT, False, "nothing"),  # only after a match
-        (NONE, NONE, True, "trouble"),  # saved without an eye: nobody would ever get an alarm
+        (NONE, NONE, True, "trouble"),  # saved without an eye: that alarm would never come
+        (NONE, RIGHT, True, "alarm"),  # ... but the look was seen (review)
+        (NONE, LEFT, True, "trouble"),
     ],
 )
 def test_what_raises_the_alarm(
@@ -136,6 +138,8 @@ def test_a_setting_of_none_never_raises_it(tmp_path: Path) -> None:
     only_look = alarm.load_settings(_settings_file(tmp_path, alarm_eye="none"))
     assert alarm.judge(only_look, _record(LEFT, NONE), True) == "nothing"
     assert alarm.judge(only_look, _record(LEFT, RIGHT), True) == "alarm"
+    assert alarm.judge(only_look, _record(NONE, RIGHT), True) == "alarm"
+    assert alarm.judge(only_look, _record(NONE, NONE), True) == "nothing"  # no eye is needed
 
 
 def test_a_wrong_key_is_trouble_and_not_silence(tmp_path: Path) -> None:
@@ -209,10 +213,97 @@ def test_nothing_is_lost_when_the_door_program_ends_first(tmp_path: Path) -> Non
         queue.write("ab12\nnot hex")  # a crash or a finger in the file
     post.open()
     again = _sender(tmp_path, post.port)
-    assert post.wait(1) == ["alarm"]
+    assert post.wait(2) == ["alarm", "trouble"]  # trouble: something may be missing
     again.close()
-    assert "2 damaged" in (tmp_path / "alarm.log").read_text(encoding="utf-8")
+    assert "2 unreadable" in (tmp_path / "alarm.log").read_text(encoding="utf-8")
     post.close()
+
+
+def test_a_message_made_with_an_older_key_does_not_block_the_next_alarm(
+    tmp_path: Path, post: Post
+) -> None:
+    """Review: the receiver never takes it, and everything behind it waited for ever."""
+    old = alarm.seal(bytes(32), "alarm", time.time()).hex()
+    good = alarm.seal(ALARM_KEY, "nothing", time.time()).hex()
+    _private(tmp_path / "alarm.queue", f"{old}\n{good}\n{good[:-1]}0\n")
+    sender = _sender(tmp_path, post.port)
+    sender.report(_record(LEFT), True)
+    assert post.wait(3) == ["nothing", "trouble", "alarm"]
+    sender.close()
+    aside = (tmp_path / "alarm.queue.unreadable").read_text(encoding="ascii").split()
+    assert old in aside  # kept: it may have been an alarm
+
+
+def test_an_alarm_is_in_the_file_while_the_network_is_slow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review: it was only in memory until the running delivery ended."""
+    busy, go = threading.Event(), threading.Event()
+
+    def stuck(_settings: object, _message: bytes) -> bool:
+        busy.set()
+        return go.wait(10) and False
+
+    monkeypatch.setattr(alarm, "deliver", stuck)
+    sender = _sender(tmp_path, 9)
+    sender.report(_record(RIGHT), True)
+    assert busy.wait(5)
+    sender.report(_record(LEFT), True)
+    end = time.monotonic() + 2
+    kinds: list[str] = []
+    while len(kinds) < 2 and time.monotonic() < end:
+        time.sleep(0.02)
+        lines = (tmp_path / "alarm.queue").read_text(encoding="ascii").split()
+        kinds = [alarm.open_message(ALARM_KEY, bytes.fromhex(line))[0] for line in lines]
+    assert kinds == ["nothing", "alarm"]
+    go.set()
+    sender.close()
+
+
+def test_a_second_door_program_with_the_same_queue_is_refused(tmp_path: Path) -> None:
+    """Review: each one overwrote the alarms of the other."""
+    first = _sender(tmp_path, 9)
+    with pytest.raises(alarm.AlarmError, match="already"):
+        _sender(tmp_path, 9)
+    first.close()
+    _sender(tmp_path, 9).close()  # free again
+
+
+def test_a_strange_network_error_does_not_end_the_sending(
+    tmp_path: Path, post: Post, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = alarm.socket.create_connection
+    calls: list[int] = []
+
+    def odd(*args: object, **kw: object):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        if len(calls) == 1:
+            raise UnicodeError("label empty or too long")
+        if len(calls) == 2:
+            raise RuntimeError("something new")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(alarm.socket, "create_connection", odd)
+    sender = _sender(tmp_path, post.port)
+    sender.report(_record(LEFT), True)
+    assert post.wait(1) == ["alarm"] and len(calls) == 3
+    sender.close()
+
+
+def test_a_slow_way_to_the_receiver_still_leaves_time_for_its_answer(
+    tmp_path: Path, post: Post, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review: a name with a dead first address used up the time, and nothing was ever taken."""
+    real = alarm.socket.create_connection
+
+    def slow(*args: object, **kw: object):  # type: ignore[no-untyped-def]
+        time.sleep(0.5)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(alarm.socket, "create_connection", slow)
+    monkeypatch.setattr(alarm, "NETWORK_S", 0.4)
+    settings = alarm.load_settings(_settings_file(tmp_path, post.port))
+    assert alarm.deliver(settings, alarm.seal(ALARM_KEY, "alarm", time.time()))
 
 
 def test_a_report_during_a_slow_delivery_is_sent_too(
@@ -284,7 +375,8 @@ def test_a_full_disk_does_not_stop_the_alarm(
     assert post.wait(1) == ["alarm"]
     monkeypatch.undo()
     sender.close()
-    assert "cannot be written" in (tmp_path / "alarm.log").read_text(encoding="utf-8")
+    log = (tmp_path / "alarm.log").read_text(encoding="utf-8")
+    assert "receiver reached, 0 waiting" in log
 
 
 def test_an_error_inside_becomes_trouble_and_the_next_one_still_works(
@@ -433,6 +525,8 @@ def test_the_window_treats_every_match_the_same(tmp_path: Path) -> None:
         {"receiver": "somewhere"},
         {"receiver": "127.0.0.1:0"},
         {"receiver": ":8765"},
+        {"receiver": "alarm..lan:8765"},
+        {"receiver": "a" * 64 + ".lan:8765"},
         {"alarm_key_file": "missing.key"},
         {"eye_key_file": "alarm.json"},
         {"extra": "x"},
@@ -452,11 +546,21 @@ def test_a_mistake_in_the_settings_is_shown_at_the_start(
     assert stop.value.code == 2 and "alarm settings" in capsys.readouterr().err
 
 
+def test_a_log_that_cannot_be_written_is_shown_at_the_start(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]
+    """Review: it is the only place that says that the receiver cannot be reached."""
+    path = _settings_file(tmp_path, log_file="logs/alarm.log")
+    key = _private(tmp_path / "events.key", EVENTS_KEY.hex())
+    with pytest.raises(SystemExit) as stop:
+        screen.main(["--key-file", str(key), "--alarm", str(path), "--text", "--", "{attempt_id}"])
+    assert stop.value.code == 2 and "alarm settings" in capsys.readouterr().err
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
-@pytest.mark.parametrize("name", ["alarm.json", "eye.key", "alarm.key", "alarm.queue"])
+@pytest.mark.parametrize("name", ["alarm.json", "eye.key", "alarm.key", "alarm.queue", "alarm.log"])
 def test_files_that_others_can_read_are_refused(tmp_path: Path, name: str) -> None:
     path = _settings_file(tmp_path)
-    (tmp_path / "alarm.queue").touch(mode=0o600)
+    for made in ("alarm.queue", "alarm.log"):
+        (tmp_path / made).touch(mode=0o600)
     (tmp_path / name).chmod(0o644)
     with pytest.raises(alarm.AlarmError, match="private"):
         alarm.AlarmSender(alarm.load_settings(path))

@@ -125,8 +125,9 @@ that side **and** gets narrower, as a turned eye does; a head that only moves do
 needed (`verify.look_hold_s`).
 
 **Same time (added while building).** Searching for an eye that looks away takes longer than following one that looks
-straight. So the answer leaves at a fixed moment after the watching, not when the program is ready. No words are said while
-it watches, because "I cannot see an eye" would show that somebody looked away.
+straight. So everything after the watching comes at a fixed moment, not when the program is ready: "Done" (and the end
+of an infrared pulse) 0.4 s after it, the answer 1 s after it. No words are said while it watches, because "I cannot
+see an eye" would show that somebody looked away.
 
 **The door program** (`examples/consumer/iriskey_screen.py --alarm <settings>` and `iriskey_alarm.py`):
 
@@ -136,6 +137,10 @@ it watches, because "I cannot see an eye" would show that somebody looked away.
   the file and on the network, and wait in the same queue when the receiver does not answer.
 - The receiver answers with a code only it can make. Only then is the message removed: a false receiver cannot
   swallow an alarm.
+- The queue file is written at once, on its own thread, also while the network is slow. Only one door program can use
+  it at a time. Messages that the present key cannot read are moved aside, because they would block the queue.
 - A third kind of message, "trouble", tells the receiver that the hidden code could not be read (wrong `eye.key`) or that
-  the matched code has no eye. Nothing of this is shown at the door.
-- `alarm_receiver.py` is a **simulated** receiver for tests. The message to a trusted person (S18-T5) is not built.
+  the matched code has no eye, or that waiting messages could not be read. Nothing of this is shown at the door.
+- `alarm_receiver.py` is a **simulated** receiver for tests. The message to a trusted person (S18-T5) is not built. A
+  real receiver must do the same work for every kind before it answers: store the message, answer, and only then show it
+  or send it on. Otherwise the time of its answer tells which kind it was.

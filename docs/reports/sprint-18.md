@@ -1,0 +1,60 @@
+# Sprint 18: silent alarm
+
+Date: 2026-12-25 · Branch `sprint18/silent-alarm` · Evidence: **synthetic** (drawn eyes, simulated receiver on the same
+computer). Nobody was in front of a camera, and no message left the computer.
+
+The user approved the four choices of `docs/which-eye-proposal.md` on 2026-12-25. How it is built: section 8 there, A41.
+
+## What works now
+
+| Task | Result |
+|---|---|
+| S18-T1, T2: which eye, hidden | `iriskey enrol --eye right` / `left`; every `verify_result` has a keyed code that only the door program can read |
+| S18-T3: door program | the screen shows the same words at the same moment; a test compares four cases and fails on any difference |
+| S18-T4: simulated receiver | tested with a receiver that is down, slow, false and back again, with a restart and with a full disk: no alarm lost |
+| S18-T6: looking right after the match | works on drawn eyes; **not measured on a real eye** |
+| S18-T5: message to a trusted person | **not built**: the user names the person and the way first |
+
+The whole way, from pictures to the receiver (`scripts/screen_demo.py`):
+
+| Drawn case | The door shows | The receiver gets |
+|---|---|---|
+| right eye | MATCH (DEMO) | nothing |
+| left eye | MATCH (DEMO) | **alarm** |
+| right eye, then looks right | MATCH (DEMO) | **alarm** |
+
+## What is compared, so that nobody can see it
+
+For right, left, looking right, looking left and going away after the measurement (one test each run, any difference fails):
+
+- the events: names, order, fields, visible values and length;
+- the words and hints for the person (none while it watches);
+- the moment of the answer, on the clock of the pictures;
+- the screen, the private log of the door program, the size and the delay of the message, and the empty queue afterwards.
+
+**Found while building:** an eye that looks away takes longer to search, so the answer would have come a little later. Now
+the answer leaves at a fixed moment, 1 second after the watching ends.
+
+**Found by the code review and fixed:** the same leak one step earlier, in the moment of "Done" and in the end of the
+infrared light (ISSUE-109), and seven ways in which an alarm could be lost or never sent (ISSUE-110). The new timing tests use a
+clock that goes on while the program works, and fail on the old version.
+
+On the Pi (drawn eyes, no camera): the decision takes 0.18 to 0.19 s, so it always fits into that second. One picture takes 5 ms
+to search, 14 ms at most, also when the eye looks away or is gone.
+
+## What is not shown
+
+- **Nothing about real eyes.** How often a look is missed or seen by mistake is not known. People look around after a match.
+- **How often the wrong eye is reported** is known only roughly: 0 of 36 tries, one person, one night; 11 to 63 % cannot be
+  ruled out (`sprint-15-part2.md`). In 3 of 6 recordings the eye on the right of the picture gave no usable try. If that eye
+  is the alarm eye, the alarm would often not come. Looking right with the other eye does not have this problem.
+- A real `verify` on the camera still ends with `no_decision` (no liveness ranges, flash LED not confirmed), so there is no real
+  alarm either.
+- The receiver is simulated. A cut network is noticed only when the receiver misses the person.
+- The repository is public: a person who forces somebody can know that such an alarm exists.
+
+## Next
+
+1. Both eyes on another day (S15-T1), and in the same session: look into the camera, then clearly to the right for 2 seconds.
+2. From that: how often a look is found, and how often it is found when nobody meant it.
+3. S18-T5: who gets the message, and how (user).
