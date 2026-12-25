@@ -20,6 +20,30 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-108 — The live test tool does not note who is in front of the camera
+- Date: 2026-12-25 · Sprint/Task: S15 part 2 · Severity: high until explained · Status: open
+- Symptom: in a short live try with `scripts/eye_match.py`, one "same eye" came in a part where a different eye was
+  expected, and one "not the same eye" where the saved eye was expected. Nobody noted who was in front at that moment, and
+  the tool saves nothing, so the two answers cannot be explained: a mix-up of the order, or a wrong answer.
+- Root cause: unknown yet. A wrong outline of the pupil can explain a wrong "not the same eye" (ISSUE-107). It does not
+  explain a wrong "same eye": in the recordings the closest two different eyes are at 0.408, the limit is 0.32.
+- Next: before each run the helper asks who is in front and which eye, and waits for the answer. **Until this is explained,
+  do not say that the program refuses other people.**
+- Regression test: none yet.
+- Evidence: physical camera.
+
+### ISSUE-107 — A shadow inside the iris passed as a pupil: "not the same eye" to the right eye
+- Date: 2026-12-25 · Sprint/Task: S15-T3 · Severity: medium · Status: fixed
+- Symptom: on one of 8 recordings `two_eyes.py` answered "none of the two eyes" to a recording of the saved eye
+  (distance 0.436 to 0.461), with 5 pictures that agreed with each other.
+- Root cause: the outline was not the pupil's: about 0.65 of the iris wide, not round, only 0.24 to 0.32 darker than the iris
+  beside it (a real pupil: 0.50 to 0.62). `IrisQuality` had no rule about how dark a pupil must be.
+- Fix: reason `weak_pupil` below 0.42 (`modules/eye/quality.py`, A40). The program then says "no answer", and the person can
+  try again.
+- Regression test: `tests/unit/test_eye_tracking.py::test_failures_name_their_reason` (weak_pupil) and
+  `test_a_dark_picture_of_a_real_pupil_is_not_a_weak_pupil`.
+- Evidence: replay of physical camera recordings (18 recordings); tests synthetic.
+
 ### ISSUE-106 — A test in real time fails when the laptop is overloaded
 - Date: 2026-12-25 · Sprint/Task: S15 part 1 gate · Severity: low · Status: workaround
 - Symptom: `test_a_slow_card_before_the_light_loses_no_pictures` failed once in a laptop gate with `--jobs 5` ("pictures are

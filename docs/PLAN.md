@@ -224,7 +224,11 @@ Changed 2026-12-22 (user): **both** eyes, as two separate entries. Part 1 needs 
 | S15-P6 | (software done 2026-12-23: `iriskey record-eye`, `docs/verify.md`) Guided recording: right or left eye, day 1 or day 2, at most 4 s of light each, pause, counter for the day (5 minutes for both eyes together), clear words | works on drawn frames; refuses to start without the approval | 💻🍓 |
 | S15-P7 | Spacer or chin rest, and the hardware timer (`safety/ir-exposure.md`, 5.2 to 5.4) | tests of 5.4 passed with a visible LED | 💡 |
 
-**Part 2: the recordings (only after S8-T8).** Proposal for one session: 8 recordings of 4 s for each eye, together
+**Part 2 in visible light (since 2026-12-25, A39):** red light needs no infrared, so S15-T1 to T4 can be done without
+S8-T8. T3 and T4: done on the recordings of 2026-12-25, one night only (`docs/reports/sprint-15-part2.md`). T1 and T2:
+both eyes on another day, still open.
+
+**Part 2: the recordings with infrared (only after S8-T8).** Proposal for one session: 8 recordings of 4 s for each eye, together
 64 s of light.
 
 | ID | Task | Done when | HW |
