@@ -230,6 +230,18 @@ def test_one_flash_at_a_time_that_leaves_enough_light(place: Place) -> None:
     assert "eye-left-day1-" in path.name
 
 
+@pytest.mark.parametrize("draw", [min, max])
+def test_there_is_a_flash_whatever_the_random_time_is(
+    place: Place, monkeypatch: pytest.MonkeyPatch, draw: Callable[[float, float], float]
+) -> None:
+    """ISSUE-104: a time close to the end of the range gave no flash and a lost recording."""
+    monkeypatch.setattr(record_eye._random, "uniform", draw)
+    draw_before(Scene(), reflex=True)
+    assert place.recorder().record(place.request("left", seconds=3.2, flash=True)) == EXIT_OK
+    note = place.note(place.recordings[0])
+    assert note["problem"] == "" and note["flash_on_ns"] is not None
+
+
 def test_nobody_there_is_said_and_not_counted_as_good(place: Place) -> None:
     assert place.recorder(only(person=None)).record(place.request()) == EXIT_OK
     assert "Not good: I cannot see an eye. Look into the camera." in place.words

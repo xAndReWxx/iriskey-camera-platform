@@ -70,6 +70,7 @@ NOTE_SUFFIX = ".note"
 EYES = ("right", "left")
 _random = secrets.SystemRandom()
 NOTE_RE = re.compile(r"eye-(right|left)-day([12])-(\d{8}T\d{6}Z)-\d+-[0-9a-f]+\.note")
+LATE_S = 0.1  # the flash comes with the next picture, and that one may be late (ISSUE-104)
 
 
 @dataclass(frozen=True)
@@ -317,7 +318,8 @@ class _Session:
         tracker = make_tracker(eye, self._scale, self._fps, MAX_BLINK_MS)
         quality, guide, said = IrisQuality(), Guide(self._scale), ""
         flash = self._flash
-        flash_after = _random.uniform(PULSE_MIN_WAIT_S, self._request.seconds - AFTER_FLASH_S)
+        latest = self._request.seconds - AFTER_FLASH_S - LATE_S
+        flash_after = _random.uniform(PULSE_MIN_WAIT_S, latest)
         while self._light.lasting_s() > 0:
             frame = self._feed.next(newest=True)
             self._light.beat()

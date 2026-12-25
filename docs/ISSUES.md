@@ -20,6 +20,18 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-104 — `record-eye --flash` sometimes gave no flash, and the recording was lost
+- Date: 2026-12-25 · Sprint/Task: S15-P6 · Severity: medium · Status: fixed
+- Symptom: `test_one_flash_at_a_time_that_leaves_enough_light` failed once in a full laptop run ("there was no flash").
+- Root cause: the random time of the flash could lie at the very end of the allowed range. The flash comes with the next
+  picture, up to 33 ms later; then the light would not last long enough after it, so the program rightly left the flash
+  out. Calculated: about 2 to 5 % of the recordings, each one with infrared light for nothing.
+- Fix: the latest random time is 0.1 s earlier (`LATE_S`). No limit of the light changed. In `verify` the same case only
+  goes back to aiming (`app/live.py`), so nothing is lost there.
+- Regression test: `tests/replay/test_record_eye.py::test_there_is_a_flash_whatever_the_random_time_is` (fails without the
+  fix).
+- Evidence: synthetic. The command is still refused: infrared is not approved.
+
 ### ISSUE-103 — Six tests failed on the Pi because the gate was started as a background job
 - Date: 2026-12-25 · Sprint/Task: S15 part 1 gate · Severity: medium · Status: open (one failure not explained yet)
 - Symptom: gate on the Pi: 6 failed, 2033 passed in 27 min. Five of them send SIGINT to a program and wait for its end.
