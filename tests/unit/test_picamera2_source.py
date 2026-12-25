@@ -825,6 +825,36 @@ def test_a_signal_on_the_way_out_of_read_does_not_leave_the_camera_open(
     CameraLock(run / "camera.lock").acquire()
 
 
+def test_a_signal_during_the_close_after_a_failed_start_keeps_the_lock(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found by the review of ISSUE-105: a free lock always means a free camera."""
+    from iriskey.camera import ownership, picamera2_source
+    from iriskey.camera.ownership import CameraLock, owned_camera
+
+    run, procs = tmp_path / "run", tmp_path / "proc"
+    run.mkdir(mode=0o700)
+    procs.mkdir()
+
+    def interrupted(_camera: Any) -> bool:
+        raise KeyboardInterrupt  # the handler, while the camera is still closing
+
+    monkeypatch.setattr(picamera2_source, "_close_camera", interrupted)
+    monkeypatch.setattr(ownership, "_kept_locks", [])
+    source = Picamera2Source(
+        PROFILE, camera_factory=lambda: FakePicamera2(fail_on="start"), require_owner=True
+    )
+    with (
+        pytest.raises((CameraCloseError, KeyboardInterrupt)) as info,
+        owned_camera(source, lock=CameraLock(run / "camera.lock"), proc_root=procs),
+    ):
+        pytest.fail("the camera did not start")
+    assert info.type is CameraCloseError  # the caller must know that the camera is not free
+    (kept,) = ownership._kept_locks
+    assert kept.held
+    kept.release()
+
+
 def test_deferred_close_and_concurrent_stop_close_the_camera_once() -> None:
     fake = FakePicamera2(stall=True)
     source = _source(fake, poll_interval=0.01)

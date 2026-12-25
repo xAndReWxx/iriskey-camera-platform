@@ -791,7 +791,13 @@ def extra_no_process_kills(root: Path) -> Result:
 
 def failed_tests(stdout: str) -> str:
     """ ": name, name" of the tests that failed, or "" (names only: no values, no paths)."""
-    names = re.findall(r"^(?:FAILED|ERROR) (?:\S*[\\/])?([\w.]+(?:::[\w.\[\]-]+)*)", stdout, re.M)
+    names = []
+    for where, values in re.findall(
+        r"^(?:FAILED|ERROR) ([^\s\[]+)(\[.*?\](?= - |$))?", stdout, re.M
+    ):
+        path, *tests = where.split("::")
+        plain = values if re.fullmatch(r"\[[\w.-]+\]", values) else "[...]" if values else ""
+        names.append("::".join([re.split(r"[\\/]", path)[-1], *tests]) + plain)
     return ": " + ", ".join(names) if names else ""
 
 

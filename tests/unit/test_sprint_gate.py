@@ -569,6 +569,19 @@ def test_the_gate_names_the_tests_that_failed(
     assert result.detail.endswith(": test_a.py::test_x[line3-foreign], test_b.py")
 
 
+def test_values_of_a_test_never_hide_its_name() -> None:
+    text = (
+        "FAILED tests/unit/test_sinks.py::test_names[../x] - assert 1\n"
+        "FAILED tests/unit/test_p.py::Group::test_y[/etc/passwd]\n"
+        "FAILED tests\\unit\\test_q.py::test_z[a b-2] - OSError\n"
+        "ERROR tests/unit/test_r.py::test_k[line3-foreign] - x[1]\n"
+    )
+    assert gate.failed_tests(text) == (
+        ": test_sinks.py::test_names[...], test_p.py::Group::test_y[...], "
+        "test_q.py::test_z[...], test_r.py::test_k[line3-foreign]"
+    )
+
+
 def test_the_pi_never_runs_tests_at_the_same_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

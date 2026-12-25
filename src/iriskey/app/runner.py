@@ -308,7 +308,12 @@ class Runner:
             stopped_by_signal = exc
             code = EXIT_SIGINT if isinstance(exc, KeyboardInterrupt) else from_system_exit(exc)
         finally:
-            begin_cleanup()  # a signal now waits until the camera is closed
+            try:
+                begin_cleanup()  # a signal now waits until the camera is closed
+            except (KeyboardInterrupt, SystemExit) as exc:  # it came in the last moment before
+                stopped_by_signal = exc
+                code = EXIT_SIGINT if isinstance(exc, KeyboardInterrupt) else from_system_exit(exc)
+                begin_cleanup()
             try:
                 self._finish(manager)
             except Exception as exc:  # noqa: BLE001 - keep the first cause; always report

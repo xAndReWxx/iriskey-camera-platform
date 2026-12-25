@@ -291,7 +291,8 @@ class _Session:
         self, burst: Burst, note: _Note, stopped: BaseException | None
     ) -> BaseException | None:
         """Write the pictures to the end, also when somebody stops the program now (about 20 s
-        on the SD card). A second stop gives up. Returns the first reason to end."""
+        on the SD card, at most some minutes with a card that hangs). Only the first signal counts
+        (``owned_camera``): a second Ctrl+C does not end this. Returns the first reason to end."""
         while True:
             try:
                 self._finish(burst, note)

@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
@@ -251,10 +252,10 @@ def test_signal_stops_camera_releases_lock_and_restores_handlers(
     CameraLock(lock_path).acquire()
 
 
-def wait_and_be_stopped(signum: int) -> None:
+def wait_and_be_stopped(signum: int, lock: object = None) -> None:
     """A wait of the standard library that a signal interrupts at the one bad moment: just after
     the lock was given up. No simulation of the error: it comes from ``threading`` itself."""
-    condition = threading.Condition(threading.Lock())
+    condition = threading.Condition(lock)  # type: ignore[arg-type]  # None: an RLock, as in Future
     give_up = condition._release_save  # type: ignore[attr-defined]
 
     def give_up_and_be_stopped() -> object:
@@ -268,28 +269,39 @@ def wait_and_be_stopped(signum: int) -> None:
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("make_lock", [threading.RLock, threading.Lock])
 @pytest.mark.parametrize(
     ("signum", "expected"), [(signal.SIGTERM, SystemExit), (signal.SIGINT, KeyboardInterrupt)]
 )
 def test_a_stop_order_inside_a_lock_of_the_library_is_not_lost(
-    lock_path: Path, no_procs: Path, signum: int, expected: type[BaseException], wrapped: bool
+    lock_path: Path,
+    no_procs: Path,
+    signum: int,
+    expected: type[BaseException],
+    make_lock: Callable[[], object],
+    wrapped: bool,
 ) -> None:
     """ISSUE-105: "cannot release un-acquired lock" took its place, and the program ended with
     "capture failed" and exit code 1 instead of 143 (once in 131 stops on the Pi)."""
-    source = _source()
+    source, seen = _source(), []
     with (
         pytest.raises(expected) as info,
         owned_camera(source, lock=CameraLock(lock_path), proc_root=no_procs),
     ):
         try:
-            wait_and_be_stopped(signum)
+            wait_and_be_stopped(signum, make_lock())
         except RuntimeError as exc:
-            assert "un-acquired" in str(exc)  # this is what the program saw
+            seen.append(str(exc))  # what the program saw instead of the stop order
             if wrapped:  # as Picamera2Source.read() does
                 raise SourceFailedError(f"capture failed: {exc}") from exc
             raise
     if expected is SystemExit:
         assert info.value.code == 128 + signum
+    texts = {
+        threading.RLock: "cannot release un-acquired lock",
+        threading.Lock: "release unlocked lock",
+    }
+    assert seen == [texts[make_lock]]
     assert not source.is_running
     CameraLock(lock_path).acquire()
 
@@ -337,6 +349,23 @@ def test_stop_orders_at_any_moment_end_as_stop_orders_and_keep_no_lock(
         signal.signal(signal.SIGTERM, before)
     assert ends.pop("lock kept") == 0 and set(ends) == {"stopped"}
     assert ends["stopped"] > 300  # enough to meet the old faults many times
+
+
+def test_an_error_that_comes_after_a_stop_order_is_not_hidden(
+    lock_path: Path, no_procs: Path
+) -> None:
+    """Found by the review of ISSUE-105: "the lamp did not go off" became a normal stop."""
+    for broken_lock in (False, True):
+        with (
+            pytest.raises(LookupError, match="the lamp"),
+            owned_camera(_source(), lock=CameraLock(lock_path), proc_root=no_procs),
+        ):
+            try:
+                if broken_lock:
+                    wait_and_be_stopped(signal.SIGTERM)
+                signal.raise_signal(signal.SIGTERM)
+            finally:
+                raise LookupError("the lamp")  # noqa: B012 - as a failed light.off() does
 
 
 def test_an_error_without_a_stop_order_stays_what_it_is(lock_path: Path, no_procs: Path) -> None:

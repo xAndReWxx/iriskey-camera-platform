@@ -190,31 +190,38 @@ def _signal_exit(signum: int) -> BaseException:
     return order
 
 
+def _is_lock_error(exc: BaseException) -> bool:
+    """The two texts of ``threading`` for giving back a lock that is not held."""
+    text = str(exc)
+    return type(exc) is RuntimeError and ("un-acquired lock" in text or "unlocked lock" in text)
+
+
 def stop_order_behind(exc: BaseException) -> BaseException | None:
-    """The stop order (a signal) that another error has covered, as a new exception, or None.
+    """The stop order (a signal) that a broken lock has covered, as a new exception, or None.
 
     The handler raises in the main thread wherever it is. If that is inside a lock of the
     standard library, just after the lock was given up, the ``with`` around it fails with
     ``RuntimeError: cannot release un-acquired lock``, and that error takes the place of the
     order (seen on the Pi in ``Future.result``, ISSUE-105). Python keeps the order as the
-    context of the new error, also when somebody wraps it again."""
-    todo: list[BaseException | None] = [exc]
-    seen: set[int] = set()
-    while todo:
-        error = todo.pop()
-        if error is None or id(error) in seen:
-            continue
-        seen.add(id(error))
-        signum = getattr(error, "iriskey_signal", None)
-        if signum is not None:
-            return _signal_exit(signum)
-        todo += [error.__cause__, error.__context__]
+    context of the new error, also when somebody wraps it again.
+
+    Only this error counts, alone or as the declared cause of another one (``raise ... from``).
+    An error that came up later, while the program was ending, is news of its own and must stay
+    what it is, above all a lamp that does not go off (``LightFault``)."""
+    error: BaseException | None = exc
+    for _ in range(20):  # no chain is this long; a ring must not hold the program
+        if error is None:
+            return None
+        if _is_lock_error(error):
+            signum = getattr(error.__context__, "iriskey_signal", None)
+            return None if signum is None else _signal_exit(signum)
+        error = error.__cause__
     return None
 
 
 @contextlib.contextmanager
 def keep_stop_order() -> Iterator[None]:
-    """A signal that arrives in the block ends it as a signal, never as another error. Put it
+    """A signal that breaks a lock in the block ends it as a signal, never as that error. Put it
     inside every ``except Exception`` that would take the error for a fault of the camera."""
     try:
         yield

@@ -635,6 +635,34 @@ def test_a_stop_order_inside_a_lock_is_no_camera_error(
     assert events[-1]["exit_code"] == 143
 
 
+def test_a_signal_just_before_the_cleanup_does_not_lose_the_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found by the review of ISSUE-105: the signal skipped the step that closes the files."""
+    import signal
+
+    from iriskey.app import runner as runner_module
+
+    real, calls = runner_module.begin_cleanup, []
+
+    def stopped_in_its_first_line() -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            signal.raise_signal(signal.SIGTERM)
+        real()
+
+    monkeypatch.setattr(runner_module, "begin_cleanup", stopped_in_its_first_line)
+    out = io.StringIO()
+    root = tmp_path / "d"
+    root.mkdir(mode=0o700)
+    with pytest.raises(SystemExit) as info:
+        _runner(tmp_path, out, _synthetic, root).run(RunRequest(seconds=0.5, burst_seconds=0.3))
+    assert info.value.code == 143
+    names = [e["event"] for e in _events(out)]
+    assert "burst_written" in names and names[-1] == "camera_stopped"
+    assert not list(root.rglob("*.partial"))
+
+
 def test_a_signal_during_cleanup_waits_for_the_camera_close(tmp_path: Path) -> None:
     import signal
 

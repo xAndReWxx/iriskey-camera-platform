@@ -36,6 +36,11 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Fix (`camera/ownership.py`, `camera/picamera2_source.py`): a signal that arrives while a lock is taken is raised 0.5 ms
   later (POSIX alarm clock, at most 0.1 s); a stop order behind another error always wins (`keep_stop_order`, also in
   `app/runner.py`); `owned_camera()` tells the source that the reader has left; the handlers are set inside the `try`.
+- Found by the review of the first fix, and fixed too: the first version also hid other errors behind a stop order, above
+  all "the infrared lamp did not go off" (exit code 143 instead of 1); now only a broken lock counts. Two older gaps: a
+  signal in the first line of `begin_cleanup()` skipped the step that closes the files, and a signal while the camera
+  closed after a failed start left the lock free. Known and left: a gate started with `nohup` in a terminal reports a
+  false FAIL if the connection drops (never a false PASS).
 - Measured on the Pi without the camera, SIGTERM from a second program at random moments: old code 20 545 stops, 207 lost
   and 491 with a lock left behind; new code 23 142 stops, none lost and no lock left. On the real camera the old code
   lost 1 of 131.
@@ -131,7 +136,7 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 ### ISSUE-096 — Ctrl+C while a recording was being written lost it
 - Date: 2026-12-23 · Sprint/Task: S15-P6 (code review) · Severity: medium · Status: fixed
 - Root cause: only the part with light was protected. Writing 4 s takes about 20 s on the SD card (calculated); a stop in that time left a `.partial` folder.
-- Fix: the light goes off at once, the program says "Wait" and writes to the end. A second Ctrl+C gives up.
+- Fix: the light goes off at once, the program says "Wait" and writes to the end. A second Ctrl+C changes nothing: `owned_camera()` lets only the first signal through (corrected 2026-12-25; the text said that a second one gives up).
 - Regression test: `tests/replay/test_record_eye.py::test_a_stop_while_the_card_is_written_waits_for_the_recording`
 - Evidence: synthetic
 

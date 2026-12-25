@@ -370,9 +370,10 @@ class Picamera2Source(CameraSource):
         except Exception as exc:
             error = _open_error(exc, step)
             if camera is not None:
-                if not _close_camera(camera):
-                    with self._cond:
-                        self._close_failed = True
+                self._close_failed = True  # until it is confirmed: a signal may end this wait
+                if _close_camera(camera):
+                    self._close_failed = False
+                else:
                     error = CameraCloseError(f"{error}; and the camera did not close")
                 camera = None
         except BaseException:

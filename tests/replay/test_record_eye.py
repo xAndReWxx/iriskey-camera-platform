@@ -11,6 +11,7 @@ import io
 import json
 import os
 import shutil
+import signal
 import stat
 import time
 from collections.abc import Callable
@@ -465,6 +466,35 @@ def test_a_lamp_that_does_not_obey_ends_the_program(place: Place) -> None:
     assert FAULT_WORDS in place.words and "This recording is good." not in place.words
     assert [on for _pin, on, _ in place.gpio.log].count(True) == 1  # no second light
     assert place.day.left_s() == 0.0
+
+
+def test_a_lamp_that_does_not_obey_is_said_also_when_somebody_stops_the_program(
+    place: Place, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Found by the review of ISSUE-105: Ctrl+C, then the lamp does not go off. That is a fault
+    (exit code 1), not a normal stop."""
+    write, real, stopped = place.gpio.write, record_eye.BusFeed.next, []
+
+    def sticks(pin: int, level: bool) -> None:
+        if pin == LAMP and not level:
+            raise OSError("fake: the pin does not obey")
+        write(pin, level)
+
+    def stop_in_the_light(self, *, newest: bool = False):  # type: ignore[no-untyped-def]
+        if not stopped and place.gpio.levels.get(LAMP):
+            stopped.append(1)
+            signal.raise_signal(signal.SIGINT)
+        return real(self, newest=newest)
+
+    place.gpio.write = sticks  # type: ignore[method-assign]
+    monkeypatch.setattr(record_eye.BusFeed, "next", stop_in_the_light)
+    try:
+        code = place.recorder().record(place.request())
+    except KeyboardInterrupt:
+        pytest.fail("the fault of the lamp became a normal stop")
+    assert code == EXIT_INTERNAL
+    assert stopped == [1] and FAULT_WORDS in place.words
+    assert '"internal_error"' in place.out.getvalue()
 
 
 def test_a_lamp_that_cannot_be_switched_on_ends_it_too(place: Place) -> None:
