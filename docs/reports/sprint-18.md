@@ -81,5 +81,8 @@ Evidence so far: **synthetic**. The user asked for an alarm that can be heard, a
   makes no signed event; `verify` is unchanged.
 - Drawn eyes, from the picture to the siren: right eye: nothing; left eye: siren; right eye that looks right: siren; right eye
   that looks left: nothing. The screen shows the same words at the same moment.
+- **Replay** (4 short recordings of 2026-12-24, one eye that looks into the camera): 0 of 157 pictures with a pupil counted as
+  a look to the side. They last less than 2 s each, so they say nothing about a whole attempt.
+- **Physical** (no camera): a test message went from the Pi through the SSH tunnel to the receiver on the laptop.
 - A code review found 28 points (some of them twice) before the first use. The important ones: ISSUE-113 (the siren could stay silent) and ISSUE-114
   (a look could be missed, or seen where there was none).
