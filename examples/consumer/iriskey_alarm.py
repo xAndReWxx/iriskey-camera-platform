@@ -25,7 +25,8 @@ ever: they are moved to ``<queue_file>.unreadable``, and the receiver gets "trou
      "alarm_key_file": "alarm.key",      shared with the receiver ("make-key" makes one)
      "receiver": "192.0.2.10:8765",
      "alarm_eye": "left",                right, left or none
-     "alarm_look": "right",              looking there after the match: right, left or none
+     "alarm_look": "right, up",          looking there after the match: right, left, up (one or more
+                                         of them, with commas) or none
      "queue_file": "alarm.queue",
      "log_file": "alarm.log"}
 
@@ -58,8 +59,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-RIGHT, LEFT, NONE = "right", "left", "none"
-WORDS = (NONE, RIGHT, LEFT)
+RIGHT, LEFT, UP, NONE = "right", "left", "up", "none"
+WORDS = (NONE, RIGHT, LEFT)  # which eye it was
+LOOKS = (*WORDS, UP)  # where it looked
 NOTHING, ALARM, TROUBLE, TEST = "nothing", "alarm", "trouble", "test"
 KINDS = (NOTHING, ALARM, TROUBLE, TEST)
 MAGIC = b"IKA1"
@@ -137,7 +139,7 @@ class Settings:
     alarm_key: bytes
     receiver: tuple[str, int]
     alarm_eye: str
-    alarm_look: str
+    alarm_look: frozenset[str]
     queue_file: Path
     log_file: Path
 
@@ -156,9 +158,12 @@ def load_settings(path: Path) -> Settings:
         raise AlarmError(f"the alarm settings need exactly these names: {sorted(SETTINGS)}")
     if not all(isinstance(value, str) and value for value in data.values()):
         raise AlarmError("every alarm setting is a text")
-    if data["alarm_eye"] not in WORDS or data["alarm_look"] not in WORDS:
-        raise AlarmError(f"alarm_eye and alarm_look must be one of {WORDS}")
-    if data["alarm_eye"] == data["alarm_look"] == NONE:
+    looks = frozenset(word.strip() for word in data["alarm_look"].split(","))
+    if data["alarm_eye"] not in WORDS:
+        raise AlarmError(f"alarm_eye must be one of {WORDS}")
+    if not looks <= {*LOOKS} or (NONE in looks and len(looks) > 1):
+        raise AlarmError(f"alarm_look must be one of {LOOKS}, or some of them with commas")
+    if data["alarm_eye"] == NONE and looks == {NONE}:
         raise AlarmError("nothing would ever raise the alarm")
     host, _, port = data["receiver"].rpartition(":")
     host = host.strip("[]")
@@ -174,7 +179,7 @@ def load_settings(path: Path) -> Settings:
         load_key(folder / data["alarm_key_file"]),
         (host, int(port)),
         data["alarm_eye"],
-        data["alarm_look"],
+        looks,
         folder / data["queue_file"],
         folder / data["log_file"],
     )
@@ -192,7 +197,7 @@ def read_eye(key: bytes, record: Mapping[str, object]) -> tuple[str, str] | None
     names = (str(record.get("event_id")), str(payload.get("attempt_id")))
     found = None
     for eye in WORDS:
-        for look in WORDS:
+        for look in LOOKS:
             text = "\0".join(("iriskey.eye/v1", *names, f"{eye:<5}/{look:<5}"))
             wanted = hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
             if hmac.compare_digest(wanted.encode(), code.encode("utf-8", "replace")):
@@ -210,7 +215,7 @@ def judge(settings: Settings, record: Mapping[str, object] | None, matched: bool
     eye, look = seen
     raised = (
         eye != NONE and eye == settings.alarm_eye,
-        look != NONE and look == settings.alarm_look,
+        look != NONE and look in settings.alarm_look,
     )
     if any(raised):
         return ALARM

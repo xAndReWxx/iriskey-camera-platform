@@ -105,7 +105,7 @@ class FlowOutcome:
 def place_of(pupil: PupilResult | None) -> PupilPlace | None:
     if pupil is None:
         return None
-    return PupilPlace(pupil.cx, pupil.cy, pupil.major, pupil.minor, pupil.angle)
+    return PupilPlace(pupil.cx, pupil.cy, pupil.major, pupil.minor, pupil.angle, pupil.top_coverage)
 
 
 def circle_of(pupil: PupilResult) -> Circle:

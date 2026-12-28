@@ -9,6 +9,7 @@ match, raises the alarm. The door shows the same for the first three; only the r
     python scripts/screen_demo.py --case right       # MATCH, marked DEMO; receiver: nothing
     python scripts/screen_demo.py --case left        # MATCH, marked DEMO; receiver: ALARM
     python scripts/screen_demo.py --case look        # MATCH, marked DEMO; receiver: ALARM
+    python scripts/screen_demo.py --case up          # the same
     python scripts/screen_demo.py --case other       # NO MATCH: another eye
     python scripts/screen_demo.py --case print       # NO DECISION: the pupil does not react
     python scripts/screen_demo.py --case right --real   # NO DECISION: --demo was not given
@@ -50,7 +51,8 @@ SAVE_S, CASE_S, LOOK_S = 3.4, 6.5, 9.6  # seconds of a recording; 40 MB each
 CASES = {
     "right": Scene(),
     "left": Scene(person=LEFT_EYE),
-    "look": Scene(),
+    "look": Scene(look=30.0),
+    "up": Scene(up=30.0),
     "other": Scene(person=8),
     "print": Scene(reflex=False),
 }
@@ -88,12 +90,11 @@ def prepare(folder: Path) -> Path:
     return path
 
 
-def look_right(t: float) -> Scene:
-    return Scene(look=30.0 if t > 7.0 else 0.0)  # after the measurement of the reflex
-
-
 def record(folder: Path, name: str, scene: Scene, seconds: float) -> None:
-    eye = LiveEye(look_right if name == "look" else only(**vars(scene)), seconds=seconds)
+    script = only(**vars(scene))
+    if scene.look or scene.up:  # after the measurement of the reflex
+        script = lambda t: scene if t > 7.0 else Scene()  # noqa: E731
+    eye = LiveEye(script, seconds=seconds)
     eye.onset = ONSET_NS
     key = DataKey.load(folder / "keys" / "data.key")
     with ReplayWriter(folder / name, width=W, height=H, fps=30.0, key=key) as writer:
@@ -119,7 +120,7 @@ def alarm_settings(folder: Path) -> tuple[Path, Receiver, list[str]]:
         "alarm_key_file": "alarm.key",
         "receiver": f"127.0.0.1:{receiver.server_address[1]}",
         "alarm_eye": "left",
-        "alarm_look": "right",
+        "alarm_look": "right, up",
         "queue_file": "alarm.queue",
         "log_file": "alarm.log",
     }
@@ -149,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             if enrol.returncode != 0:
                 return enrol.returncode
-        record(folder, args.case, CASES[args.case], LOOK_S if args.case == "look" else CASE_S)
+        looks = args.case in ("look", "up")
+        record(folder, args.case, CASES[args.case], LOOK_S if looks else CASE_S)
         settings, receiver, got = alarm_settings(folder)
         verify = command(
             folder, "verify", args.case, "--onset-ns", str(ONSET_NS), "--demo", "--attempt-id"

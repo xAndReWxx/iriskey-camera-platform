@@ -18,6 +18,7 @@ pytest.importorskip("cv2")
 from fixtures.live_eye import LiveEyeCamera, Scene  # noqa: E402
 from iriskey.app.config import parse_config  # noqa: E402
 from iriskey.app.exit_codes import EXIT_OK  # noqa: E402
+from iriskey.app.live import ANSWER_S  # noqa: E402
 from iriskey.app.runner import UsageError  # noqa: E402
 from iriskey.camera.ownership import CameraLock  # noqa: E402
 from iriskey.core.events import EventWriter  # noqa: E402
@@ -25,6 +26,7 @@ from iriskey.core.sealed import DataKey  # noqa: E402
 from iriskey.core.secret_file import create_secret_file  # noqa: E402
 from iriskey.sinks.datadir import DataDir  # noqa: E402
 from iriskey.sinks.templates import TemplateStore  # noqa: E402
+from iriskey.vision.gaze import WATCH_S  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "examples" / "consumer")]
@@ -76,7 +78,7 @@ class Door:
             "alarm_key_file": "alarm.key",
             "receiver": f"127.0.0.1:{port}",
             "alarm_eye": "left",
-            "alarm_look": "right",
+            "alarm_look": "right, up",
             "queue_file": "alarm.queue",
             "log_file": "alarm.log",
         }
@@ -131,12 +133,12 @@ def door(tmp_path_factory: pytest.TempPathFactory) -> Door:
     return door
 
 
-def _after_wait(person: int, told: list[float], look: float) -> Script:
+def _after_wait(person: int, told: list[float], look: float, up: float = 0.0) -> Script:
     """The eye turns 0.3 s after "Nearly done", like a person who waited for these words."""
 
     def script(_t: float) -> Scene:
         turned = bool(told) and time.monotonic() - told[0] > 0.3
-        return Scene(person=person, look=look if turned else 0.0)
+        return Scene(person=person, look=look, up=up) if turned else Scene(person=person)
 
     return script
 
@@ -180,21 +182,27 @@ def _spy(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
 
 
 @pytest.mark.parametrize(
-    ("person", "look", "message"),
+    ("person", "turn", "look", "message"),
     [
-        (RIGHT_EYE, 0.0, "nothing"),
-        (LEFT_EYE, 0.0, "alarm"),
-        (RIGHT_EYE, 30.0, "alarm"),
-        (RIGHT_EYE, -30.0, "nothing"),  # the other side
+        (RIGHT_EYE, (0.0, 0.0), "none", "nothing"),
+        (LEFT_EYE, (0.0, 0.0), "none", "alarm"),
+        (RIGHT_EYE, (30.0, 0.0), "right", "alarm"),
+        (RIGHT_EYE, (0.0, 30.0), "up", "alarm"),
+        (RIGHT_EYE, (-30.0, 0.0), "left", "nothing"),  # the other side
     ],
 )
 def test_what_makes_the_siren_sound(
-    door: Door, person: int, look: float, message: str, monkeypatch: pytest.MonkeyPatch
+    door: Door,
+    person: int,
+    turn: tuple[float, float],
+    look: str,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     told, picture = _spy(monkeypatch)
     numbers: list[dict[str, object]] = []
     lines, got, rang = door.visit(
-        _after_wait(person, told, look), numbers=numbers.append, token="t" * 16
+        _after_wait(person, told, *turn), numbers=numbers.append, token="t" * 16
     )
     assert got == [message] and rang == (message == "alarm")
     # the screen: no other word after "Nearly done", and the answer at the same moment
@@ -202,7 +210,8 @@ def test_what_makes_the_siren_sound(
     assert words[0] == {"state": "started"}
     assert words[words.index({"state": "wait"}) :] == [{"state": "wait"}, {"state": "match"}]
     watched = [row[1] for row in numbers[0]["rows"] if row[0] == "watch"]  # ms, frames' clock
-    assert 4999 <= picture["match"] - watched[0] < 5100  # the rows are whole milliseconds
+    answer = 1000 * (WATCH_S + ANSWER_S)
+    assert answer - 1 <= picture["match"] - watched[0] < answer + 100  # rows: whole milliseconds
     # and the live picture is grey from "Nearly done" on
     covered = picture["covered"]
     assert covered[0] is False and covered[-1] is True and covered.count(True) == 1
@@ -211,7 +220,7 @@ def test_what_makes_the_siren_sound(
     assert "verify_result" not in text and "alarm" not in text and ME not in text
     # and what was seen can be judged again from the numbers
     assert numbers[0]["eye"] == ("left" if person == LEFT_EYE else "right")
-    assert numbers[0]["look"] == {0.0: "none", 30.0: "right", -30.0: "left"}[look]
+    assert numbers[0]["look"] == look
     again = tool.GazeWatch(numbers[0]["px_per_mm"], 2.0)
     for part, ms, *place in numbers[0]["rows"]:
         where = tool.PupilPlace(*place) if place else None

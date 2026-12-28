@@ -11,6 +11,7 @@ import io
 import json
 import random
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ from iriskey.app.live import IterFeed, LiveSession  # noqa: E402
 from iriskey.app.tries import TryLimit  # noqa: E402
 from iriskey.app.verify_flow import VerifyFlow, emit_outcome  # noqa: E402
 from iriskey.core.events import EventWriter  # noqa: E402
-from iriskey.core.eyes import LEFT, NONE, RIGHT, WORDS, Hidden  # noqa: E402
+from iriskey.core.eyes import LEFT, LOOKS, NONE, RIGHT, UP, WORDS, Hidden  # noqa: E402
 from iriskey.core.frame import Frame  # noqa: E402
 from iriskey.core.sealed import DataKey  # noqa: E402
 from iriskey.gpio.fake import FakeGpio  # noqa: E402
@@ -54,7 +55,7 @@ class Run:
         def script(t: float) -> Scene:
             since = -1.0 if eye.onset is None else t - (eye.onset - 7_000_000_000) / 1e9
             scene = look(since - AFTER_FLASH_S) if look and since > AFTER_FLASH_S else Scene()
-            return Scene(person=person, look=scene.look, dx=scene.dx) if scene.person else scene
+            return replace(scene, person=person) if scene.person else scene
 
         eye = LiveEye(script)
         self.out = io.StringIO()
@@ -87,7 +88,7 @@ class Run:
         record = self.records[-1]
         assert record["event_type"] == "verify_result"
         for eye in WORDS:
-            for look in WORDS:
+            for look in LOOKS:
                 hidden = Hidden(EYE_KEY, ATTEMPT, eye, look)
                 if hidden.code(record["event_id"]) == record["payload"]["eye"]:
                     return eye, look
@@ -130,8 +131,10 @@ def _enrol(store: TemplateStore, person: int, eye: str):  # type: ignore[no-unty
     return session.enrol(store, eye)
 
 
-def _aside(degrees: float, start: float = 0.4, seconds: float = 9.0) -> Callable[[float], Scene]:
-    return lambda t: Scene(look=degrees if start < t < start + seconds else 0.0)
+def _aside(
+    degrees: float, start: float = 0.4, seconds: float = 9.0, up: float = 0.0
+) -> Callable[[float], Scene]:
+    return lambda t: Scene(look=degrees, up=up) if start < t < start + seconds else Scene()
 
 
 @pytest.fixture(scope="module")
@@ -143,6 +146,7 @@ def runs(store: TemplateStore, tmp_path_factory: pytest.TempPathFactory) -> dict
         "right looks right": (PERSON[RIGHT], _aside(30)),
         "left looks right": (PERSON[LEFT], _aside(30)),
         "right looks left": (PERSON[RIGHT], _aside(-30)),
+        "right looks up": (PERSON[RIGHT], _aside(0, up=30)),
         "a short look": (PERSON[RIGHT], _aside(30, seconds=1.2)),
         "the head moves": (PERSON[RIGHT], lambda t: Scene(dx=-70.0)),
         "goes away": (PERSON[RIGHT], lambda t: Scene(person=None)),
@@ -160,6 +164,7 @@ def runs(store: TemplateStore, tmp_path_factory: pytest.TempPathFactory) -> dict
         ("right looks right", "match", (RIGHT, RIGHT)),
         ("left looks right", "match", (LEFT, RIGHT)),
         ("right looks left", "match", (RIGHT, LEFT)),
+        ("right looks up", "match", (RIGHT, UP)),
         ("a short look", "match", (RIGHT, NONE)),
         ("the head moves", "match", (RIGHT, NONE)),
         ("goes away", "match", (RIGHT, NONE)),
@@ -178,7 +183,8 @@ def test_the_door_program_can_read_it(
 
 def test_nobody_else_can_see_or_time_it(runs: dict[str, Run]) -> None:
     first = runs["right"].visible
-    for name in ("left", "right looks right", "left looks right", "right looks left", "goes away"):
+    looks = ("right looks right", "left looks right", "right looks left", "right looks up")
+    for name in ("left", *looks, "goes away"):
         assert runs[name].visible == first, name
     assert runs["stranger looks right"].visible == runs["stranger"].visible
     assert runs["stranger"].answer_after_ns == runs["right"].answer_after_ns
@@ -267,15 +273,14 @@ def _moments(  # type: ignore[no-untyped-def]
         rng=random.Random(3),  # noqa: S311 - a test
         light=light,
     )
-    update = session._tracker.update
+    for tracker in (session._tracker, session._side_tracker):  # the second one: while it watches
 
-    def slow(*args):  # type: ignore[no-untyped-def]
-        result = update(*args)
-        found = session._tracker.last_pupil is not None
-        clock.now += clock.FOUND_NS if found else clock.MISSED_NS
-        return result
+        def slow(*args, tracker=tracker, update=tracker.update):  # type: ignore[no-untyped-def]
+            result = update(*args)
+            clock.now += clock.MISSED_NS if tracker.last_pupil is None else clock.FOUND_NS
+            return result
 
-    session._tracker.update = slow  # type: ignore[method-assign]
+        tracker.update = slow  # type: ignore[method-assign]
     tries = TryLimit(folder / "tries.json", 5, 600.0)
     try:
         out = session.verify(Gallery([store]), "s001", LIMIT, CAL, eye.flash, tries)

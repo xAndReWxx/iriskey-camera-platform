@@ -1,6 +1,6 @@
-"""Which eye was it, and where did it look? Names, rule and hidden code (Sprint 18, A41).
+"""Which eye was it, and where did it look? Names, rule and hidden code (Sprint 18, A41, A42).
 
-One of the two eyes, or a look to one side after the match, can mean "send a silent alarm". So
+One of the two eyes, or a look to one side or up after the match, can mean "send a silent alarm". So
 **nobody who sees an event, a log or the network may read which one it was**. The platform does not
 know either what raises an alarm: that is a private setting of the door program (D5).
 
@@ -23,9 +23,10 @@ import hashlib
 import hmac
 import math
 
-RIGHT, LEFT, NONE = "right", "left", "none"
+RIGHT, LEFT, UP, NONE = "right", "left", "up", "none"
 EYES = (RIGHT, LEFT)  # of the person, not of the picture
-WORDS = (NONE, RIGHT, LEFT)  # both parts of the hidden value
+WORDS = (NONE, *EYES)  # first part of the hidden value: the eye
+LOOKS = (*WORDS, UP)  # second part: where it looked
 UNCLEAR = "unclear"
 EYE_MARGIN = 0.05  # normalised HD: the two saved eyes must differ by at least this much
 LABEL = b"iriskey.eye/v1"
@@ -41,8 +42,8 @@ class Hidden:
     def __init__(self, key: bytes, attempt_id: str, eye: str, look: str) -> None:
         if not isinstance(key, bytes) or len(key) < KEY_BYTES:
             raise ValueError(f"the eye key must be at least {KEY_BYTES} bytes")
-        if eye not in WORDS or look not in WORDS:
-            raise ValueError(f"the eye and the look must be one of {WORDS}")  # never the value
+        if eye not in WORDS or look not in LOOKS:  # the message never shows the value
+            raise ValueError(f"the eye must be one of {WORDS}, the look one of {LOOKS}")
         self._key = key
         self._attempt_id = attempt_id.encode()
         self._value = f"{eye:<{_WIDTH}}/{look:<{_WIDTH}}".encode()

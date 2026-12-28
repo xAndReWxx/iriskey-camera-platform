@@ -19,13 +19,14 @@ eye was right for ``READY_S``. **Wait:** from here every frame counts. The flash
 and only when the last half second is complete. An eye that is lost goes back to aiming.
 The whole aiming time is limited.
 
-**After the measurement (S18-T6, A41)** the eye is watched for 4 s more, after every attempt with a
-flash: did it look to one side? Nobody may see that something happened there. So everybody hears
-the same words, the guide says nothing while it watches, and everything comes at a **fixed moment**
-of the frames' clock: the end of the measurement ``MEASURED_S`` after its last frame, "done" and the
-end of the light ``DONE_S``, the answer ``ANSWER_S`` after the watching. Without that, the longer
-search for an eye that looks away would give it away. (Known limit: at 60 fps the program can fall
-behind by more than ``MEASURED_S`` during the measurement, ISSUE-109.)
+**After the measurement (S18-T6, A41, A42)** the eye is watched for 4.5 s more, after every attempt
+with a flash: did it look to one side, or up? Nobody may see that something happened there. So
+everybody hears the same words, the guide says nothing while it watches, and everything comes at a
+**fixed moment** of the frames' clock: the end of the measurement ``MEASURED_S`` after its last
+frame, "done" and the end of the light ``DONE_S``, the answer ``ANSWER_S`` after the watching.
+Without that, the longer search for an eye that looks away would give it away. (Known
+limit: at 60 fps the program can fall behind by more than ``MEASURED_S`` during the measurement,
+ISSUE-109.)
 
 A **random flash time** makes a video that simply runs useless, unless its reflex falls at the
 right moment by luck: about the width of the accepted latency range divided by the waiting
@@ -184,7 +185,7 @@ class LiveSession:
         light: Light | None = None,
         meter: LightMeter | None = None,
         rng: random.Random | None = None,
-        look_hold_s: float = 2.0,
+        look_hold_s: float = 1.8,
     ) -> None:
         """``settings``: the ``eye`` module's settings (detector). ``settled``: the frame
         has the exposure that was asked for. ``light``: None = the light of the room.

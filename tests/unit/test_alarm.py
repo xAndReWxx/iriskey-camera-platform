@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from iriskey.core.events import EventWriter
-from iriskey.core.eyes import LEFT, NONE, RIGHT, WORDS, Hidden
+from iriskey.core.eyes import LEFT, LOOKS, NONE, RIGHT, UP, WORDS, Hidden
 
 ROOT = Path(__file__).resolve().parents[2]
 FOLDER = ROOT / "examples" / "consumer"
@@ -101,7 +101,7 @@ def post():  # type: ignore[no-untyped-def]
 
 
 @pytest.mark.parametrize("eye", WORDS)
-@pytest.mark.parametrize("look", WORDS)
+@pytest.mark.parametrize("look", LOOKS)
 def test_the_door_program_reads_what_the_platform_hid(eye: str, look: str) -> None:
     record = _record(eye, look)
     assert alarm.read_eye(EYE_KEY, record) == (eye, look)
@@ -140,6 +140,16 @@ def test_a_setting_of_none_never_raises_it(tmp_path: Path) -> None:
     assert alarm.judge(only_look, _record(LEFT, RIGHT), True) == "alarm"
     assert alarm.judge(only_look, _record(NONE, RIGHT), True) == "alarm"
     assert alarm.judge(only_look, _record(NONE, NONE), True) == "nothing"  # no eye is needed
+
+
+def test_more_than_one_look_can_raise_it(tmp_path: Path) -> None:
+    both = alarm.load_settings(_settings_file(tmp_path, alarm_look="right, up"))
+    sent = {look: alarm.judge(both, _record(RIGHT, look), True) for look in LOOKS}
+    assert sent == {NONE: "nothing", RIGHT: "alarm", LEFT: "nothing", UP: "alarm"}
+    assert alarm.judge(both, _record(RIGHT, UP), False) == "nothing"  # only after a match
+    only_up = alarm.load_settings(_settings_file(tmp_path, alarm_look="up"))
+    assert alarm.judge(only_up, _record(RIGHT, RIGHT), True) == "nothing"
+    assert alarm.judge(only_up, _record(RIGHT, UP), True) == "alarm"
 
 
 def test_a_wrong_key_is_trouble_and_not_silence(tmp_path: Path) -> None:
@@ -595,6 +605,10 @@ def test_the_window_treats_every_match_the_same(tmp_path: Path) -> None:
     [
         {"alarm_eye": "both"},
         {"alarm_eye": "none", "alarm_look": "none"},
+        {"alarm_eye": "up"},
+        {"alarm_look": "down"},
+        {"alarm_look": "right, "},
+        {"alarm_look": "up, none"},
         {"receiver": "somewhere"},
         {"receiver": "127.0.0.1:0"},
         {"receiver": ":8765"},

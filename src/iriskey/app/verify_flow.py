@@ -63,7 +63,7 @@ class VerifyFlow:
         scale: Scale,
         fps: float,
         settings: Mapping[str, object] | None = None,
-        look_hold_s: float = 2.0,
+        look_hold_s: float = 1.8,
     ) -> None:
         """``settings``: the ``eye`` module's settings (detector, eye region). ``look_hold_s``: how
         long the eye must look to one side after the measurement (A41)."""

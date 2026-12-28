@@ -73,7 +73,9 @@ MIN_COVERAGE = 0.35  # fewer accepted rays: not a pupil (e.g. an iris strip unde
 MIN_AXIS_RATIO = 0.45  # minor / major: a pupil is close to round at the rig's angles
 STRETCHED = 0.80  # flatter than this, lashes or a lid may have pulled the ellipse ...
 FULL_COVERAGE = 0.92  # ... unless nearly every ray agrees (an eye that looks sideways)
-TURNED_SHAPES = (1.0, 0.9, 0.8, 0.7, 0.6, 0.5)  # width / height of a pupil that turns to the side
+# ``turned``: width / height of a pupil that turns to the side or up, the roundest first
+TURNED_SHAPES = (1.0, 0.9, 1 / 0.9, 0.8, 1 / 0.8, 0.7, 1 / 0.7, 0.6, 1 / 0.6, 0.5)
+MORE_RAYS = 1.05  # a flatter shape needs this many times the rays of a rounder one
 VOTE_TOLERANCE = 0.06  # x radius: rays that agree with a circle
 FIT_ROUNDS = 3
 
@@ -129,6 +131,7 @@ class PupilResult:
     coverage: float  # share of rays with an accepted edge point
     contrast: float  # outside level - pupil level (grey levels)
     edge_blur_px: float  # Gaussian sigma of the pupil edge (optics + motion), px
+    top_coverage: float = 1.0  # the same share, only of the top third of the edge (the lid)
 
     @property
     def diameter(self) -> float:
@@ -148,8 +151,8 @@ class PupilDetector:
         turned: bool = False,
     ) -> None:
         """``check_iris``: False only to compare with the detector before Sprint 14.
-        ``turned``: only while somebody may look to the side (``vision.gaze``). The pupil is then a
-        flat, upright ellipse, and a lash over its edge must not make a circle of it (ISSUE-115).
+        ``turned``: only while somebody may look to the side or up (``vision.gaze``). The pupil is
+        then a flat ellipse, and a lash over its edge must not make a circle of it (ISSUE-115).
         ``min_contrast`` (grey levels) and ``min_relative_contrast`` (share of the
         surround level): how much darker than its surround a pupil must be. ``roi`` =
         (x0, y0, x1, y1) in frame pixels: the configured eye region searched when no
@@ -173,6 +176,7 @@ class PupilDetector:
         angles = np.linspace(0, 2 * np.pi, RAYS, endpoint=False)
         self._cos = np.cos(angles).astype(np.float32)
         self._sin = np.sin(angles).astype(np.float32)
+        self._top = self._sin < -0.5  # up is negative: 60 degrees to each side of the top
         scales, d = [], self.min_d
         while d < self.max_d:
             scales.append(d)
@@ -566,14 +570,14 @@ class PupilDetector:
         clean = keep.sum() >= FULL_COVERAGE * RAYS
         if min(a, b) < STRETCHED * max(a, b) and not clean and self._iris is not None:
             shape, voted = (
-                _upright_vote(px, py, ok) if self._turned else (1.0, _circle_vote(px, py, ok))
+                _turned_vote(px, py, ok) if self._turned else (1.0, _circle_vote(px, py, ok))
             )
             if voted is None:
                 return None
             keep = voted
             ellipse = cv2.fitEllipse(np.stack([px[keep], py[keep]], axis=1))
             (ex, ey), (a, b), ang = ellipse
-            if min(a, b) < STRETCHED * shape * max(a, b):
+            if min(a, b) < STRETCHED * min(shape, 1 / shape) * max(a, b):
                 return None
         if not all(math.isfinite(v) for v in (ex, ey, a, b, ang)):
             return None
@@ -598,18 +602,17 @@ class PupilDetector:
             coverage=coverage,
             edge_blur_px=round(edge_blur, 2),
             contrast=round(contrast, 1),
+            top_coverage=float(keep[self._top].mean()),
         )
 
 
-def _upright_vote(
-    px: np.ndarray, py: np.ndarray, ok: np.ndarray
-) -> tuple[float, np.ndarray | None]:
-    """``_circle_vote`` for a pupil that may have turned to the side: made wider again, it is a
-    circle. The shape that most rays agree with; the roundest one when two are equal."""
+def _turned_vote(px: np.ndarray, py: np.ndarray, ok: np.ndarray) -> tuple[float, np.ndarray | None]:
+    """``_circle_vote`` for a pupil that may have turned to the side or up: made wide again, it is a
+    circle. The shape that most rays agree with; a rounder one when the difference is small."""
     best: tuple[float, np.ndarray | None] = (1.0, None)
     for shape in TURNED_SHAPES:
         keep = _circle_vote(px / shape, py, ok)
-        if keep is not None and (best[1] is None or keep.sum() > best[1].sum()):
+        if keep is not None and (best[1] is None or keep.sum() > MORE_RAYS * best[1].sum()):
             best = (shape, keep)
     return best
 

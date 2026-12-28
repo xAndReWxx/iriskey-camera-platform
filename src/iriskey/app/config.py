@@ -81,7 +81,7 @@ class VerifyConfig:
     files_dir: str = "config/verify"
     max_tries: int = 5
     window_minutes: float = 10.0
-    look_hold_s: float = 2.0  # how long the eye must look to one side after the match (A41)
+    look_hold_s: float = 1.8  # how long the eye must look to one side after the match (A41)
 
     @property
     def files_path(self) -> Path:

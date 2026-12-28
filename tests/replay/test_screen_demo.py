@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
         (["--case", "right", "--real"], ["NO DECISION\n", "only a demo result"]),
         (["--case", "left"], ["*** DEMO ***", "MATCH (DEMO)"]),
         (["--case", "look"], ["*** DEMO ***", "MATCH (DEMO)"]),
+        (["--case", "up"], ["*** DEMO ***", "MATCH (DEMO)"]),
     ],
 )
 def test_from_frames_to_the_screen(args: list[str], lines: list[str]) -> None:
@@ -33,7 +34,7 @@ def test_from_frames_to_the_screen(args: list[str], lines: list[str]) -> None:
     assert out.returncode == 0, out.stderr
     for line in lines:
         assert line in out.stdout, out.stdout + out.stderr
-    raised = args[1] in ("left", "look")  # only the receiver knows it (Sprint 18)
+    raised = args[1] in ("left", "look", "up")  # only the receiver knows it (Sprint 18)
     assert f"Simulated receiver got: {'alarm' if raised else 'nothing'}\n" in out.stderr
     assert "alarm" not in out.stdout.lower()
     if "--real" in args:

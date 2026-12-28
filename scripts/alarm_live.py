@@ -11,7 +11,7 @@ One visit is one attempt, and one message to ``alarm_receiver.py``:
 
 1. the eye is recognised as in the live demo (``who_is_it.py``: the same focus and the same rule,
    never a guess between the two eyes);
-2. "Nearly done": for 4 s the eye is watched, as ``iriskey verify`` does it (``vision/gaze.py``);
+2. "Nearly done": for 4.5 s the eye is watched, as ``iriskey verify`` does it (``vision/gaze.py``);
 3. the answer, at a fixed moment: MATCH, NO MATCH or NO DECISION. Never which eye it was, or whether
    an alarm was sent;
 4. after that the message goes out through the real alarm program (``iriskey_alarm.py``), which
@@ -20,7 +20,7 @@ One visit is one attempt, and one message to ``alarm_receiver.py``:
    still.
 
 What raises the alarm is only in the private settings file. ``--numbers FILE`` keeps where the
-pupil was during the 4 s, in a private file, to measure how often a look is missed or seen by
+pupil was during the 4.5 s, in a private file, to measure how often a look is missed or seen by
 mistake. That file shows which eye it was and where it looked: delete it after the measurement.
 """
 
@@ -116,7 +116,7 @@ class Places(GazeWatch):
         self._row("watch", ts_ns, place)
 
     def _row(self, part: str, ts_ns: int, p: PupilPlace | None) -> None:
-        numbers = [] if p is None else [p.cx, p.cy, p.major, p.minor, p.angle]
+        numbers = [] if p is None else [p.cx, p.cy, p.major, p.minor, p.angle, p.top]
         self.rows.append([part, round(ts_ns / 1e6), *(round(n, 2) for n in numbers)])
 
     def why(self, stage: str) -> None:
@@ -288,9 +288,9 @@ class _Desk:
         return None
 
     def _watch(self, found: Found, straight: list[tuple[int, PupilPlace]]) -> Places:
-        """``iriskey verify`` does the same (``app.live``): 4 s whatever the eye does, no words, and
-        the answer at a fixed moment. The lens and the exposure stay as they are. Whatever ends too
-        early, what was seen until then counts."""
+        """``iriskey verify`` does the same (``app.live``): 4.5 s whatever the eye does, no words,
+        and the answer at a fixed moment. The lens and the exposure stay as they are. Whatever ends
+        too early, what was seen until then counts."""
         self._must_end = True
         left, top = (max(0, round(v) - WATCH_HALF_PX) for v in (found.x, found.y))
         right = min(self._info.width, round(found.x) + WATCH_HALF_PX)

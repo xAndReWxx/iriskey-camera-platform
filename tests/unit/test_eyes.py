@@ -9,7 +9,18 @@ import math
 import pytest
 
 from iriskey.core.events import EventError, EventWriter, check_payload
-from iriskey.core.eyes import EYES, LEFT, NONE, RIGHT, UNCLEAR, WORDS, Hidden, closer_entry
+from iriskey.core.eyes import (
+    EYES,
+    LEFT,
+    LOOKS,
+    NONE,
+    RIGHT,
+    UNCLEAR,
+    UP,
+    WORDS,
+    Hidden,
+    closer_entry,
+)
 from iriskey.vision.gaze import WATCH_S, GazeWatch, PupilPlace
 
 KEY = bytes(range(32))
@@ -31,7 +42,7 @@ def _event(eye: str, look: str, key: bytes = KEY) -> dict[str, object]:
 
 
 def test_every_value_has_the_same_length_and_a_new_code_in_every_event() -> None:
-    records = [_event(eye, look) for eye in WORDS for look in WORDS for _ in range(3)]
+    records = [_event(eye, look) for eye in WORDS for look in LOOKS for _ in range(3)]
     codes = [r["payload"]["eye"] for r in records]  # type: ignore[index]
     assert {len(c) for c in codes} == {64} and len(set(codes)) == len(codes)
     assert len({r["size"] for r in records}) == 1
@@ -45,7 +56,7 @@ def test_the_code_can_be_read_only_with_the_key() -> None:
     code, event_id = record["payload"]["eye"], str(record["event_id"])  # type: ignore[index]
 
     def read(key: bytes, attempt: str = "a" * 32) -> list[tuple[str, str]]:
-        found = [(e, k) for e in WORDS for k in WORDS]
+        found = [(e, k) for e in WORDS for k in LOOKS]
         return [(e, k) for e, k in found if Hidden(key, attempt, e, k).code(event_id) == code]
 
     assert read(KEY) == [(LEFT, NONE)]
@@ -65,6 +76,8 @@ def test_the_word_itself_can_never_leave() -> None:
     with pytest.raises(ValueError, match="one of") as caught:
         Hidden(KEY, "a", "leftt", NONE)
     assert "leftt" not in str(caught.value)
+    with pytest.raises(ValueError, match="one of"):
+        Hidden(KEY, "a", UP, NONE)  # a look, not an eye
     with pytest.raises(ValueError, match="32 bytes"):
         Hidden(b"short", "a", LEFT, NONE)
 
@@ -101,13 +114,22 @@ def _place(degrees: float = 0.0, moved_mm: float = 0.0) -> PupilPlace:
     return PupilPlace(x, 432.0, 56.0, 56.0 * math.cos(a), 90.0)
 
 
-def _part(degrees: float, moved_mm: float = 0.0) -> PupilPlace:
-    """The search found only a part of the pupil: small, and of any shape."""
+def _up(degrees: float = 0.0, moved_mm: float = 0.0, free: float = 1.0) -> PupilPlace:
+    """The pupil of an eye that turned up, in a head that went up. ``free``: of its upper edge."""
+    a = math.radians(degrees)
+    y = 432.0 - PX * (9.8 * math.sin(a) + moved_mm)
+    return PupilPlace(768.0, y, 56.0, 56.0 * math.cos(a), 0.0, free)
+
+
+def _part(
+    degrees: float, moved_mm: float = 0.0, wide: float = 0.6, high: float = 0.6
+) -> PupilPlace:
+    """The search found only a part of the pupil, for example what the lid leaves free."""
     whole = _place(degrees, moved_mm)
-    return PupilPlace(whole.cx, whole.cy, 34.0, 33.0, 20.0)
+    return PupilPlace(whole.cx, whole.cy, 56.0 * high, 56.0 * wide, 90.0)
 
 
-def _look(places, hold_s: float = 2.0, before=None) -> str:  # type: ignore[no-untyped-def]
+def _look(places, hold_s: float = 1.8, before=None) -> str:  # type: ignore[no-untyped-def]
     watch = GazeWatch(PX, hold_s)
     for i in range(FPS):
         watch.before(i * 10**9 // FPS, _place() if before is None else before(i))
@@ -120,7 +142,7 @@ def _look(places, hold_s: float = 2.0, before=None) -> str:  # type: ignore[no-u
 
 
 @pytest.mark.parametrize(
-    ("places", "side"),
+    ("places", "look"),
     [
         (lambda t: _place(), NONE),
         (lambda t: _place(30 if t > 0.5 else 0), RIGHT),
@@ -130,20 +152,31 @@ def _look(places, hold_s: float = 2.0, before=None) -> str:  # type: ignore[no-u
         (lambda t: _place(10), NONE),  # not far enough
         (lambda t: _place(0, moved_mm=5), NONE),  # the head moved, the eye did not turn
         (lambda t: None if 1.2 < t < 1.45 else _place(30), RIGHT),  # a blink
-        (lambda t: None if 0.3 < t < 2.5 else _place(30), NONE),  # gone for too long
+        (lambda t: None if 0.3 < t < 3.2 else _place(30), NONE),  # gone for too long
         (lambda t: None if t % 0.8 < 0.45 else _place(45), RIGHT),  # far out: found now and then
         (lambda t: None if t % 1.2 < 0.7 else _place(45), NONE),
-        (lambda t: _place(30 if t > 1.4 else 0), RIGHT),  # hears the words, then turns the eye
-        (lambda t: _part(45) if 1.8 < t < 2.4 else _place(45), RIGHT),  # half hidden for a while
-        (lambda t: _part(45) if t % 0.2 < 0.1 else _place(45), RIGHT),  # again and again
-        (lambda t: _part(45), NONE),  # never a whole pupil: no proof that the eye turned
-        (lambda t: _part(45) if t > 0.5 else _place(0), NONE),
-        (lambda t: _part(45, 6.0) if t > 1.0 else _place(45), NONE),  # at another place
+        (lambda t: _place(30 if t > 2.4 else 0), RIGHT),  # hears the words, then turns the eye
+        (lambda t: _part(35, wide=0.8) if t > 1.8 else _place(35), RIGHT),  # the lid comes down
+        (lambda t: _part(35, wide=0.8) if t % 0.2 < 0.1 else _place(35), RIGHT),
+        (lambda t: _part(35, wide=0.8) if t > 0.2 else _place(35), NONE),  # too little is clear
+        (lambda t: _part(35, 6, wide=0.8) if t > 1.0 else _place(35), NONE),  # another place
+        (lambda t: _part(55, wide=0.55, high=0.45) if t > 1.0 else _place(), RIGHT),  # very narrow
+        (lambda t: _part(0, 5, wide=0.75, high=0.75), NONE),  # the head goes back
+        (lambda t: _part(0, 5, wide=0.95, high=0.5), NONE),  # the head moves, the lid hangs
+        (lambda t: _part(0, 9, wide=0.2, high=0.2), NONE),  # some dark spot
+        (lambda t: _up(30) if t > 1.4 else _up(), UP),
+        (lambda t: _up(30) if 1.0 < t < 2.4 else _up(), NONE),  # too short
+        (lambda t: _up(-30), NONE),  # down
+        (lambda t: _up(10), NONE),
+        (lambda t: _up(moved_mm=6), NONE),  # the head goes up
+        (lambda t: _up(30, free=0.2), NONE),  # a lid over the pupil of a straight eye looks so
+        (lambda t: _up(30, free=0.2 if 2.0 < t < 3.0 else 1.0), UP),
+        (lambda t: _up(30) if t < 2.2 else _place(30), NONE),  # looks around
         (lambda t: None, NONE),
     ],
 )
-def test_a_look_needs_a_turned_eye_for_long_enough(places, side: str) -> None:  # type: ignore[no-untyped-def]
-    assert _look(places) == side
+def test_a_look_needs_a_turned_eye_for_long_enough(places, look: str) -> None:  # type: ignore[no-untyped-def]
+    assert _look(places) == look
 
 
 def test_without_a_view_before_nothing_is_claimed() -> None:
@@ -159,13 +192,13 @@ def test_one_late_picture_does_not_count_for_the_whole_gap() -> None:
     watch = GazeWatch(PX)
     for i in range(15):
         watch.before(i * 33_000_000, _place())
-    for ms in (0, 100, 3900, 4000):
+    for ms in (0, 100, round(1000 * WATCH_S) - 100, round(1000 * WATCH_S)):
         watch.add(500_000_000 + ms * 1_000_000, _place(30))
     assert watch.done and watch.result() == NONE
 
 
 @pytest.mark.parametrize("hold", [0.5, 1.5, 3.0, math.nan])
-def test_a_hold_time_that_is_too_short_or_never_reached_is_refused(hold: float) -> None:
+def test_a_hold_time_that_is_too_short_or_too_long_is_refused(hold: float) -> None:
     with pytest.raises(ValueError, match="hold_s"):
         GazeWatch(PX, hold)
 
