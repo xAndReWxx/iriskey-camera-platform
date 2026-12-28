@@ -1,7 +1,7 @@
 """Sprint 18: the silent alarm of the door program (``examples/consumer/iriskey_alarm.py``).
 
 Two questions: is an alarm ever lost, and can anybody at the door or on the network see one? The
-events come from the real ``EventWriter``; the receiver is the simulated one.
+events come from the real ``EventWriter``; the receiver is the real one, without its sound.
 Evidence: synthetic."""
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def _settings_file(folder: Path, port: int = 9, **changes: object) -> Path:
 
 
 class Post:
-    """The simulated receiver on a free port. It can go away and come back on the same one."""
+    """The receiver on a free port, without sound. It can go away and come back on the same one."""
 
     def __init__(self, key: bytes = ALARM_KEY) -> None:
         self.key = key
@@ -477,7 +477,7 @@ def test_the_receiver_counts_a_repeated_message_once_and_answers_no_stranger(
         EYE_KEY, ALARM_KEY, ("127.0.0.1", post.port), LEFT, NONE, Path("q"), Path("l")
     )
     assert alarm.deliver(settings, message) and alarm.deliver(settings, message)
-    assert post.got == ["alarm"]
+    assert post.wait(1) == ["alarm"]  # shown after the answer
     assert not alarm.deliver(settings, alarm.seal(EYE_KEY, "alarm", time.time()))
     monkeypatch.setattr(alarm, "NETWORK_S", 0.3)
     assert not alarm.deliver(settings, message[:-1])
@@ -540,7 +540,7 @@ def test_the_door_shows_and_logs_the_same_for_an_alarm(
         assert Path(files[1]).read_bytes() == b""
         if os.name == "posix":
             assert all(os.stat(f).st_mode & 0o077 == 0 for f in files)
-    assert post.got == ["nothing", "alarm", "alarm", "alarm"]
+    assert post.wait(4) == ["nothing", "alarm", "alarm", "alarm"]
     assert shown == [("MATCH", "")] * 4
     assert logs == [["started, 0 waiting", "receiver reached, 0 waiting"]] * 4
 
@@ -649,7 +649,7 @@ def test_the_commands(tmp_path: Path, post: Post, capsys) -> None:  # type: igno
     assert alarm.main(["make-key", str(key)]) == 0
     assert len(alarm.load_key(key)) == 32 and alarm.main(["make-key", str(key)]) == 2
     path = _settings_file(tmp_path, post.port)
-    assert alarm.main(["test", str(path)]) == 0 and post.got == ["test"]
+    assert alarm.main(["test", str(path)]) == 0 and post.wait(1) == ["test"]
     assert alarm.main(["test", str(_settings_file(tmp_path, 9))]) == 1
     out = capsys.readouterr()
     assert key.read_text(encoding="ascii").strip() not in out.out + out.err

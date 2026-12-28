@@ -8,6 +8,7 @@ import importlib.util
 import json
 import math
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -266,6 +267,12 @@ def test_the_live_picture_needs_the_address_with_the_token(desk: Desk) -> None:
             with urllib.request.urlopen(base + "t" * 20, timeout=5) as page:  # noqa: S310
                 assert page.headers["Cache-Control"] == "no-store"
                 assert b"--picture" in page.read(40) and b"\xff\xd8" in page.read(200)
+            view.cover(True)  # alarm_live.py: nobody may see where the eye looks
+            time.sleep(0.3)
+            assert view.wait(-1) == (view._count, live_view.COVER)
+            view.cover(False)
+            time.sleep(0.3)
+            assert view.wait(-1)[1] != live_view.COVER
         finally:
             view.close()
             manager.stop()

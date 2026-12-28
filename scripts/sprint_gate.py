@@ -1297,6 +1297,11 @@ SPRINT18_EXTRAS = {
             f"{ALARM_TESTS}::test_the_note_about_unreadable_messages_cannot_get_lost",
         ],
     ),
+    "X18-sound": (
+        "the siren sounds until somebody stops it; answered first, shown later; restart and "
+        "full disk lose no alarm; one visit to the camera is one message",
+        ["tests/unit/test_alarm_receiver.py", "tests/unit/test_alarm_live.py"],
+    ),
 }
 
 

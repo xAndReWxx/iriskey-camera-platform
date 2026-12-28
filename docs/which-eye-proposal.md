@@ -141,6 +141,6 @@ see an eye" would show that somebody looked away.
   it at a time. Messages that the present key cannot read are moved aside, because they would block the queue.
 - A third kind of message, "trouble", tells the receiver that the hidden code could not be read (wrong `eye.key`) or that
   the matched code has no eye, or that waiting messages could not be read. Nothing of this is shown at the door.
-- `alarm_receiver.py` is a **simulated** receiver for tests. The message to a trusted person (S18-T5) is not built. A
-  real receiver must do the same work for every kind before it answers: store the message, answer, and only then show it
-  or send it on. Otherwise the time of its answer tells which kind it was.
+- `alarm_receiver.py` makes the noise (since 2026-12-28; before that it was a simulation). The message to a trusted person
+  (S18-T5) is not built. A receiver must do the same work for every kind before it answers: store the message, answer, and
+  only then show it or send it on. Otherwise the time of its answer tells which kind it was.

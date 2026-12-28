@@ -41,6 +41,7 @@ class LiveView:
         self._news = threading.Condition()
         self._jpeg, self._count, self._open = b"", 0, True
         self._eye: Eye | None = None
+        self._covered = False
         self._places = threading.BoundedSemaphore(MAX_VIEWERS)
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", port), _page(self, token))
         self._server.daemon_threads = True
@@ -51,6 +52,11 @@ class LiveView:
     def show(self, eye: Eye | None) -> None:
         """Where the eye is now."""
         self._eye = eye
+
+    def cover(self, on: bool) -> None:
+        """A grey picture instead of the camera (``alarm_live.py``: nobody beside the screen may see
+        where the eye looks)."""
+        self._covered = on
 
     def close(self) -> None:
         with self._news:
@@ -78,7 +84,10 @@ class LiveView:
             if time.monotonic() < due:
                 continue
             due = time.monotonic() + EVERY_S
-            jpeg = picture(frame.pixels, self._eye)
+            covered = self._covered
+            jpeg = COVER if covered else picture(frame.pixels, self._eye)
+            if covered != self._covered:  # covered while this picture was drawn
+                continue
             with self._news:
                 self._jpeg, self._count = jpeg, self._count + 1
                 self._news.notify_all()
@@ -97,6 +106,9 @@ def picture(pixels: np.ndarray, eye: Eye | None) -> bytes:
         cv2.circle(out, spot, max(3, round(iris / 2 * kx)), GREEN if good else ORANGE, 2)
     ok, jpeg = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, QUALITY])
     return jpeg.tobytes() if ok else b""
+
+
+COVER = picture(np.full((SIZE[1], SIZE[0]), 90, np.uint8), None)
 
 
 def _page(view: LiveView, token: str) -> type[http.server.BaseHTTPRequestHandler]:

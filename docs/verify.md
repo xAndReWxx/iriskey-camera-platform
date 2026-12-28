@@ -221,7 +221,7 @@ where it looked, as a hidden code. **The door program decides** (`--alarm`), and
 How it works and what it does not solve: `docs/which-eye-proposal.md`.
 
 **Not ready for real use.** Tested on drawn eyes only. How often a wrong eye is reported and how often a look is
-missed or seen by mistake must be measured first; there is no liveness yet, and the receiver is simulated.
+missed or seen by mistake must be measured first, and there is no liveness yet.
 
 Set it up:
 
@@ -240,5 +240,34 @@ How the person does it: after the flash the program says "Nearly done. Keep look
 clearly to the side (more than 20 degrees) for at least 2 seconds. Do not look away before these words: that can spoil the
 measurement, and then there is no match.
 
-Simulated receiver: `python examples/consumer/alarm_receiver.py --key-file alarm.key`. The whole way on drawn eyes:
-`python scripts/screen_demo.py --case left` (also `look`, `right`).
+### The sound (2026-12-28)
+
+`python examples/consumer/alarm_receiver.py --key-file alarm.key` on a computer **in another room**. A sound beside the camera
+would also warn the person who forces somebody.
+
+- **Alarm:** a siren until somebody presses ENTER (`--minutes 5`: it ends by itself). A second alarm does not start a second
+  sound. An alarm that nobody saw sounds again after a restart; a repeated message does not.
+- **Trouble:** a short low sound, for example after a wrong key. **Test:** a short beep. **Nothing:** no sound, no word.
+- At the start it beeps once. **If you hear nothing, the volume is off:** a program cannot notice that. A computer that sleeps
+  warns nobody either.
+- `--sound file.wav`: another alarm sound. On the Pi: `--device plughw:CARD=Headphones` for the 3.5 mm socket. It needs a
+  speaker with its own power, or earphones. The output is muted after the installation; `alarm_receiver.py` does not change
+  that: `amixer -c Headphones sset PCM 90% unmute`.
+- It listens on this computer only. For another computer use an SSH tunnel (next part), or `--host <address>`.
+
+The whole way on drawn eyes, without sound: `python scripts/screen_demo.py --case left` (also `look`, `right`).
+
+### Try the alarm on a real eye (test tool, no liveness)
+
+`scripts/alarm_live.py` recognises the eye like the live demo, watches it for 3 s, and sends the message through the real alarm
+program. **A photo would pass, so open nothing with it.** It makes no signed event. One visit is one attempt: go away before
+the next one. The private settings are the same file as for `iriskey_screen.py --alarm`; here it is on the Pi, with
+`"receiver": "127.0.0.1:8765"`. On the laptop, the receiver in one terminal, and in another one:
+
+    python scripts/who_screen.py --names <private file> --speak -- ssh -L 8092:127.0.0.1:8092 \
+        -R 127.0.0.1:8765:127.0.0.1:8765 <pi-user>@<pi-host> "cd <pi-project-path> && .venv/bin/python \
+        scripts/alarm_live.py --config config/red-light.yaml --subject s001 \
+        --alarm ~/.config/iriskey/alarm.json --live-token {token}"
+
+The screen says only MATCH, NO MATCH or NO DECISION. `--numbers <private file>` keeps where the pupil was during the 3 s, to
+measure missed looks and mistakes; delete it afterwards.

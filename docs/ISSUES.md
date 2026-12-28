@@ -20,6 +20,46 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-114 — The camera test of the alarm could miss a look, or see one that was not there
+- Date: 2026-12-28 · Sprint/Task: S18-T6 · Severity: high · Status: fixed
+- Symptom: found by the code review of `scripts/alarm_live.py`, before the first use. (1) After a long blink or a change of the
+  exposure, the 3 s of watching started with fewer than 3 pictures of the straight eye. Then no look can be judged: MATCH, and
+  no alarm, without a word. (2) With both eyes in the picture, the pictures before the watching could come from the other eye,
+  so the recognised eye seemed to have moved 60 mm: a false alarm. (3) Somebody who closed the screen program after "Nearly
+  done" stopped the alarm. (4) The live picture on the laptop showed the eye while it looked to the side.
+- Root cause: this tool searches the whole picture and matches while the person still moves; `iriskey verify` does not
+  (region of one eye, 4 s of measurement with a fixed exposure before the watching).
+- Fix: the watching starts only with 3 pictures of the last half second, all from the place of the recognised eye; a recognised
+  eye always gives its message; the live picture is grey during the watching, for every match.
+- Regression test: `tests/unit/test_alarm_live.py`
+- Evidence: synthetic
+
+### ISSUE-113 — The siren could stay silent although the alarm was received
+- Date: 2026-12-28 · Sprint/Task: S18-T4 · Severity: high · Status: fixed
+- Symptom: found by the code review of the new receiver, before the first use. (1) The sound files were in `/tmp`; the
+  Raspberry Pi deletes files there that nobody used for 10 days (checked on the Pi: `q /tmp 1777 root root 10d`). (2) A frozen
+  terminal (Ctrl+S, or marked text in a Windows console) kept back the next alarm, and ENTER could not stop the siren.
+  (3) An alarm that nobody had seen was dropped without a word when the receiver started with another key.
+- Root cause: (1) temporary folder for something that is needed later; (2) printing on the thread that starts the siren;
+  (3) lines that the key cannot read were skipped.
+- Fix: (1) the sounds are in a folder beside the memory file; (2) words are printed on their own thread; (3) such lines are
+  kept in `<memory>.unreadable`, and the start says how many there are.
+- Regression test: `tests/unit/test_alarm_receiver.py`
+- Evidence: synthetic; (1) checked on the Pi
+- Known limit: with `--host <address>`, a computer in the network that keeps 16 connections open blocks the receiver. The
+  alarm then waits in the queue of the door. With the SSH tunnel nobody else can reach it.
+
+### ISSUE-112 — The alarm receiver forgot everything at a restart, and showed an alarm before it answered
+- Date: 2026-12-28 · Sprint/Task: S18-T4 · Severity: medium · Status: fixed
+- Symptom: found while reading the code, before a real receiver was built. (1) After a restart, a message that came before is
+  shown as new, so somebody who recorded it on the network could make an old alarm sound again. (2) An alarm was shown first
+  and answered after that, so the time of the answer could tell an alarm from "nothing".
+- Root cause: the receiver was only a simulation. It kept the messages in memory, and did the showing inside the connection.
+- Fix: `examples/consumer/alarm_receiver.py` writes each message to a private file, answers, closes the connection, and only
+  then shows it on another thread. Every kind writes the same lines at the same moments. An alarm is crossed out only when somebody pressed ENTER, so it sounds again after a crash.
+- Regression test: `tests/unit/test_alarm_receiver.py`
+- Evidence: synthetic
+
 ### ISSUE-111 — Infrared tests failed because another test file had used up the light
 - Date: 2026-12-25 · Sprint/Task: S18 gate (fault since S15-P5) · Severity: low · Status: fixed
 - Symptom: laptop gate FAIL, 15 errors in `test_ir_attempt.py`: the drawn enrolment ended with `frames_ended`.

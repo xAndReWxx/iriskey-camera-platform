@@ -285,7 +285,9 @@ def test_the_window(tmp_path: Path) -> None:
         window.close()
 
 
-@pytest.mark.parametrize("name", ["iriskey_screen", "iriskey_alarm", "alarm_receiver"])
+@pytest.mark.parametrize(
+    "name", ["iriskey_screen", "iriskey_alarm", "alarm_receiver", "alarm_sound"]
+)
 def test_it_imports_nothing_from_iriskey_and_uses_no_shell(name: str) -> None:
     text = (FOLDER / f"{name}.py").read_text(encoding="utf-8")
     names = set()
@@ -298,5 +300,6 @@ def test_it_imports_nothing_from_iriskey_and_uses_no_shell(name: str) -> None:
         "__future__",
         "iriskey_consumer",
         "iriskey_alarm",
+        "alarm_sound",
     }
     assert "shell=" not in text and "os.system" not in text

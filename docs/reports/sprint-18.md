@@ -70,3 +70,16 @@ there.
 | Pi, with the camera tests | PASS | 2208 passed, 1 skipped |
 
 The first laptop run failed because of the tests, not the program (ISSUE-111).
+
+## The sound, and the first tool for a real eye (2026-12-28, branch `feature/alarm-sound`)
+
+Evidence so far: **synthetic**. The user asked for an alarm that can be heard, and for a test on a real eye.
+
+- `alarm_receiver.py` is a real receiver now: a siren until somebody presses ENTER, no double alarm, and an alarm that nobody
+  saw sounds again after a restart (`docs/verify.md`). It belongs in **another room**.
+- `scripts/alarm_live.py` tries both ways on the camera without the liveness check, which `iriskey verify` cannot pass yet. It
+  makes no signed event; `verify` is unchanged.
+- Drawn eyes, from the picture to the siren: right eye: nothing; left eye: siren; right eye that looks right: siren; right eye
+  that looks left: nothing. The screen shows the same words at the same moment.
+- A code review found 28 points (some of them twice) before the first use. The important ones: ISSUE-113 (the siren could stay silent) and ISSUE-114
+  (a look could be missed, or seen where there was none).

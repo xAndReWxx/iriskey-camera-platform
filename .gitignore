@@ -3,6 +3,9 @@ LOCAL.md
 .env
 .env.*
 *.key
+# what the alarm programs keep beside a key: when an alarm came, and whether it is still open
+*.key.*
+alarm.queue*
 *.token
 *.pem
 id_*

@@ -1,4 +1,5 @@
 """The screen for ``who_is_it.py``: the live picture, a name and which eye (laptop, demo only).
+Also for ``alarm_live.py``: only MATCH, NO MATCH or NO DECISION.
 
     python scripts/who_screen.py --names names.json --speak -- \\
         ssh -L 8092:127.0.0.1:8092 <user>@<pi> "cd <project> && .venv/bin/python \\
@@ -37,6 +38,13 @@ HINTS = {
     "reflection": "Turn your head a little.",
     "hold_still": "Hold still.",
     "ok": "Good. Hold still.",
+    "again": "Move away. Then come back for the next try.",
+}
+ANSWERS = {  # of alarm_live.py: never which eye it was, or whether an alarm was sent
+    "wait": ("...", "Nearly done. Keep looking into the camera."),
+    "match": ("MATCH", "Test. Not a check of a living eye."),
+    "no_match": ("NO MATCH", "I do not know this eye."),
+    "no_decision": ("NO DECISION", "Not clear. Try again."),
 }
 WHY = {
     "saved_as_other_eye": "This eye is already saved as the other one.",
@@ -61,7 +69,8 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Iris
  #small { font-size: 6vh; min-height: 8vh }
  img { max-width: 96vw; max-height: 62vh; margin-top: 1vh; background: #000 }
  p { font-size: 2.2vh; color: #cbd5e1 }
- .known { background: #0a7d32 } .stranger, .refused { background: #b3261e }
+ .known, .match { background: #0a7d32 }
+ .stranger, .refused, .no_match { background: #b3261e }
  .saved { background: #1d4ed8 }
 </style></head><body><div id="big">...</div><div id="small"></div>
 <img id="live" alt="live picture">
@@ -101,6 +110,8 @@ def words(line: str, names: dict[str, str]) -> dict[str, str] | None:
         return None
     state, code, eye = (str(said.get(key, "")) for key in ("state", "who", "eye"))
     name, side = names.get(code, code), SIDES.get(eye, "")
+    if state in ANSWERS:
+        return _show(state, *ANSWERS[state])
     if state == "known":
         return _show(state, name, side or "which eye: not noted")
     if state == "stranger":
@@ -128,7 +139,9 @@ def _show(kind: str, big: str, small: str) -> dict[str, str]:
 
 
 def spoken(shown: dict[str, str]) -> str:
-    return shown["small"] if shown["kind"] == "looking" else f"{shown['big']}, {shown['small']}"
+    if shown["kind"] in ("looking", "wait"):
+        return shown["small"]
+    return f"{shown['big']}, {shown['small']}"
 
 
 class Screen:
@@ -197,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--speak", action="store_true", help="also say it (Windows)")
     parser.add_argument("--live-port", type=int, default=8092, help="of the ssh tunnel")
     parser.add_argument("--no-browser", action="store_true")
-    parser.add_argument("command", nargs="+", help="starts who_is_it.py, with {token} in it")
+    parser.add_argument("command", nargs="+", help="starts the tool on the Pi, with {token} in it")
     args = parser.parse_args(argv)
     if not any(PLACEHOLDER in part for part in args.command):
         parser.error(f"the command must contain {PLACEHOLDER}")
