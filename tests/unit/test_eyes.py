@@ -101,6 +101,12 @@ def _place(degrees: float = 0.0, moved_mm: float = 0.0) -> PupilPlace:
     return PupilPlace(x, 432.0, 56.0, 56.0 * math.cos(a), 90.0)
 
 
+def _part(degrees: float, moved_mm: float = 0.0) -> PupilPlace:
+    """The search found only a part of the pupil: small, and of any shape."""
+    whole = _place(degrees, moved_mm)
+    return PupilPlace(whole.cx, whole.cy, 34.0, 33.0, 20.0)
+
+
 def _look(places, hold_s: float = 2.0, before=None) -> str:  # type: ignore[no-untyped-def]
     watch = GazeWatch(PX, hold_s)
     for i in range(FPS):
@@ -124,7 +130,15 @@ def _look(places, hold_s: float = 2.0, before=None) -> str:  # type: ignore[no-u
         (lambda t: _place(10), NONE),  # not far enough
         (lambda t: _place(0, moved_mm=5), NONE),  # the head moved, the eye did not turn
         (lambda t: None if 1.2 < t < 1.45 else _place(30), RIGHT),  # a blink
-        (lambda t: None if 0.3 < t < 1.5 else _place(30), NONE),  # gone for too long
+        (lambda t: None if 0.3 < t < 2.5 else _place(30), NONE),  # gone for too long
+        (lambda t: None if t % 0.8 < 0.45 else _place(45), RIGHT),  # far out: found now and then
+        (lambda t: None if t % 1.2 < 0.7 else _place(45), NONE),
+        (lambda t: _place(30 if t > 1.4 else 0), RIGHT),  # hears the words, then turns the eye
+        (lambda t: _part(45) if 1.8 < t < 2.4 else _place(45), RIGHT),  # half hidden for a while
+        (lambda t: _part(45) if t % 0.2 < 0.1 else _place(45), RIGHT),  # again and again
+        (lambda t: _part(45), NONE),  # never a whole pupil: no proof that the eye turned
+        (lambda t: _part(45) if t > 0.5 else _place(0), NONE),
+        (lambda t: _part(45, 6.0) if t > 1.0 else _place(45), NONE),  # at another place
         (lambda t: None, NONE),
     ],
 )
@@ -145,13 +159,13 @@ def test_one_late_picture_does_not_count_for_the_whole_gap() -> None:
     watch = GazeWatch(PX)
     for i in range(15):
         watch.before(i * 33_000_000, _place())
-    for ms in (0, 100, 2900, 3000):
+    for ms in (0, 100, 3900, 4000):
         watch.add(500_000_000 + ms * 1_000_000, _place(30))
     assert watch.done and watch.result() == NONE
 
 
 @pytest.mark.parametrize("hold", [0.5, 1.5, 3.0, math.nan])
-def test_a_hold_time_that_two_sides_could_reach_is_refused(hold: float) -> None:
+def test_a_hold_time_that_is_too_short_or_never_reached_is_refused(hold: float) -> None:
     with pytest.raises(ValueError, match="hold_s"):
         GazeWatch(PX, hold)
 

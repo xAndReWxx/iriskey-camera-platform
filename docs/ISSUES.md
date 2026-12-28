@@ -20,6 +20,20 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-115 — A real look to the right was missed: the words and the reaction take more than a second
+- Date: 2026-12-29 · Sprint/Task: S18-T6 · Severity: high · Status: fixed in software, being tried on the real eye
+- Symptom: first tries on the real eye. The person looked right after "Nearly done"; the answer was MATCH and no alarm came.
+  One other try ended with TROUBLE at the receiver: the eye was recognised, but not which eye it was.
+- Root cause: (1) the eye turned 1.1 to 1.4 s after the watching began (the words are spoken, then the person reacts), so at
+  most 1.9 of the 3 s were left for a look of 2 s. (2) An eye that is turned far (pupil 9 to 12 mm to the side) shows the search
+  now and then only a part of the pupil, or none for up to half a second; both cut the look into pieces. (3) The oldest saved
+  code of this person has no side; when only that one was close enough, no alarm was possible.
+- Fix: everybody is watched for 4 s (`WATCH_S`); a side must win by `look_hold_s` over the other one; a part of the pupil counts
+  as the look next to it, at the same place; gaps up to 0.5 s are bridged between two looks to the same side;
+  `scripts/alarm_live.py` uses only codes with a side.
+- Regression test: `tests/unit/test_eyes.py`, `tests/unit/test_alarm_live.py`
+- Evidence: physical camera for the symptom (7 tries, one person), synthetic for the fix
+
 ### ISSUE-114 — The camera test of the alarm could miss a look, or see one that was not there
 - Date: 2026-12-28 · Sprint/Task: S18-T6 · Severity: high · Status: fixed
 - Symptom: found by the code review of `scripts/alarm_live.py`, before the first use. (1) After a long blink or a change of the

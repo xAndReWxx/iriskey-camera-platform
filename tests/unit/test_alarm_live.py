@@ -202,7 +202,7 @@ def test_what_makes_the_siren_sound(
     assert words[0] == {"state": "started"}
     assert words[words.index({"state": "wait"}) :] == [{"state": "wait"}, {"state": "match"}]
     watched = [row[1] for row in numbers[0]["rows"] if row[0] == "watch"]  # ms, frames' clock
-    assert 3999 <= picture["match"] - watched[0] < 4100  # the rows are whole milliseconds
+    assert 4999 <= picture["match"] - watched[0] < 5100  # the rows are whole milliseconds
     # and the live picture is grey from "Nearly done" on
     covered = picture["covered"]
     assert covered[0] is False and covered[-1] is True and covered.count(True) == 1

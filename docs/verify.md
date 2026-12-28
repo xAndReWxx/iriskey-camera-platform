@@ -23,7 +23,7 @@ real eye.
    still, open your eye. Limit: 20 seconds.
 3. **Waits 1.5 to 4 seconds.** Nobody can know how long. The eye must stay in place.
 4. **Flashes the visible LED** for 0.2 s and records 4 seconds: a living pupil gets smaller.
-5. **Watches 3 seconds more** (Sprint 18): did the eye look to one side? Everybody hears the same words, and
+5. **Watches 4 seconds more** (Sprint 18): did the eye look to one side? Everybody hears the same words, and
    nothing shows what was seen.
 6. **Decides.** It takes the **sharpest** good picture of the half second before the flash,
    checks that the picture with the smallest pupil after the flash shows the same iris at the
@@ -259,7 +259,7 @@ The whole way on drawn eyes, without sound: `python scripts/screen_demo.py --cas
 
 ### Try the alarm on a real eye (test tool, no liveness)
 
-`scripts/alarm_live.py` recognises the eye like the live demo, watches it for 3 s, and sends the message through the real alarm
+`scripts/alarm_live.py` recognises the eye like the live demo, watches it for 4 s, and sends the message through the real alarm
 program. **A photo would pass, so open nothing with it.** It makes no signed event. One visit is one attempt: go away before
 the next one. The private settings are the same file as for `iriskey_screen.py --alarm`; here it is on the Pi, with
 `"receiver": "127.0.0.1:8765"`. On the laptop, the receiver in one terminal, and in another one:

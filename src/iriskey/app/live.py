@@ -19,7 +19,7 @@ eye was right for ``READY_S``. **Wait:** from here every frame counts. The flash
 and only when the last half second is complete. An eye that is lost goes back to aiming.
 The whole aiming time is limited.
 
-**After the measurement (S18-T6, A41)** the eye is watched for 3 s more, after every attempt with a
+**After the measurement (S18-T6, A41)** the eye is watched for 4 s more, after every attempt with a
 flash: did it look to one side? Nobody may see that something happened there. So everybody hears
 the same words, the guide says nothing while it watches, and everything comes at a **fixed moment**
 of the frames' clock: the end of the measurement ``MEASURED_S`` after its last frame, "done" and the
