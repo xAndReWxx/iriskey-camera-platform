@@ -16,10 +16,10 @@ edge of the eye. An eye that turns so far that the pupil is not found any more c
 then the look is **missed** (docs/which-eye-proposal.md).
 
 ``WATCH_S`` is longer than the look, because a person first hears the words and then turns the eye:
-1.3 to 1.4 s on the real eye (2026-12-29, ISSUE-115). In an eye that is turned far, the search
-sometimes finds only a part of the pupil. A pupil never gets a quarter smaller from one picture to
-the next, so the shape of such a picture says nothing: it counts as the look before or after it when
-the pupil is still at that place.
+1.1 to 1.4 s on the real eye (2026-12-29, ISSUE-115). In an eye that is turned far, the search
+sometimes finds only a part of the pupil, or a lash with it. The height of a pupil does not change
+when the eye turns, so where it is a quarter smaller or larger the shape says nothing: such a
+picture counts as the look before or after it when the pupil is still at that place.
 
 ``right`` is the right side **of the person**. In a picture that is not mirrored and stands
 upright, that is the left side of the picture.
@@ -44,10 +44,13 @@ REFERENCE_S = 0.5  # the last moment before the watching: the eye looks into the
 MIN_REFERENCE = 3  # pictures of the pupil in that time
 MIN_SHIFT_MM = 2.0
 MAX_SQUEEZE = 0.95
-MIN_SIZE = 0.75  # of the long axis before: smaller is only a part of the pupil
+SIZE = (
+    0.75,
+    1.25,
+)  # x the long axis before: outside this it is not the whole pupil, or not only it
 SAME_PLACE_MM = 2.0
 BLINK_S = 0.5
-PART = "part"  # only a part of the pupil was found
+PART = "part"  # not the whole pupil, or not only the pupil
 MAX_STEP_S = 0.15  # one picture counts for at most this long, whatever was lost after it
 
 
@@ -127,7 +130,7 @@ class GazeWatch:
         moved = (place.cx - x) / self._px_per_mm
         if abs(moved) < MIN_SHIFT_MM:
             return NONE, moved
-        if place.major < MIN_SIZE * size:
+        if not SIZE[0] * size <= place.major <= SIZE[1] * size:
             return PART, moved
         if place.width_to_height > MAX_SQUEEZE * shape:
             return NONE, moved

@@ -204,6 +204,8 @@ class LiveSession:
         self._pulses = 0
         self._rng = rng if rng is not None else secrets.SystemRandom()
         self._tracker = make_tracker(make_detector(settings), scale, fps, MAX_BLINK_MS)
+        sideways = make_detector(settings, turned=True)  # only for the watching
+        self._side_tracker = make_tracker(sideways, scale, fps, MAX_BLINK_MS)
         self._quality = IrisQuality()
         self._guide = Guide(scale)
         self._gaze = GazeWatch(scale.px_per_mm, look_hold_s)
@@ -252,8 +254,8 @@ class LiveSession:
                 return self._now_ns  # no more frames: nothing to wait for
             if frame.sensor_ts_ns < self._lit_from:
                 continue
-            self._tracker.update(frame.index, frame.sensor_ts_ns, frame.pixels)
-            self._gaze.add(frame.sensor_ts_ns, place_of(self._tracker.last_pupil))
+            self._side_tracker.update(frame.index, frame.sensor_ts_ns, frame.pixels)
+            self._gaze.add(frame.sensor_ts_ns, place_of(self._side_tracker.last_pupil))
         end_ns = self._gaze.started_ns + int(WATCH_S * 1e9)
         self._wait_until(end_ns + int(DONE_S * 1e9))  # infrared is off by then, always by itself
         return end_ns + int(ANSWER_S * 1e9)

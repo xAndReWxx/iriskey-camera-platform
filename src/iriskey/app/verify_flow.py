@@ -88,6 +88,8 @@ class VerifyFlow:
         ``MAX_RESPONSE_GAP_S`` between two frames (lost by the sensor: the camera numbers
         delivered frames only) makes the liveness invalid (A29)."""
         tracker = make_tracker(make_detector(self._settings), self._scale, self._fps, MAX_BLINK_MS)
+        sideways = make_detector(self._settings, turned=True)  # only for the watching
+        side_tracker = make_tracker(sideways, self._scale, self._fps, MAX_BLINK_MS)
         analysis = AttemptAnalysis(tracker, IrisQuality())
         analysis.set_onset(onset_ns)
         analysis.hole = dropped_frames > 0
@@ -100,8 +102,8 @@ class VerifyFlow:
                 analysis.add(frame)
                 gaze.before(ts, place_of(tracker.last_pupil))
             else:  # the recording may end before the watching does: then no look was seen
-                tracker.update(frame.index, ts, frame.pixels)
-                gaze.add(ts, place_of(tracker.last_pupil))
+                side_tracker.update(frame.index, ts, frame.pixels)
+                gaze.add(ts, place_of(side_tracker.last_pupil))
         outcome = conclude(
             analysis, self._gallery, subject, self._spec, self._calibration, self._scale
         )

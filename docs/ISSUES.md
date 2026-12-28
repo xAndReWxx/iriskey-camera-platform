@@ -25,14 +25,19 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 - Symptom: first tries on the real eye. The person looked right after "Nearly done"; the answer was MATCH and no alarm came.
   One other try ended with TROUBLE at the receiver: the eye was recognised, but not which eye it was.
 - Root cause: (1) the eye turned 1.1 to 1.4 s after the watching began (the words are spoken, then the person reacts), so at
-  most 1.9 of the 3 s were left for a look of 2 s. (2) An eye that is turned far (pupil 9 to 12 mm to the side) shows the search
-  now and then only a part of the pupil, or none for up to half a second; both cut the look into pieces. (3) The oldest saved
-  code of this person has no side; when only that one was close enough, no alarm was possible.
-- Fix: everybody is watched for 4 s (`WATCH_S`); a side must win by `look_hold_s` over the other one; a part of the pupil counts
-  as the look next to it, at the same place; gaps up to 0.5 s are bridged between two looks to the same side;
-  `scripts/alarm_live.py` uses only codes with a side.
-- Regression test: `tests/unit/test_eyes.py`, `tests/unit/test_alarm_live.py`
-- Evidence: physical camera for the symptom (7 tries, one person), synthetic for the fix
+  most 1.9 of the 3 s were left for a look of 2 s. (2) The person turns the eye by 42 to 48 degrees (pupil 9 to 16 mm to the
+  side). The pupil search refuses a pupil narrower than 0.80 when a lash or a lid covers more than 8 % of its edge, or makes a
+  small circle of a part of it (rule of Sprint 14, right for a straight eye). So the pupil was lost for up to 1.4 s, or had the
+  wrong shape. The drawn eyes of the tests turned by only 30 degrees, and their lids turned along. (3) The oldest saved code of
+  this person has no side; when only that one was close enough, no alarm was possible.
+- Fix: everybody is watched for 4 s (`WATCH_S`); while watching, the search also votes for narrow, upright pupils
+  (`PupilDetector(turned=True)`; recognition and the measurement keep the old search); a side must win by `look_hold_s` over the
+  other one; a picture with a wrong size counts as the look next to it, at the same place; gaps up to 0.5 s are bridged between
+  two looks to the same side; `scripts/alarm_live.py` uses only codes with a side.
+- Drawn eyes (`tests/fixtures/turned_eye.py`, 45 faces, look of 50 degrees after 1.3 s): seen 27 of 45 before, 45 of 45 after;
+  no false look in 179 straight tries (still, two kinds of head movement, going away).
+- Regression test: `tests/unit/test_turned_eye.py`, `tests/unit/test_eyes.py`, `tests/unit/test_alarm_live.py`
+- Evidence: physical camera for the symptom (8 tries, one person), synthetic for the fix
 
 ### ISSUE-114 — The camera test of the alarm could miss a look, or see one that was not there
 - Date: 2026-12-28 · Sprint/Task: S18-T6 · Severity: high · Status: fixed

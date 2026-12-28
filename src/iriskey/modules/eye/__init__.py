@@ -62,15 +62,17 @@ def roi_from(settings: Mapping[str, object]) -> tuple[int, int, int, int] | None
     return x0, y0, x1, y1
 
 
-def make_detector(settings: Mapping[str, object]) -> PupilDetector:
+def make_detector(settings: Mapping[str, object], *, turned: bool = False) -> PupilDetector:
     """The detector for these ``eye`` settings, checked like the module's own (also
     used by ``scripts/eye_analysis.py`` and ``eye_diagnose.py``, so replays use the
-    same detector as the module). Missing keys get the defaults."""
+    same detector as the module). Missing keys get the defaults. ``turned``: for the moment in
+    which the eye may look to the side (see ``PupilDetector``)."""
     full = check_settings(EyePipeline.SETTINGS, dict(settings))
     return PupilDetector(
         min_contrast=float(full["min_contrast"]),
         min_relative_contrast=float(full["min_relative_contrast"]),
         roi=roi_from(full),
+        turned=turned,
     )
 
 

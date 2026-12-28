@@ -119,6 +119,10 @@ class Places(GazeWatch):
         numbers = [] if p is None else [p.cx, p.cy, p.major, p.minor, p.angle]
         self.rows.append([part, round(ts_ns / 1e6), *(round(n, 2) for n in numbers)])
 
+    def why(self, stage: str) -> None:
+        """Where the search stopped in the last picture."""
+        self.rows[-1].append(stage)
+
 
 @dataclass
 class Found:
@@ -169,6 +173,7 @@ class AlarmLive(WhoIsIt):
             feed = BusFeed(manager, self._config.stall_timeout_s + HANG_ALLOWANCE_S)
             try:
                 desk = _Desk(self, manager, feed, say, view, seconds)
+                desk.explain = numbers is not None
                 say({"state": "started"})  # the live picture is open now
                 done = 0
                 while not attempts or done < attempts:
@@ -228,6 +233,7 @@ class _Desk:
         self._alive = -math.inf
         self._must_end = False  # an eye was recognised: its message must go out
         self.alone = False  # nobody reads any more
+        self.explain = False  # for ``--numbers``: also why a pupil was not found
 
     def say(self, line: dict[str, object]) -> None:
         """``NobodyReads`` ends the program, but not between a recognised eye and its message."""
@@ -289,7 +295,8 @@ class _Desk:
         left, top = (max(0, round(v) - WATCH_HALF_PX) for v in (found.x, found.y))
         right = min(self._info.width, round(found.x) + WATCH_HALF_PX)
         bottom = min(self._info.height, round(found.y) + WATCH_HALF_PX)
-        tracker = self._search({"roi_x0": left, "roi_y0": top, "roi_x1": right, "roi_y1": bottom})
+        region = {"roi_x0": left, "roi_y0": top, "roi_x1": right, "roi_y1": bottom}
+        tracker = self._search(region, turned=True)
         gaze = Places(found.px_per_mm, self._hold_s)
         for ts_ns, place in straight:
             gaze.before(ts_ns, place)
@@ -302,6 +309,8 @@ class _Desk:
                 return gaze
             tracker.update(frame.index, frame.sensor_ts_ns, frame.pixels)
             gaze.add(frame.sensor_ts_ns, place_of(tracker.last_pupil))
+            if self.explain and tracker.last_pupil is None:
+                gaze.why(tracker.detector.diagnose(frame.pixels).stage)
         end_ns = gaze.started_ns + int((WATCH_S + ANSWER_S) * 1e9)
         while (frame := self._next()) is not None:
             if frame.sensor_ts_ns >= end_ns:
@@ -329,9 +338,10 @@ class _Desk:
 
     # --- shared -------------------------------------------------------------------------
 
-    def _search(self, settings: Mapping[str, object]):  # type: ignore[no-untyped-def]
+    def _search(self, settings: Mapping[str, object], turned: bool = False):  # type: ignore[no-untyped-def]
         """The whole picture, or a region of it."""
-        return make_tracker(make_detector(settings), self._scale, self._info.fps, MAX_BLINK_MS)
+        detector = make_detector(settings, turned=turned)
+        return make_tracker(detector, self._scale, self._info.fps, MAX_BLINK_MS)
 
     def _next(self) -> Frame | None:
         frame = self._feed.next(newest=True)

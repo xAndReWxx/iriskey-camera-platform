@@ -73,6 +73,7 @@ MIN_COVERAGE = 0.35  # fewer accepted rays: not a pupil (e.g. an iris strip unde
 MIN_AXIS_RATIO = 0.45  # minor / major: a pupil is close to round at the rig's angles
 STRETCHED = 0.80  # flatter than this, lashes or a lid may have pulled the ellipse ...
 FULL_COVERAGE = 0.92  # ... unless nearly every ray agrees (an eye that looks sideways)
+TURNED_SHAPES = (1.0, 0.9, 0.8, 0.7, 0.6, 0.5)  # width / height of a pupil that turns to the side
 VOTE_TOLERANCE = 0.06  # x radius: rays that agree with a circle
 FIT_ROUNDS = 3
 
@@ -144,8 +145,11 @@ class PupilDetector:
         min_relative_contrast: float = MIN_RELATIVE_CONTRAST,
         roi: tuple[int, int, int, int] | None = None,
         check_iris: bool = True,
+        turned: bool = False,
     ) -> None:
         """``check_iris``: False only to compare with the detector before Sprint 14.
+        ``turned``: only while somebody may look to the side (``vision.gaze``). The pupil is then a
+        flat, upright ellipse, and a lash over its edge must not make a circle of it (ISSUE-115).
         ``min_contrast`` (grey levels) and ``min_relative_contrast`` (share of the
         surround level): how much darker than its surround a pupil must be. ``roi`` =
         (x0, y0, x1, y1) in frame pixels: the configured eye region searched when no
@@ -177,6 +181,7 @@ class PupilDetector:
             scales.append(self.max_d)
         self._scales = tuple(scales)
         self._iris = IrisCheck() if check_iris else None
+        self._turned = turned
 
     def needed_contrast(self, surround: float) -> float:
         """Grey levels a pupil must be below a surround at this level."""
@@ -560,13 +565,15 @@ class PupilDetector:
         (ex, ey), (a, b), ang = ellipse
         clean = keep.sum() >= FULL_COVERAGE * RAYS
         if min(a, b) < STRETCHED * max(a, b) and not clean and self._iris is not None:
-            voted = _circle_vote(px, py, ok)
+            shape, voted = (
+                _upright_vote(px, py, ok) if self._turned else (1.0, _circle_vote(px, py, ok))
+            )
             if voted is None:
                 return None
             keep = voted
             ellipse = cv2.fitEllipse(np.stack([px[keep], py[keep]], axis=1))
             (ex, ey), (a, b), ang = ellipse
-            if min(a, b) < STRETCHED * max(a, b):
+            if min(a, b) < STRETCHED * shape * max(a, b):
                 return None
         if not all(math.isfinite(v) for v in (ex, ey, a, b, ang)):
             return None
@@ -592,6 +599,19 @@ class PupilDetector:
             edge_blur_px=round(edge_blur, 2),
             contrast=round(contrast, 1),
         )
+
+
+def _upright_vote(
+    px: np.ndarray, py: np.ndarray, ok: np.ndarray
+) -> tuple[float, np.ndarray | None]:
+    """``_circle_vote`` for a pupil that may have turned to the side: made wider again, it is a
+    circle. The shape that most rays agree with; the roundest one when two are equal."""
+    best: tuple[float, np.ndarray | None] = (1.0, None)
+    for shape in TURNED_SHAPES:
+        keep = _circle_vote(px / shape, py, ok)
+        if keep is not None and (best[1] is None or keep.sum() > best[1].sum()):
+            best = (shape, keep)
+    return best
 
 
 def _circle_vote(px: np.ndarray, py: np.ndarray, ok: np.ndarray) -> np.ndarray | None:
