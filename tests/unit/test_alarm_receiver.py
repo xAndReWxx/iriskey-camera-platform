@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import os
+import queue
 import socket
 import subprocess
 import sys
@@ -494,13 +495,37 @@ def test_the_answer_comes_before_anything_is_shown() -> None:
     start = time.monotonic()
     assert alarm.deliver(settings, _message()) and alarm.deliver(settings, _message("nothing"))
     assert time.monotonic() - start < 3 and shown == []
-    # nothing is handed over before the connection is closed
+    may_show.set()
+    receiver.shutdown()
+    receiver.server_close()
+    assert shown == ["alarm", "nothing"]  # what was answered is still shown at the end
+
+
+def test_nothing_is_handed_over_before_the_connection_is_closed(tmp_path: Path) -> None:
     order: list[str] = []
-    end = receiver.shutdown_request
-    receiver.shutdown_request = lambda request: (end(request), order.append("closed"))  # type: ignore[method-assign]
-    receiver._news = type("News", (), {"put": lambda _s, _m: order.append("handed over")})()  # type: ignore[assignment]
-    assert alarm.deliver(settings, _message()) and _until(lambda: len(order) == 2)
+
+    class News(queue.SimpleQueue):  # type: ignore[type-arg]
+        def put(self, item: object, *_a: object, **_kw: object) -> None:
+            order.append("handed over")
+            super().put(item)
+
+    class Slow(rec.Receiver):
+        def shutdown_request(self, request) -> None:  # type: ignore[no-untyped-def]
+            super().shutdown_request(request)
+            time.sleep(0.05)  # anything that was handed over too early would win now
+            order.append("closed")
+
+    receiver = Slow(("127.0.0.1", 0), KEY, lambda _kind, _when: None)
+    receiver._news.put(None)  # its thread ends: it must not wait at the queue that goes away
+    receiver._teller.join(5)
+    receiver._news = News()
+    threading.Thread(target=receiver.serve_forever, args=(0.01,), daemon=True).start()
+    address = ("127.0.0.1", receiver.server_address[1])
+    way = alarm.Settings(KEY, KEY, address, "left", "none", tmp_path / "q", tmp_path / "l")
+    assert alarm.deliver(way, _message()) and _until(lambda: len(order) == 2)
     assert order == ["closed", "handed over"]
+    receiver.shutdown()
+    receiver.server_close()
 
 
 def test_what_was_answered_is_shown_before_the_end(tmp_path: Path) -> None:
