@@ -120,10 +120,11 @@ before under the same word: one wrong word would be a false alarm, or no alarm. 
 match, but nobody knows which eye it was.
 
 **Looking right or up** (up since 2026-12-29, A42). After the flash measurement the platform says "Nearly done" to
-everybody and watches for 4.5 seconds, after **every** measured attempt. A look counts when the pupil moves at least 3 mm in
-that direction **and** gets narrower in it, as a turned eye does (about 23 degrees); a head that only moves does not count. The
-person must look there 1.8 seconds longer than anywhere else (`verify.look_hold_s`). A look up needs a free upper edge of
-the pupil: a lid that hangs over a straight eye looks the same otherwise (ISSUE-116).
+everybody and watches for 4.5 seconds, after **every** measured attempt. A look counts when the pupil gets narrower in one
+direction **and** moves at least 3 mm in that direction, as a turned eye does (about 23 degrees); a head that only moves does
+not count. The person must look there 1.8 seconds longer than anywhere else (`verify.look_hold_s`). A look to the upper right is
+both right and up; the nearer one counts. A look up needs a free upper edge of the pupil: a lid that hangs over a straight eye
+looks the same otherwise (ISSUE-116). How the rule is judged: `scripts/look_benchmark.py` (ISSUE-120).
 
 **Same time (added while building).** Searching for an eye that looks away takes longer than following one that looks
 straight. So everything comes at a fixed moment, not when the program is ready: "Nearly done" 0.5 s after the last picture

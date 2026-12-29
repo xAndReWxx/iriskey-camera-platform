@@ -20,7 +20,7 @@ pytest.importorskip("cv2")
 
 from fixtures.approved_ir import drawn_light, let_the_watchdog_see  # noqa: E402
 from fixtures.live_eye import METADATA, SCALE, LiveEye, Scene  # noqa: E402
-from iriskey.app import live, verify_flow  # noqa: E402
+from iriskey.app import attempt, live, verify_flow  # noqa: E402
 from iriskey.app.biometrics import DemoThreshold, EnrollmentRefused, Gallery, enroll  # noqa: E402
 from iriskey.app.live import IterFeed, LiveSession  # noqa: E402
 from iriskey.app.tries import TryLimit  # noqa: E402
@@ -273,14 +273,21 @@ def _moments(  # type: ignore[no-untyped-def]
         rng=random.Random(3),  # noqa: S311 - a test
         light=light,
     )
-    for tracker in (session._tracker, session._side_tracker):  # the second one: while it watches
 
-        def slow(*args, tracker=tracker, update=tracker.update):  # type: ignore[no-untyped-def]
+    def slowly(tracker):  # type: ignore[no-untyped-def]
+        update = tracker.update
+
+        def slow(*args):  # type: ignore[no-untyped-def]
             result = update(*args)
             clock.now += clock.MISSED_NS if tracker.last_pupil is None else clock.FOUND_NS
             return result
 
-        tracker.update = slow  # type: ignore[method-assign]
+        tracker.update = slow
+        return tracker
+
+    slowly(session._tracker)
+    sideways = session._sideways  # the search while it watches
+    session._sideways = lambda frame: slowly(sideways(frame))  # type: ignore[method-assign]
     tries = TryLimit(folder / "tries.json", 5, 600.0)
     try:
         out = session.verify(Gallery([store]), "s001", LIMIT, CAL, eye.flash, tries)
@@ -361,10 +368,36 @@ def test_a_recording_gives_the_same_answer_and_a_short_one_is_blind(store: Templ
     assert (out.verify.decision, out.verify.eye, out.look) == ("match", LEFT, BLIND)
 
 
+@pytest.mark.parametrize("live_path", [True, False])
 def test_only_the_watching_uses_the_search_for_turned_eyes(
-    store: TemplateStore, monkeypatch: pytest.MonkeyPatch
+    store: TemplateStore, tmp_path: Path, live_path: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ISSUE-115, cause 2: real looks to the right are lost without it. The rest keeps its own."""
+    """ISSUE-115, cause 2: real looks to the right are lost without it. The rest keeps its own. And
+    it searches around the eye: at 45 degrees a pupil near the border leaves a fixed region."""
+    made: list[tuple[bool, object]] = []
+    for module in (live, verify_flow, attempt):
+        make = module.make_detector
+
+        def spy(settings, turned=False, make=make):  # type: ignore[no-untyped-def]
+            detector = make(settings, turned=turned)
+            made.append((turned, detector.roi))
+            return detector
+
+        monkeypatch.setattr(module, "make_detector", spy)
+    if live_path:
+        assert Run(tmp_path / "run", store, PERSON[RIGHT], _aside(45, up=0)).hidden == (
+            RIGHT,
+            RIGHT,
+        )
+    else:
+        eye = LiveEye(lambda _t: Scene(person=9), seconds=6.5)
+        VerifyFlow(Gallery([store]), LIMIT, CAL, SCALE, eye.fps).run(eye, 9_000_000_000, "s001")
+    assert [turned for turned, _ in made] == [False, True]
+    x0, y0, x1, y1 = made[1][1]  # type: ignore[misc]
+    assert (x1 - x0, y1 - y0) == (640, 640) and abs((x0 + x1) / 2 - 768) < 5
+
+
+def test_the_time_a_look_needs_comes_from_the_settings() -> None:
     session = LiveSession(
         IterFeed(LiveEye()),
         scale=SCALE,
@@ -376,18 +409,7 @@ def test_only_the_watching_uses_the_search_for_turned_eyes(
         source="camera",
         look_hold_s=2.2,
     )
-    assert session._side_tracker.detector._turned and not session._tracker.detector._turned
     assert session._gaze._hold_s == 2.2
-    made: list[bool] = []
-    make = verify_flow.make_detector
-    monkeypatch.setattr(
-        verify_flow,
-        "make_detector",
-        lambda settings, turned=False: made.append(turned) or make(settings, turned=turned),
-    )
-    eye = LiveEye(lambda _t: Scene(person=9), seconds=2.2)
-    VerifyFlow(Gallery([store]), LIMIT, CAL, SCALE, eye.fps).run(eye, 9_000_000_000, "s001")
-    assert made == [False, True]
 
 
 # --- saving the eyes --------------------------------------------------------------------------

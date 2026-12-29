@@ -60,6 +60,7 @@ from iriskey.app.attempt import (
     code_of,
     conclude,
     place_of,
+    watch_tracker,
 )
 from iriskey.app.biometrics import (
     AnyThreshold,
@@ -82,6 +83,7 @@ from iriskey.core.frame import Frame
 from iriskey.modules.eye import make_detector, make_tracker
 from iriskey.modules.eye.calibration import Scale
 from iriskey.modules.eye.quality import IrisQuality, QualityResult
+from iriskey.modules.eye.tracker import PupilTracker
 from iriskey.sinks.templates import TemplateStore
 from iriskey.stimulus.controller import StimulusError
 from iriskey.vision.gaze import WATCH_S, GazeWatch
@@ -206,8 +208,7 @@ class LiveSession:
         self._pulses = 0
         self._rng = rng if rng is not None else secrets.SystemRandom()
         self._tracker = make_tracker(make_detector(settings), scale, fps, MAX_BLINK_MS)
-        sideways = make_detector(settings, turned=True)  # only for the watching
-        self._side_tracker = make_tracker(sideways, scale, fps, MAX_BLINK_MS)
+        self._settings, self._fps = settings, fps
         self._quality = IrisQuality()
         self._guide = Guide(scale)
         self._gaze = GazeWatch(scale.px_per_mm, look_hold_s)
@@ -250,17 +251,25 @@ class LiveSession:
         self._say("wait")  # with infrared after the dark rest: from now on a look is seen
         if dark:
             return self._now_ns + int(ANSWER_S * 1e9)
+        tracker: PupilTracker | None = None
         while not self._gaze.done:
             frame = self._next(newest=True)  # never far behind the camera
             if frame is None:
                 return self._now_ns  # no more frames: nothing to wait for
             if frame.sensor_ts_ns < self._lit_from:
                 continue
-            self._side_tracker.update(frame.index, frame.sensor_ts_ns, frame.pixels)
-            self._gaze.add(frame.sensor_ts_ns, place_of(self._side_tracker.last_pupil))
+            tracker = tracker or self._sideways(frame)
+            tracker.update(frame.index, frame.sensor_ts_ns, frame.pixels)
+            self._gaze.add(frame.sensor_ts_ns, place_of(tracker.last_pupil))
         end_ns = self._gaze.started_ns + int(WATCH_S * 1e9)
         self._wait_until(end_ns + int(DONE_S * 1e9))  # infrared is off by then, always by itself
         return end_ns + int(ANSWER_S * 1e9)
+
+    def _sideways(self, frame: Frame) -> PupilTracker:
+        last = self._gaze.last_place
+        centre = None if last is None else (last.cx, last.cy)
+        shape = frame.pixels.shape[0], frame.pixels.shape[1]
+        return watch_tracker(self._settings, centre, shape, self._scale, self._fps, MAX_BLINK_MS)
 
     def _wait_until(self, end_ns: int) -> None:
         while self._now_ns < end_ns:

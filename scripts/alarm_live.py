@@ -59,7 +59,12 @@ from who_is_it import (  # noqa: E402
     to_stdout,
 )
 
-from iriskey.app.attempt import circle_of, place_of  # noqa: E402
+from iriskey.app.attempt import (  # noqa: E402
+    WATCH_HALF_PX,
+    circle_of,
+    place_of,
+    watch_tracker,
+)
 from iriskey.app.config import ConfigError, load_config  # noqa: E402
 from iriskey.app.exit_codes import EXIT_OK, EXIT_USAGE  # noqa: E402
 from iriskey.app.guide import IRIS_MM  # noqa: E402
@@ -92,8 +97,6 @@ from iriskey.vision.iris.template import TemplateFormatError  # noqa: E402
 
 GIVE_UP_S = 6.0  # after the first answer that is not a match
 HOLD_S = 3.0  # the answer stays at least this long
-WATCH_HALF_PX = 320  # the eye region while it watches, as wide as in config/red-light.yaml:
-# never the other eye, which would look like a very large movement
 MATCH, NO_MATCH, NO_DECISION = "match", "no_match", "no_decision"
 RESULTS = {"known": MATCH, "stranger": NO_MATCH, "unclear": NO_DECISION}
 
@@ -226,7 +229,7 @@ class _Desk:
         self._hold_s = tool._config.verify.look_hold_s
         self._quality, self._segmenter = IrisQuality(), IrisSegmenter()
         self._focus = Focus(profile.lens_position or 8.0)
-        self._tracker = self._search({})
+        self._tracker = self._search()
         self._memory, self._steady = Memory(), Steady()
         self._told: dict[str, object] = {}
         self._start: float | None = None
@@ -249,7 +252,7 @@ class _Desk:
     def attempt(
         self, entries: list[Entry], limit: float
     ) -> tuple[Found, str, Places | None] | None:
-        self._tracker = self._search({})
+        self._tracker = self._search()
         self._memory, self._steady = Memory(), Steady()
         self._must_end = False
         if self._view is not None:
@@ -292,11 +295,8 @@ class _Desk:
         and the answer at a fixed moment. The lens and the exposure stay as they are. Whatever ends
         too early, what was seen until then counts."""
         self._must_end = True
-        left, top = (max(0, round(v) - WATCH_HALF_PX) for v in (found.x, found.y))
-        right = min(self._info.width, round(found.x) + WATCH_HALF_PX)
-        bottom = min(self._info.height, round(found.y) + WATCH_HALF_PX)
-        region = {"roi_x0": left, "roi_y0": top, "roi_x1": right, "roi_y1": bottom}
-        tracker = self._search(region, turned=True)
+        picture, fps = (self._info.height, self._info.width), self._info.fps
+        tracker = watch_tracker({}, (found.x, found.y), picture, self._scale, fps, MAX_BLINK_MS)
         gaze = Places(found.px_per_mm, self._hold_s)
         for ts_ns, place in straight:
             gaze.before(ts_ns, place)
@@ -320,7 +320,7 @@ class _Desk:
     def next_person(self) -> bool:
         """The answer stays for ``HOLD_S``; then the eye must go away before the next attempt."""
         self._told, self._must_end = {}, False
-        self._tracker = self._search({})
+        self._tracker = self._search()
         self._memory = Memory()
         shown: float | None = None
         while (frame := self._next()) is not None:
@@ -338,10 +338,9 @@ class _Desk:
 
     # --- shared -------------------------------------------------------------------------
 
-    def _search(self, settings: Mapping[str, object], turned: bool = False):  # type: ignore[no-untyped-def]
-        """The whole picture, or a region of it."""
-        detector = make_detector(settings, turned=turned)
-        return make_tracker(detector, self._scale, self._info.fps, MAX_BLINK_MS)
+    def _search(self):  # type: ignore[no-untyped-def]
+        """The whole picture."""
+        return make_tracker(make_detector({}), self._scale, self._info.fps, MAX_BLINK_MS)
 
     def _next(self) -> Frame | None:
         frame = self._feed.next(newest=True)

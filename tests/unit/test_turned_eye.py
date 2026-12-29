@@ -117,7 +117,7 @@ def test_a_lash_on_a_straight_eye_makes_no_narrow_pupil() -> None:
     """``hard_scene`` 0 to 39: here a free ellipse is pulled long by the lashes now and then."""
     detector = make_detector({}, turned=True)
     places = [place_of(detector.detect(hard_scene("visible", seed)[0])) for seed in range(40)]
-    shapes = [p.width_to_height for p in places if p is not None]
+    shapes = [p.width / p.height for p in places if p is not None]
     assert len(shapes) >= 32 and min(shapes) > 0.88
 
 
@@ -145,6 +145,22 @@ def test_a_very_far_look_is_found_also_from_a_greater_distance() -> None:
         p = detector.detect(cv2.resize(img, None, fx=0.8, fy=0.8, interpolation=cv2.INTER_AREA))
         found += p is not None and abs(p.cx - 0.8 * truth.cx) < 0.15 * truth.height
     assert found >= 6
+
+
+@pytest.mark.parametrize(
+    ("seed", "eye"),
+    [
+        (16, (50.0, 0.0, None)),  # three points of a lash in one line made a circle of 1469 px
+        (1, (50.0, 0.0, None)),
+        (8, (50.0, 0.0, None)),
+        (9, (42.0, 0.0, 0.35)),  # only the lower part of the edge is left: every shape fits it
+    ],
+)
+def test_a_narrow_pupil_wins_the_vote(seed: int, eye: Eye) -> None:
+    img, truth = Face(seed, "visible").picture(*eye[:2], lid=eye[2])
+    found = make_detector({}, turned=True).detect(img)
+    assert found is not None and abs(found.cx - truth.cx) < 3  # under a lid the height is a guess
+    assert found.minor / found.major == pytest.approx(truth.width / truth.height, abs=0.1)
 
 
 def test_the_lid_is_seen_at_the_upper_edge_of_the_pupil() -> None:

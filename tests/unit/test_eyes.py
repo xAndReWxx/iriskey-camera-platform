@@ -123,11 +123,25 @@ def _up(degrees: float = 0.0, moved_mm: float = 0.0, free: float = 1.0) -> Pupil
 
 
 def _part(
-    degrees: float, moved_mm: float = 0.0, wide: float = 0.6, high: float = 0.6
+    degrees: float, moved_mm: float = 0.0, wide: float = 0.6, high: float = 0.6, free: float = 0.2
 ) -> PupilPlace:
-    """The search found only a part of the pupil, for example what the lid leaves free."""
+    """What the lid leaves free of the pupil. ``free``: of its upper edge."""
     whole = _place(degrees, moved_mm)
-    return PupilPlace(whole.cx, whole.cy, 56.0 * high, 56.0 * wide, 90.0)
+    return PupilPlace(whole.cx, whole.cy, 56.0 * high, 56.0 * wide, 90.0, free)
+
+
+def _far(size: float, moved_mm: float = 0.0, degrees: float = 0.0) -> PupilPlace:
+    """The head leans back (or comes nearer), or the pupil gets smaller (or larger)."""
+    p = _place(degrees, moved_mm)
+    return PupilPlace(p.cx, p.cy, p.major * size, p.minor * size, p.angle)
+
+
+def _slanted(degrees: float, direction: float) -> PupilPlace:
+    """The eye turned in any direction (0: to the right of the person, 90: up)."""
+    a, d = math.radians(degrees), math.radians(direction)
+    r = PX * 9.8 * math.sin(a)
+    x, y = 768.0 - r * math.cos(d), 432.0 - r * math.sin(d)
+    return PupilPlace(x, y, 56.0, 56.0 * math.cos(a), (direction + 90.0) % 180.0)
 
 
 def _look(places, hold_s: float = 1.8, before=None) -> str:  # type: ignore[no-untyped-def]
@@ -164,7 +178,7 @@ def _look(places, hold_s: float = 1.8, before=None) -> str:  # type: ignore[no-u
         (lambda t: _place(20 if t > 1 else 0), BLIND),
         (lambda t: _up(15 if t > 1 else 0), NONE),
         (lambda t: _place(15 if t > 1 else 0), NONE),
-        (lambda t: _place(30, -2.5), NONE),  # narrow, but only 2.4 mm away
+        (lambda t: _place(30, -2.5), BLIND),  # narrow, but only 2.4 mm away: where does it look?
         # it relaxes for a moment, or goes there in two steps
         (lambda t: _up(22 if 1.5 < t < 1.62 else 28 if t > 0.7 else 0), UP),
         (lambda t: _up(28 if t > 1.0 else 20 if t > 0.7 else 0), UP),
@@ -178,9 +192,18 @@ def _look(places, hold_s: float = 1.8, before=None) -> str:  # type: ignore[no-u
         (lambda t: _up(30, free=0.2 if t > 0.6 else 1.0), UP),
         (lambda t: _up(30, free=0.2), BLIND),  # a lid over the pupil of a straight eye looks so
         # what is no turned eye
-        (lambda t: _part(0, 5, wide=0.75, high=0.75), BLIND),  # the head goes back
+        (lambda t: _far(0.75, 5), NONE),  # the head goes back
+        (lambda t: _far(0.65, 5), NONE),
+        (lambda t: _far(max(0.45, 1 - 0.2 * t), 2 * t), NONE),  # and further back, slowly
+        (lambda t: _far(1.3, -5), NONE),  # it comes nearer
         (lambda t: _part(0, 5, wide=0.95, high=0.5), BLIND),  # the head moves, the lid hangs
-        (lambda t: _part(0, 9, wide=0.2, high=0.2), BLIND),  # some dark spot
+        (lambda t: _part(0, 0, wide=0.98, high=0.8), NONE),  # only the lid
+        # under a lid the height is a guess: only the width counts, and it must be much smaller
+        (lambda t: _part(0, 5, wide=0.9, high=1.05), BLIND),
+        (lambda t: _part(30, 1, wide=0.83, high=1.05), RIGHT),
+        # very narrow for a moment, then nothing: a dark spot beside a closed eye
+        (lambda t: _part(55, wide=0.5, high=0.5) if t % 0.5 < 0.05 else None, BLIND),
+        (lambda t: _far(0.2, 9), BLIND),  # some dark spot
         (lambda t: _part(0, 3.5, wide=0.55, high=0.6), BLIND),  # narrow, but too near
         (lambda t: _part(0, 6, wide=0.35, high=0.6), BLIND),  # narrower than any look
         (lambda t: PupilPlace(768, 432 - PX * 5, 56, 28, 0.0), BLIND),  # flatter than a look up
@@ -211,8 +234,58 @@ def test_a_look_is_measured_from_the_last_place_of_the_straight_eye() -> None:
     assert _look(lambda t: _up(0, -8 * min(1.0, t))) == NONE  # the head only
     # at a new place it takes some pictures: a single one may be a turned eye with a lid over it
     assert _look(lambda t: _place(0, 7) if 2.0 < t < 2.04 else _place(45 if t > 1 else 0)) == RIGHT
+    lid = lambda t: _part(30, wide=0.87, high=0.9) if 2.0 < t < 2.12 else None  # noqa: E731
+    assert _look(lambda t: lid(t) or _place(30 if t > 1 else 0)) == RIGHT
     # the eye looks straight again after the head jumped by 6 mm, and then up
     assert _look(lambda t: _up(30 if t > 2.0 else 0, -6.0 if t > 1.0 else 0.0)) == UP
+
+
+@pytest.mark.parametrize("rate", [1.0, 2.7, 4.0])  # mm/s against the look, all the time
+def test_a_head_that_moves_on_does_not_end_a_look(rate: float) -> None:
+    assert _look(lambda t: _up(28 if t > 1.3 else 0, -rate * t)) == UP
+    assert _look(lambda t: _place(45 if t > 1.3 else 0, -rate * t)) == RIGHT
+
+
+@pytest.mark.parametrize("size", [0.66, 0.83, 1.3, 1.45])
+def test_the_size_of_the_straight_eye_follows(size: float) -> None:
+    """The head goes back by 2.5 cm (0.83), or the pupil opens again after a flash (1.45)."""
+
+    def now(t: float) -> float:
+        return 1 + (size - 1) * min(1.0, t / 0.8)
+
+    assert _look(lambda t: _far(now(t), degrees=45 if t > 1.6 else 0)) == RIGHT
+    assert _look(lambda t: _far(now(t))) == NONE
+
+
+@pytest.mark.parametrize("degrees", [28, 35, 45])
+@pytest.mark.parametrize("direction", [0, 20, 45, 70, 90, 120, 150, 180, 250, 300])
+def test_a_look_in_any_direction(degrees: float, direction: float) -> None:
+    """A slanted look belongs to the nearer word. Down, and to the lower right (the handle of the
+    door), is no signal, but it is a look somewhere."""
+    word = _look(lambda t: _slanted(degrees if t > 1 else 0, direction))
+    wanted = {0: RIGHT, 20: RIGHT, 70: UP, 90: UP, 120: UP, 150: LEFT, 180: LEFT, 250: NONE}
+    assert word == wanted.get(direction, NONE) if direction != 45 else word in (RIGHT, UP)
+
+
+def test_a_pupil_that_only_got_higher_did_not_look_to_the_side() -> None:
+    """The lid cut it before, and nobody saw that: skin and iris can be equally bright."""
+
+    def before(_i: int) -> PupilPlace:
+        return _part(0, 0, wide=1.0, high=0.87, free=1.0)
+
+    assert _look(lambda t: _place(0, 2 * t), before=before) in (NONE, BLIND)
+
+
+def test_a_lid_over_the_pupil_before_the_watching() -> None:
+    """Its height is not known then. When the eye opens, the pupil gets higher: that is no look to
+    the side; and an eye that looks up lifts the lid: that is one."""
+
+    def before(_i: int) -> PupilPlace:
+        return _part(0, 0, wide=1.0, high=0.85)
+
+    assert _look(lambda t: _place(0, 2 * t), before=before) == NONE
+    assert _look(lambda t: _up(28 if t > 1.3 else 0), before=before) == UP
+    assert _look(lambda t: _place(45 if t > 1.3 else 0), before=before) == RIGHT
 
 
 def test_a_blink_before_the_watching_takes_nothing_away() -> None:
@@ -252,9 +325,13 @@ def test_a_hold_time_that_is_too_short_or_too_long_is_refused(hold: float) -> No
         GazeWatch(PX, hold)
 
 
-def test_the_width_of_the_ellipse_does_not_depend_on_how_it_is_written() -> None:
-    lying = PupilPlace(0, 0, 60.0, 50.0, 0.0)
-    assert lying.width_to_height == pytest.approx(1.2)
-    assert PupilPlace(0, 0, 60.0, 50.0, 90.0).width_to_height == pytest.approx(1 / 1.2)
-    assert PupilPlace(0, 0, 60.0, 50.0, 45.0).width_to_height == pytest.approx(1.0)
+def test_the_size_of_the_ellipse_does_not_depend_on_how_it_is_written() -> None:
+    for place, wide, high in (
+        (PupilPlace(0, 0, 60.0, 50.0, 0.0), 60.0, 50.0),
+        (PupilPlace(0, 0, 60.0, 50.0, 90.0), 50.0, 60.0),
+        (PupilPlace(0, 0, 60.0, 50.0, 180.0), 60.0, 50.0),
+    ):
+        assert (place.width, place.height) == pytest.approx((wide, high))
+    slanted = PupilPlace(0, 0, 60.0, 50.0, 45.0)
+    assert slanted.width == pytest.approx(slanted.height)
     assert set(EYES) < set(WORDS)

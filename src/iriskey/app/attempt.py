@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -41,6 +42,7 @@ from iriskey.app.biometrics import (
 )
 from iriskey.core.eyes import NONE
 from iriskey.core.frame import Frame
+from iriskey.modules.eye import make_detector, make_tracker
 from iriskey.modules.eye.calibration import Scale
 from iriskey.modules.eye.detector import PupilResult
 from iriskey.modules.eye.quality import IrisQuality, QualityResult
@@ -106,6 +108,33 @@ def place_of(pupil: PupilResult | None) -> PupilPlace | None:
     if pupil is None:
         return None
     return PupilPlace(pupil.cx, pupil.cy, pupil.major, pupil.minor, pupil.angle, pupil.top_coverage)
+
+
+WATCH_HALF_PX = 320  # an eye that looks far to the side moves by up to 16 mm in the picture
+
+
+def watch_tracker(
+    settings: Mapping[str, object],
+    centre: tuple[float, float] | None,
+    picture: tuple[int, int],
+    scale: Scale,
+    fps: float,
+    max_blink_ms: float,
+) -> PupilTracker:
+    """The search while a person may look to the side or up: for turned eyes, and only around
+    ``centre``, the last pupil. The region of the settings is for an eye that looks straight; one
+    near its border would leave it. ``picture``: height, width."""
+    region: dict[str, object] = {}
+    if centre is not None:
+        (x, y), (high, wide) = (round(centre[0]), round(centre[1])), picture
+        region = {
+            "roi_x0": max(0, x - WATCH_HALF_PX),
+            "roi_y0": max(0, y - WATCH_HALF_PX),
+            "roi_x1": min(wide, x + WATCH_HALF_PX),
+            "roi_y1": min(high, y + WATCH_HALF_PX),
+        }
+    detector = make_detector({**settings, **region}, turned=True)
+    return make_tracker(detector, scale, fps, max_blink_ms)
 
 
 def circle_of(pupil: PupilResult) -> Circle:

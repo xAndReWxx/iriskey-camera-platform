@@ -123,5 +123,8 @@ judgement from the numbers:
 - The last rule, run again over the numbers of all 25 tries, sees a look in 8 of them, and in none of the 8 tries
   without a turned eye (**replay**; the rule was made with 21 of these tries, so this is no independent test).
 
-**Still open:** rates (more tries, also other people and honest visitors who do not know about the alarm), liveness, and the same
+**After these tries** a code review found more cases in which a look is missed or seen by mistake (ISSUE-118, ISSUE-120), and the rule
+was written anew. On drawn visits it is much better; **on a real eye it was not tried yet**.
+
+**Still open:** the new rule on the real eye, rates (more tries, also other people and honest visitors who do not know about the alarm), liveness, and the same
 with `iriskey verify`, which cannot match on a real eye yet.

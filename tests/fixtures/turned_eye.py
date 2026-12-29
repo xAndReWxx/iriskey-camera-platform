@@ -88,22 +88,28 @@ class Face:
         # mm from the middle of the opening; the eye turns, the opening does not
         x = (xx + 0.5) / px - head_x / PX_PER_MM
         y = (yy + 0.5) / px - head_y / PX_PER_MM
-        shift, narrow = -PUPIL_FROM_CENTRE_MM * math.sin(a), math.cos(a)
-        rise, flat = -PUPIL_FROM_CENTRE_MM * math.sin(b), math.cos(b)
+        # Where the eye looks, seen from the camera: it gets narrower only in this direction.
+        side, over = math.sin(a) * math.cos(b), math.sin(b)
+        turn = math.hypot(side, over)
+        ux, uy = (side / turn, over / turn) if turn > 0 else (1.0, 0.0)
+        narrow = math.sqrt(1 - turn**2)
+        shift, rise = -PUPIL_FROM_CENTRE_MM * side, -PUPIL_FROM_CENTRE_MM * over
         y0, y = y, y - rise  # y0: from the middle of the opening; y: from the middle of the iris
+        along, across = (x - shift) * ux + y * uy, y * ux - (x - shift) * uy
         r = n["pupil_mm"] / 2
-        upper = n["upper"] - 0.8 * rise if lid is None else r * flat * (1 - 2 * lid) - rise
+        high = r * math.hypot(narrow * uy, ux)  # half the height of the pupil
+        upper = n["upper"] - 0.8 * rise if lid is None else high * (1 - 2 * lid) - rise
         img = np.full(x.shape, n["skin"], np.float32)
         side = np.clip(1.0 - (x / n["corner"]) ** 2, 0.0, 1.0)
         opening = (y0 > -upper * side) & (y0 < n["lower"] * side)
         img[opening] = n["white"]
-        iris = ((x - shift) / (IRIS_R_MM * narrow)) ** 2 + (y / (IRIS_R_MM * flat)) ** 2 <= 1
+        iris = (along / (IRIS_R_MM * narrow)) ** 2 + (across / IRIS_R_MM) ** 2 <= 1
         rng = np.random.default_rng([92, self.seed])
         texture = cv2.resize(
             rng.normal(0, 3.0, (H // 6, W // 6)).astype(np.float32), (W * SS, H * SS)
         )
         img[iris & opening] = (n["iris"] + texture)[iris & opening]
-        pupil = ((x - shift) / (r * narrow)) ** 2 + (y / (r * flat)) ** 2 <= 1
+        pupil = (along / (r * narrow)) ** 2 + (across / r) ** 2 <= 1
         img[pupil & opening] = n["pupil"]
         glint_x = -GLINT_FROM_CENTRE_MM * math.sin(a) + n["glint_x"]
         glint_y = -GLINT_FROM_CENTRE_MM * math.sin(b) + n["glint_y"]
@@ -122,9 +128,10 @@ class Face:
         seen = pupil & opening & ~glint
         small = cv2.resize(seen.astype(np.float32), (W, H), interpolation=cv2.INTER_AREA)
         small[covered > 0] = 0
-        whole = math.pi * (r * PX_PER_MM) ** 2 * narrow * flat
-        d = n["pupil_mm"] * PX_PER_MM
-        truth = Truth(cx, cy, d * flat, d * narrow, float(small.sum()) / whole)
+        whole = math.pi * (r * PX_PER_MM) ** 2 * narrow
+        wide = r * math.hypot(narrow * ux, uy)
+        size = 2 * PX_PER_MM
+        truth = Truth(cx, cy, size * high, size * wide, float(small.sum()) / whole)
         return np.clip(np.rint(out), 0, 255).astype(np.uint8), truth
 
 

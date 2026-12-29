@@ -20,6 +20,26 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
+### ISSUE-120 — The rule for a look: missed when the head moved, false when somebody leaned back
+- Date: 2026-12-29 · Sprint/Task: S18-T6 (found by the code review, with whole drawn visits) · Severity: high · Status: fixed on
+  drawn eyes; **the new rule was not tried on a real eye yet** (the 4 good tries of the night were with the one before)
+- Symptoms: (1) 1.6 to 3 mm of head movement against a look up ended it, without a word. (2) The size of the pupil from before the
+  watching was kept for ever: after the head went back by 2.5 cm, or when the pupil opened again after the flash, looks were
+  missed; and somebody who leaned back to 19 cm "looked to the side". (3) A look to the upper right counted as straight, because
+  only width and height were compared. (4) A lid over the pupil before the watching made false looks when the eye opened. (5) In
+  the search, three points of a lash in one line made a circle of 1 to 20 m that every ray agreed with: the narrow pupil was
+  refused. (6) `iriskey verify` searched only in the fixed region of the settings, which a turned eye can leave.
+- Fix: `vision/gaze.py` was written anew. It asks in which **direction** the pupil got narrower and how far it moved in that
+  direction; place, speed, size and shape of the straight eye follow the pictures. Under a lid only the width counts. The vote of
+  the search takes only circles as large as the points themselves. While it watches, the region is around the eye itself.
+- Drawn visits (`scripts/look_benchmark.py`, 48 of each of 18 kinds): looks missed 167 of 423
+  before, 59 now, and without a word to the receiver 98 before, 12 now. False looks 18 of 420 before, 8 now, all with a lid over
+  the pupil, a closed eye or nobody there; none in 188 visits in which a person only moved, leaned back or backed away.
+- Known rest: with a lid over the pupil, a few false looks and a few missed ones; on drawn faces most of these misses are told as
+  "trouble".
+- Regression test: `tests/unit/test_eyes.py`, `tests/unit/test_turned_eye.py`, `tests/replay/test_which_eye.py`
+- Evidence: synthetic
+
 ### ISSUE-119 — Infrared: the watching for a look often gets no light, and "15 s in any minute" starts new with every attempt
 - Date: 2026-12-29 · Sprint/Task: S18-T6 / S15 (found by the code review) · Severity: high before infrared is used · Status: open
 - Symptom (by reading and calculating; infrared was never used on an eye): (1) one attempt may use 15 s of light in a minute.

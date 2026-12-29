@@ -16,6 +16,7 @@ import pytest
 pytest.importorskip("cv2")
 
 from fixtures.live_eye import LiveEyeCamera, Scene  # noqa: E402
+from iriskey.app import attempt  # noqa: E402
 from iriskey.app.config import parse_config  # noqa: E402
 from iriskey.app.exit_codes import EXIT_OK  # noqa: E402
 from iriskey.app.live import ANSWER_S  # noqa: E402
@@ -201,15 +202,15 @@ def test_what_makes_the_siren_sound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     told, picture = _spy(monkeypatch)
-    searches: list[tuple[bool, bool]] = []  # a region of the picture? for turned eyes?
-    make = tool.make_detector
-    monkeypatch.setattr(
-        tool,
-        "make_detector",
-        lambda settings, turned=False: (
-            searches.append((bool(settings), turned)) or make(settings, turned=turned)
-        ),
-    )
+    searches: list[tuple[str, bool]] = []  # which part of the program, for turned eyes?
+    for module in (tool, attempt):
+        make = module.make_detector
+
+        def spy(settings, turned=False, make=make, name=module.__name__):  # type: ignore[no-untyped-def]
+            searches.append((name, turned))
+            return make(settings, turned=turned)
+
+        monkeypatch.setattr(module, "make_detector", spy)
     numbers: list[dict[str, object]] = []
     lines, got, rang = door.visit(
         _after_wait(person, told, *turn), numbers=numbers.append, token="t" * 16
@@ -222,8 +223,8 @@ def test_what_makes_the_siren_sound(
     # nothing leaves in between: the moment would show how long the search for the eye took
     wait, match = (next(t for t, line in lines if line["state"] == s) for s in ("wait", "match"))
     assert door.alive and not [t for t in door.alive if wait < t < match]
-    assert searches.count((True, True)) == 1 and (True, False) not in searches  # ISSUE-115
-    assert (False, True) not in searches
+    # only while it watches (ISSUE-115), and once
+    assert [name for name, turned in searches if turned] == [attempt.__name__]
     watched = [row[1] for row in numbers[0]["rows"] if row[0] == "watch"]  # ms, frames' clock
     answer = 1000 * (WATCH_S + ANSWER_S)
     assert answer - 1 <= picture["match"] - watched[0] < answer + 100  # rows: whole milliseconds

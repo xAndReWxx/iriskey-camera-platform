@@ -569,16 +569,10 @@ class PupilDetector:
         (ex, ey), (a, b), ang = ellipse
         clean = keep.sum() >= FULL_COVERAGE * RAYS
         if min(a, b) < STRETCHED * max(a, b) and not clean and self._iris is not None:
-            shape, voted = (
-                _turned_vote(px, py, ok) if self._turned else (1.0, _circle_vote(px, py, ok))
-            )
+            voted = _turned_vote(px, py, ok) if self._turned else _round_vote(px, py, ok)
             if voted is None:
                 return None
-            keep = voted
-            ellipse = cv2.fitEllipse(np.stack([px[keep], py[keep]], axis=1))
-            (ex, ey), (a, b), ang = ellipse
-            if min(a, b) < STRETCHED * min(shape, 1 / shape) * max(a, b):
-                return None
+            keep, ((ex, ey), (a, b), ang) = voted
         if not all(math.isfinite(v) for v in (ex, ey, a, b, ang)):
             return None
         if not (self.min_d <= (a + b) / 2 <= self.max_d):
@@ -606,20 +600,45 @@ class PupilDetector:
         )
 
 
-def _turned_vote(px: np.ndarray, py: np.ndarray, ok: np.ndarray) -> tuple[float, np.ndarray | None]:
+Vote = tuple[np.ndarray, tuple]  # the rays, and the ellipse through them
+
+
+def _round_vote(px: np.ndarray, py: np.ndarray, ok: np.ndarray) -> Vote | None:
+    keep = _circle_vote(px, py, ok)
+    return None if keep is None else _through(px, py, keep, 1.0)
+
+
+def _turned_vote(px: np.ndarray, py: np.ndarray, ok: np.ndarray) -> Vote | None:
     """``_circle_vote`` for a pupil that may have turned to the side or up: made wide again, it is a
-    circle. The shape that most rays agree with; a rounder one when the difference is small."""
-    best: tuple[float, np.ndarray | None] = (1.0, None)
+    circle. The shape that most rays agree with; a rounder one when the difference is small and the
+    ellipse through its rays is really that round. (Under a hanging lid only the lower part of the
+    edge is left, and nearly every shape fits it.)"""
+    found = []
     for shape in TURNED_SHAPES:
-        keep = _circle_vote(px / shape, py, ok)
-        if keep is not None and (best[1] is None or keep.sum() > MORE_RAYS * best[1].sum()):
-            best = (shape, keep)
-    return best
+        keep = _circle_vote(px / shape, py, ok, bounded=True)
+        if keep is not None:
+            found.append((shape, keep))
+    most = max((int(keep.sum()) for _, keep in found), default=0)
+    for shape, keep in found:
+        if MORE_RAYS * keep.sum() >= most and (vote := _through(px, py, keep, shape)) is not None:
+            return vote
+    return None
 
 
-def _circle_vote(px: np.ndarray, py: np.ndarray, ok: np.ndarray) -> np.ndarray | None:
+def _through(px: np.ndarray, py: np.ndarray, keep: np.ndarray, shape: float) -> Vote | None:
+    ellipse = cv2.fitEllipse(np.stack([px[keep], py[keep]], axis=1))
+    a, b = ellipse[1]
+    flat = STRETCHED * min(shape, 1 / shape) * max(a, b)
+    return (keep, ellipse) if min(a, b) >= flat else None
+
+
+def _circle_vote(
+    px: np.ndarray, py: np.ndarray, ok: np.ndarray, bounded: bool = False
+) -> np.ndarray | None:
     """The rays that agree with the circle most rays agree with (fixed triples of rays,
-    no random numbers), or None. A pupil is nearly round; a lash is not on its circle."""
+    no random numbers), or None. A pupil is nearly round; a lash is not on its circle. ``bounded``:
+    only circles as large as the points themselves. Three points in one line, along a lid, give a
+    circle of 20 m, and 6 % of that is near enough for every ray."""
     i = np.flatnonzero(ok)
     n = len(i)
     if n < MIN_POINTS:
@@ -636,6 +655,11 @@ def _circle_vote(px: np.ndarray, py: np.ndarray, ok: np.ndarray) -> np.ndarray |
     b2, c2 = bx * bx + by * by, cx * cx + cy * cy
     ux, uy = (cy * b2 - by * c2) / d, (bx * c2 - cx * b2) / d
     r = np.hypot(ux, uy)
+    if bounded:
+        fits = r <= max(np.ptp(px[i]), np.ptp(py[i]))
+        if not fits.any():
+            return None
+        a, ux, uy, r = (v[fits] for v in (a, ux, uy, r))
     x, y = px[a] + ux, py[a] + uy
     away = np.abs(np.hypot(px[i][None, :] - x[:, None], py[i][None, :] - y[:, None]) - r[:, None])
     agree = away <= np.maximum(1.5, VOTE_TOLERANCE * r)[:, None]

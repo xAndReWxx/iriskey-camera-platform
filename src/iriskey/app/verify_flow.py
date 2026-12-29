@@ -23,13 +23,20 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 
-from iriskey.app.attempt import AttemptAnalysis, FlowOutcome, conclude, place_of
+from iriskey.app.attempt import (
+    AttemptAnalysis,
+    FlowOutcome,
+    conclude,
+    place_of,
+    watch_tracker,
+)
 from iriskey.app.biometrics import AnyThreshold, Gallery
 from iriskey.core.eyes import NONE, Hidden
 from iriskey.core.frame import Frame
 from iriskey.modules.eye import make_detector, make_tracker
 from iriskey.modules.eye.calibration import Scale
 from iriskey.modules.eye.quality import IrisQuality
+from iriskey.modules.eye.tracker import PupilTracker
 from iriskey.vision.gaze import GazeWatch
 from iriskey.vision.liveness import Calibration
 
@@ -88,8 +95,7 @@ class VerifyFlow:
         ``MAX_RESPONSE_GAP_S`` between two frames (lost by the sensor: the camera numbers
         delivered frames only) makes the liveness invalid (A29)."""
         tracker = make_tracker(make_detector(self._settings), self._scale, self._fps, MAX_BLINK_MS)
-        sideways = make_detector(self._settings, turned=True)  # only for the watching
-        side_tracker = make_tracker(sideways, self._scale, self._fps, MAX_BLINK_MS)
+        side_tracker: PupilTracker | None = None  # only for the watching
         analysis = AttemptAnalysis(tracker, IrisQuality())
         analysis.set_onset(onset_ns)
         analysis.hole = dropped_frames > 0
@@ -102,6 +108,16 @@ class VerifyFlow:
                 analysis.add(frame)
                 gaze.before(ts, place_of(tracker.last_pupil))
             else:  # the recording may end before the watching does: then no look was seen
+                if side_tracker is None:
+                    last = gaze.last_place
+                    side_tracker = watch_tracker(
+                        self._settings,
+                        None if last is None else (last.cx, last.cy),
+                        (frame.pixels.shape[0], frame.pixels.shape[1]),
+                        self._scale,
+                        self._fps,
+                        MAX_BLINK_MS,
+                    )
                 side_tracker.update(frame.index, ts, frame.pixels)
                 gaze.add(ts, place_of(side_tracker.last_pupil))
         outcome = conclude(
