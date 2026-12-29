@@ -7,6 +7,7 @@ import math
 from collections.abc import Callable
 from functools import lru_cache
 
+import cv2
 import numpy as np
 import pytest
 
@@ -126,6 +127,17 @@ def test_the_mode_finds_a_flat_pupil_and_changes_nothing_for_a_round_one() -> No
         a, b = usual.detect(straight), sideways.detect(straight)
         assert a is not None and a == b
     assert found["sideways"] >= 7 and found["usual"] < found["sideways"]
+
+
+def test_a_very_far_look_is_found_also_from_a_greater_distance() -> None:
+    """60 degrees, at 11 px per mm: there the iris of a turned eye is smaller than any iris that
+    looks into the camera, and the pupil was not accepted (try 19)."""
+    detector, found = make_detector({}, turned=True), 0
+    for seed in range(8):
+        img, truth = Face(seed, "infrared").picture(60)
+        p = detector.detect(cv2.resize(img, None, fx=0.8, fy=0.8, interpolation=cv2.INTER_AREA))
+        found += p is not None and abs(p.cx - 0.8 * truth.cx) < 0.15 * truth.height
+    assert found >= 6
 
 
 def test_the_lid_is_seen_at_the_upper_edge_of_the_pupil() -> None:

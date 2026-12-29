@@ -408,7 +408,7 @@ def test_the_program_sends_the_last_message_before_it_ends(
 @pytest.mark.parametrize(
     ("state", "big", "spoken"),
     [
-        ("wait", "...", "Nearly done. Keep looking into the camera."),
+        ("wait", "...", "Nearly done."),
         ("match", "MATCH", "MATCH, Test. Not a check of a living eye."),
         ("no_match", "NO MATCH", "NO MATCH, I do not know this eye."),
         ("no_decision", "NO DECISION", "NO DECISION, Not clear. Try again."),

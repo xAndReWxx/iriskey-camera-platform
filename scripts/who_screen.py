@@ -40,8 +40,10 @@ HINTS = {
     "ok": "Good. Hold still.",
     "again": "Move away. Then come back for the next try.",
 }
+WAIT, NEARLY_DONE = "wait", "Nearly done."  # said without the rest: that would take 3.9 s, and
+# a person who looks to the side to raise the alarm waits for the end of the words (ISSUE-115)
 ANSWERS = {  # of alarm_live.py: never which eye it was, or whether an alarm was sent
-    "wait": ("...", "Nearly done. Keep looking into the camera."),
+    WAIT: ("...", "Nearly done. Keep looking into the camera."),
     "match": ("MATCH", "Test. Not a check of a living eye."),
     "no_match": ("NO MATCH", "I do not know this eye."),
     "no_decision": ("NO DECISION", "Not clear. Try again."),
@@ -139,7 +141,9 @@ def _show(kind: str, big: str, small: str) -> dict[str, str]:
 
 
 def spoken(shown: dict[str, str]) -> str:
-    if shown["kind"] in ("looking", "wait"):
+    if shown["kind"] == WAIT:
+        return NEARLY_DONE
+    if shown["kind"] == "looking":
         return shown["small"]
     return f"{shown['big']}, {shown['small']}"
 

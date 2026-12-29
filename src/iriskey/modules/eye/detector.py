@@ -184,7 +184,7 @@ class PupilDetector:
         if self.max_d / scales[-1] > math.sqrt(SCALE_STEP):
             scales.append(self.max_d)
         self._scales = tuple(scales)
-        self._iris = IrisCheck() if check_iris else None
+        self._iris = IrisCheck(turned) if check_iris else None
         self._turned = turned
 
     def needed_contrast(self, surround: float) -> float:

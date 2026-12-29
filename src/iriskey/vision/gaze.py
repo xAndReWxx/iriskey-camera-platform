@@ -7,7 +7,8 @@ An eye that turns does two things in the picture: the pupil moves that way, abou
 sin(angle), **and** it gets narrower in that direction, about cos(angle). A head that only moves
 does the first, not the second. So a picture counts for a look only when both are there:
 
-- moved at least ``MIN_SHIFT_MM`` from where it was;
+- moved at least ``MIN_SHIFT_MM`` from where it was when the eye last looked straight (the head may
+  have moved on since the watching began);
 - its size in that direction, compared with its size across it, is at most ``MAX_SQUEEZE`` x what it
   was. Together: about 23 degrees.
 
@@ -49,6 +50,7 @@ WATCH_S = 4.5
 HOLD_S = (1.6, 2.6)  # the shortest and the longest ``hold_s``
 REFERENCE_S = 0.5  # the last moment before the watching: the eye looks into the camera
 MIN_REFERENCE = 3  # pictures of the pupil in that time
+STRAIGHT_S = 0.3  # the place of a straight eye: the middle of its last pictures
 MIN_SHIFT_MM = 3.0
 MAX_SQUEEZE = 0.92
 WHOLE = (0.85, 1.25)  # x the size across, before: outside this it is not the whole pupil
@@ -113,7 +115,9 @@ class GazeWatch:
         self._hold_s = hold_s
         self._before: deque[tuple[int, PupilPlace]] = deque()
         self._seen: list[_Seen] = []
-        self._reference: PupilPlace | None = None  # the eye that looks into the camera, upright
+        self._size: tuple[float, float] | None = None  # px, the pupil of the straight eye
+        self._straight: list[tuple[int, float, float]] = []  # its last places
+        self._elsewhere: list[tuple[int, float, float]] = []  # straight too, but at a new place
 
     def before(self, ts_ns: int, place: PupilPlace | None) -> None:
         """A picture from before the watching."""
@@ -125,11 +129,9 @@ class GazeWatch:
     def add(self, ts_ns: int, place: PupilPlace | None) -> None:
         if not self._seen and len(self._before) >= MIN_REFERENCE:
             places = [p for _, p in self._before]
-            x, y, high, wide = (
-                float(np.median([getattr(p, name) for p in places]))
-                for name in ("cx", "cy", "height", "width")
-            )
-            self._reference = PupilPlace(x, y, high, wide, 90.0)
+            wide, high = ([getattr(p, name) for p in places] for name in ("width", "height"))
+            self._size = float(np.median(wide)), float(np.median(high))
+            self._straight = [(ts, p.cx, p.cy) for ts, p in self._before]
         self._seen.append(_Seen(ts_ns, None) if place is None else self._judge(ts_ns, place))
 
     @property
@@ -156,13 +158,18 @@ class GazeWatch:
         return out
 
     def _judge(self, ts_ns: int, place: PupilPlace) -> _Seen:
-        ref = self._reference
-        if ref is None:
+        if self._size is None:
             return _Seen(ts_ns, NONE)
-        x = (place.cx - ref.cx) / self._px_per_mm
-        y = (place.cy - ref.cy) / self._px_per_mm  # the picture stands upright: up is negative
-        wide, high = place.width / ref.width, place.height / ref.height
+        wide, high = place.width / self._size[0], place.height / self._size[1]
         whole_width, whole_height = (WHOLE[0] <= size <= WHOLE[1] for size in (wide, high))
+        x, y = (  # mm; the picture stands upright: up is negative
+            (now - float(np.median(was))) / self._px_per_mm
+            for now, was in zip(
+                (place.cx, place.cy), list(zip(*self._straight, strict=True))[1:], strict=True
+            )
+        )
+        if whole_width and whole_height and MAX_SQUEEZE < wide / high < 1 / MAX_SQUEEZE:
+            self._looks_straight(ts_ns, place, math.hypot(x, y) <= MIN_SHIFT_MM)
         side = RIGHT if x < 0 else LEFT  # the picture is not mirrored
         look = NONE
         if abs(x) >= MIN_SHIFT_MM and whole_height and wide <= MAX_SQUEEZE * high:
@@ -180,6 +187,15 @@ class GazeWatch:
         elif max(abs(x), -y) >= MIN_SHIFT_MM and not (whole_width and whole_height):
             look = PART
         return _Seen(ts_ns, look, x, y)
+
+    def _looks_straight(self, ts_ns: int, place: PupilPlace, near: bool) -> None:
+        """The head moves slowly, so the place moves on with it. At a new place it takes some
+        pictures: a single one may be a turned eye with a lid over it."""
+        places = self._straight if near else self._elsewhere
+        places[:] = [p for p in places if p[0] >= ts_ns - STRAIGHT_S * 1e9]
+        places.append((ts_ns, place.cx, place.cy))
+        if near or len(places) >= MIN_REFERENCE:
+            self._straight, self._elsewhere = places, []
 
     def _whole(self) -> list[str | None]:
         """``PART`` counts as the look next to it at the same place, or as not found."""

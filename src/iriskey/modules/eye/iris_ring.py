@@ -8,6 +8,9 @@ distance. Each side is looked at in three overlapping fans (up, middle, down), b
 lid can hide the upper or the lower part. The left and the right fan that agree best
 count, not the clearest ones: the clearest edge can be the line of the lashes.
 
+The iris of an eye that is turned far to the side is narrower too. ``turned`` accepts that; the
+detector uses it only while a look is watched for.
+
 It is a quick check (one centre, no search), used by the detector for every find.
 The exact iris circle comes later from ``vision.iris.segment``.
 """
@@ -25,6 +28,7 @@ RAYS_PER_SIDE = 17
 FANS = (slice(0, 9), slice(4, 13), slice(8, 17))  # of the rays of one side
 MIN_RATIO, MAX_RATIO = 1.22, 11.0  # iris / pupil radius; wide, a first outline is rough
 IRIS_PX = (35.0, 180.0)  # iris radius in the eye modes: from about 25 cm to about 6 cm
+TURNED = 0.5  # x the smallest iris radius: the iris of an eye that is turned by 60 degrees
 STEP_PX = 1.0
 WINDOW_PX = 7  # levels are compared over this many px before and after the edge
 MIN_RISE = 7.0  # grey levels from iris to white, on the weaker side
@@ -40,7 +44,8 @@ class IrisRing:
 
 
 class IrisCheck:
-    def __init__(self) -> None:
+    def __init__(self, turned: bool = False) -> None:
+        self._smallest = IRIS_PX[0] * (TURNED if turned else 1.0)
         half = math.radians(SECTOR_DEG)
         side = np.linspace(-half, half, RAYS_PER_SIDE, dtype=np.float32)
         angles = np.concatenate([side, side + math.pi])
@@ -51,7 +56,7 @@ class IrisCheck:
         h, w = y.shape
         if not (all(map(math.isfinite, (cx, cy, r))) and 0 <= cx < w and 0 <= cy < h and r > 0):
             return None  # a first outline can lie outside the picture (ISSUE-055)
-        low = max(MIN_RATIO * r, IRIS_PX[0]) - WINDOW_PX
+        low = max(MIN_RATIO * r, self._smallest) - WINDOW_PX
         high = min(MAX_RATIO * r, IRIS_PX[1]) + WINDOW_PX
         t = np.arange(max(low, 1.1 * r), high, STEP_PX, dtype=np.float32)
         if len(t) < 3 * WINDOW_PX:

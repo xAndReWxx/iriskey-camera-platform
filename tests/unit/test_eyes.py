@@ -179,6 +179,21 @@ def test_a_look_needs_a_turned_eye_for_long_enough(places, look: str) -> None:  
     assert _look(places) == look
 
 
+def test_a_look_is_measured_from_the_last_place_of_the_straight_eye() -> None:
+    """On the real eye the head went down by 4 mm before the eye went up by 6 (try 18)."""
+
+    def slow(t: float) -> float:
+        return -4.0 * min(1.0, t / 1.5)  # mm up
+
+    assert _look(lambda t: _up(30 if t > 2.0 else 0, slow(t))) == UP
+    assert _look(lambda t: _up(0, slow(t))) == NONE
+    assert _look(lambda t: _up(0, -8 * min(1.0, t))) == NONE  # the head only
+    # one picture that seems straight, in the middle of a look, does not move the place
+    assert _look(lambda t: _place(0, 7) if 2.0 < t < 2.04 else _place(45 if t > 1 else 0)) == RIGHT
+    # but an eye that looks straight again at another place does
+    assert _look(lambda t: _place(0, 6 if t > 1 else 0)) == NONE
+
+
 def test_without_a_view_before_nothing_is_claimed() -> None:
     assert _look(lambda t: _place(30), before=lambda i: None) == NONE
 
