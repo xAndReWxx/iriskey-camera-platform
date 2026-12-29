@@ -13,7 +13,7 @@ preview to a laptop, event consumers. The platform **reports**; it never opens a
 | Iris templates (biometric) | same folders, `.iktpl` | sealed, bound to subject + name, versioned format, strict parse (A26) |
 | Data key | `~/.config/iriskey/data.key` | 0600 in 0700, outside data dir and repo (checked at start); user keeps a backup off the Pi |
 | Preview token, events key | `~/.config/iriskey/` | same as the data key |
-| Which eye matched, and a look to one side (silent alarm) | `verify_result.eye`, `eye.key` | keyed code, new in every event, same length (A41); `eye.key` like the data key, a copy only on the door computer |
+| Which eye matched, and a look to one side or up (silent alarm) | `verify_result.eye`, `eye.key` | keyed code, new in every event, same length (A41, A42); `eye.key` like the data key, a copy only on the door computer |
 | Code-to-person list | off the Pi, never in the repo | procedure (A19) |
 | Decisions (match / liveness) | events | HMAC-signed (A29); decisions and counts only (A26, A28) |
 | Eyes of participants | the rig | IR interlock + hardware time limit (Sprint 8, ISSUE-059), LED < 3 Hz (A28), consent (P6-T4) |

@@ -20,13 +20,13 @@ pytest.importorskip("cv2")
 
 from fixtures.approved_ir import drawn_light, let_the_watchdog_see  # noqa: E402
 from fixtures.live_eye import METADATA, SCALE, LiveEye, Scene  # noqa: E402
-from iriskey.app import live  # noqa: E402
+from iriskey.app import live, verify_flow  # noqa: E402
 from iriskey.app.biometrics import DemoThreshold, EnrollmentRefused, Gallery, enroll  # noqa: E402
 from iriskey.app.live import IterFeed, LiveSession  # noqa: E402
 from iriskey.app.tries import TryLimit  # noqa: E402
 from iriskey.app.verify_flow import VerifyFlow, emit_outcome  # noqa: E402
 from iriskey.core.events import EventWriter  # noqa: E402
-from iriskey.core.eyes import LEFT, LOOKS, NONE, RIGHT, UP, WORDS, Hidden  # noqa: E402
+from iriskey.core.eyes import BLIND, LEFT, LOOKS, NONE, RIGHT, UP, WORDS, Hidden  # noqa: E402
 from iriskey.core.frame import Frame  # noqa: E402
 from iriskey.core.sealed import DataKey  # noqa: E402
 from iriskey.gpio.fake import FakeGpio  # noqa: E402
@@ -167,7 +167,7 @@ def runs(store: TemplateStore, tmp_path_factory: pytest.TempPathFactory) -> dict
         ("right looks up", "match", (RIGHT, UP)),
         ("a short look", "match", (RIGHT, NONE)),
         ("the head moves", "match", (RIGHT, NONE)),
-        ("goes away", "match", (RIGHT, NONE)),
+        ("goes away", "match", (RIGHT, BLIND)),  # not the same as "looked nowhere"
         ("stranger", "no_match", (NONE, NONE)),
         ("stranger looks right", "no_match", (NONE, NONE)),  # only a match says something
     ],
@@ -334,7 +334,7 @@ def test_the_infrared_light_ends_the_same_way(
     for name in ("guide", "answer"):
         moments = [[ns for n, _, ns in seen if n == name] for _, seen in runs]
         assert moments[0] == moments[1] == moments[2], name
-    assert [look for look, _ in runs] == [NONE, RIGHT, NONE]
+    assert [look for look, _ in runs] == [NONE, RIGHT, BLIND]
 
 
 @pytest.mark.parametrize("infrared", [False, True])
@@ -349,7 +349,7 @@ def test_a_look_that_starts_at_the_word_is_seen(
     assert seen == RIGHT
 
 
-def test_a_recording_gives_the_same_answer_and_a_short_one_no_look(store: TemplateStore) -> None:
+def test_a_recording_gives_the_same_answer_and_a_short_one_is_blind(store: TemplateStore) -> None:
     eye = LiveEye(lambda t: Scene(person=9, look=30.0 if t > 2.0 + AFTER_FLASH_S + 0.3 else 0.0))
     eye.onset = 9_000_000_000
     flow = VerifyFlow(Gallery([store]), LIMIT, CAL, SCALE, eye.fps)
@@ -358,7 +358,36 @@ def test_a_recording_gives_the_same_answer_and_a_short_one_no_look(store: Templa
     eye = LiveEye(lambda _t: Scene(person=9), seconds=6.5)
     eye.onset = 9_000_000_000
     out = flow.run(eye, eye.onset, "s001")
-    assert (out.verify.decision, out.verify.eye, out.look) == ("match", LEFT, NONE)
+    assert (out.verify.decision, out.verify.eye, out.look) == ("match", LEFT, BLIND)
+
+
+def test_only_the_watching_uses_the_search_for_turned_eyes(
+    store: TemplateStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ISSUE-115, cause 2: real looks to the right are lost without it. The rest keeps its own."""
+    session = LiveSession(
+        IterFeed(LiveEye()),
+        scale=SCALE,
+        fps=30.0,
+        settings={},
+        emit=lambda _n, _f: None,
+        tell=lambda _t: None,
+        attempt_id=ATTEMPT,
+        source="camera",
+        look_hold_s=2.2,
+    )
+    assert session._side_tracker.detector._turned and not session._tracker.detector._turned
+    assert session._gaze._hold_s == 2.2
+    made: list[bool] = []
+    make = verify_flow.make_detector
+    monkeypatch.setattr(
+        verify_flow,
+        "make_detector",
+        lambda settings, turned=False: made.append(turned) or make(settings, turned=turned),
+    )
+    eye = LiveEye(lambda _t: Scene(person=9), seconds=2.2)
+    VerifyFlow(Gallery([store]), LIMIT, CAL, SCALE, eye.fps).run(eye, 9_000_000_000, "s001")
+    assert made == [False, True]
 
 
 # --- saving the eyes --------------------------------------------------------------------------

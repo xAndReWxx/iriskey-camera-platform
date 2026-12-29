@@ -20,24 +20,84 @@ When resolved, fill in root cause, fix and the regression test. Newest first.
 
 ---
 
-### ISSUE-115 — A real look to the right was missed: the words and the reaction take more than a second
-- Date: 2026-12-29 · Sprint/Task: S18-T6 · Severity: high · Status: fixed in software, being tried on the real eye
+### ISSUE-119 — Infrared: the watching for a look often gets no light, and "15 s in any minute" starts new with every attempt
+- Date: 2026-12-29 · Sprint/Task: S18-T6 / S15 (found by the code review) · Severity: high before infrared is used · Status: open
+- Symptom (by reading and calculating; infrared was never used on an eye): (1) one attempt may use 15 s of light in a minute.
+  Aiming 5 s + measuring 4.5 s + watching 4.65 s = 14.15 s fits. With a second aiming pulse of 2.3 s or more nothing is left for
+  the watching, so a look cannot raise the alarm. (2) `left_s()` counts only the pulses of its own process. Two attempts
+  40 s apart can give 20 to 28 s of light in one minute. The limit of a day (300 s) and of a pulse (5 s) still hold.
+- Partly solved: in (1) the receiver now gets "trouble" (`blind`), so nobody waits for an alarm that cannot come.
+- Still to do **before infrared is approved**: count the pulses of the last 60 s from `light-day.json` for every process; the user
+  decides whether an attempt that needs a second aiming pulse ends with `light_limit` instead of a match without watching.
+- Regression test: `tests/replay/test_ir_attempt.py` for the length of the pulses; the rest is open
+- Evidence: code reading
+
+### ISSUE-118 — After a match the eye was gone, and the receiver heard "nothing"
+- Date: 2026-12-29 · Sprint/Task: S18-T6 (found by the code review) · Severity: high · Status: fixed
+- Symptom: somebody pulls the person away or covers the camera right after "Nearly done"; or the camera stops (ISSUE-117); or no
+  light is left. The door shows MATCH, no look can be seen, and the receiver gets "nothing": the same as "looked nowhere".
+- Root cause: one word (`none`) for two different things.
+- Fix: a fifth word for the look, `blind`: no pupil, or none that can be judged, for as long as a look needs (1.8 of the 4.5 s).
+  The door program makes "trouble" of it: a short low sound, not the siren, because a person who only leaves early does the
+  same. An alarm by the eye still wins. The screen, the moments and the sizes are the same.
+- Found on the way and fixed: (1) a look was lost when the eye relaxed for 0.1 s or went up in two steps, because the "place of
+  the straight eye" moved with it; now only a clearly round pupil moves it. (2) A blink at the end of the measurement took away
+  the pictures to compare with. (3) An old platform with a new door program would have missed every look up in silence: the
+  label of the hidden code is now `iriskey.eye/v2`, so any mismatch is "trouble" at the first match. (4) `alarm_live.py` sent
+  "alive" lines while an answer was due; their moments could show that the eye looked away.
+- Regression test: `tests/unit/test_eyes.py`, `tests/unit/test_alarm.py` (`test_an_eye_that_was_gone_after_the_match_is_trouble`,
+  `test_a_platform_of_another_version_is_trouble_at_the_first_match`), `tests/unit/test_alarm_live.py`,
+  `tests/replay/test_which_eye.py`
+- Evidence: synthetic
+
+### ISSUE-117 — The camera stops in the middle of a session: "no frame for 2.0 s: camera stalled"
+- Date: 2026-12-29 · Sprint/Task: S18-T6 · Severity: high (no camera, no alarm) · Status: workaround (cable reseated); watch it
+- Symptom: two stops within 6 minutes (exit code 3, "camera stalled"). Before them libcamera wrote "PDAF data in unsupported
+  format" and "Lin/Log histogram mismatch" 35 times: the data from the sensor arrived broken. It began 30 minutes after the
+  start, and only while a person was close to the camera. Alone, the camera ran for 35 s without one such line.
+- Root cause: probably the ribbon cable, moved by the person (not proven). The program did the right thing: it stopped and
+  said why.
+- Fix / workaround: the user reseated the cable; after that 4 minutes with a person and no broken line. **Reseat it only with
+  the power off** (this time the Pi was still running), and fix it so that nobody can move it.
+- Regression test: n/a: hardware. Before a long session, count "PDAF data" in the output: it must be 0.
+- Evidence: physical camera
+
+### ISSUE-116 — A lid that hangs over the pupil looks like a look up: a false alarm
+- Date: 2026-12-29 · Sprint/Task: S18-T6 (looking up, A42) · Severity: high · Status: fixed, a small rest is known
+- Symptom (found while building, before any use): with the first rule for "up", a straight eye with the lid over 20 to 45 % of
+  the pupil, in a head that went up by 4 mm, counted as a look up in 35 of 132 drawn pictures.
+- Root cause: the lid cuts the pupil from above, so it is lower than wide, exactly as in an eye that turned up.
+- Fix: when an eye looks up the lid goes up with it. So a look up counts only when at least 70 % of the upper edge of the
+  pupil is visible (`PupilResult.top_coverage`).
+- Known rest: where skin and iris are equally bright, the lid looks like the edge of the pupil. Of 80 drawn visits with a lid
+  over 15 to 40 % of the pupil **and** a head that goes up by 5 mm, 2 still count as a look up (19 without the check). On the
+  real eye: not seen, but few tries.
+- Regression test: `tests/unit/test_turned_eye.py::test_a_lid_over_the_pupil_is_no_look_up`, `tests/unit/test_eyes.py`
+- Evidence: synthetic
+
+### ISSUE-115 — A real look to the side was missed: 7 tries, no alarm
+- Date: 2026-12-29 · Sprint/Task: S18-T6 · Severity: high · Status: fixed; worked in the last round on the real eye
 - Symptom: first tries on the real eye. The person looked right after "Nearly done"; the answer was MATCH and no alarm came.
   One other try ended with TROUBLE at the receiver: the eye was recognised, but not which eye it was.
-- Root cause: (1) the eye turned 1.1 to 1.4 s after the watching began (the words are spoken, then the person reacts), so at
-  most 1.9 of the 3 s were left for a look of 2 s. (2) The person turns the eye by 42 to 48 degrees (pupil 9 to 16 mm to the
-  side). The pupil search refuses a pupil narrower than 0.80 when a lash or a lid covers more than 8 % of its edge, or makes a
-  small circle of a part of it (rule of Sprint 14, right for a straight eye). So the pupil was lost for up to 1.4 s, or had the
-  wrong shape. The drawn eyes of the tests turned by only 30 degrees, and their lids turned along. (3) The oldest saved code of
-  this person has no side; when only that one was close enough, no alarm was possible.
-- Fix: everybody is watched for 4 s (`WATCH_S`); while watching, the search also votes for narrow, upright pupils
-  (`PupilDetector(turned=True)`; recognition and the measurement keep the old search); a side must win by `look_hold_s` over the
-  other one; a picture with a wrong size counts as the look next to it, at the same place; gaps up to 0.5 s are bridged between
-  two looks to the same side; `scripts/alarm_live.py` uses only codes with a side.
-- Drawn eyes (`tests/fixtures/turned_eye.py`, 45 faces, look of 50 degrees after 1.3 s): seen 27 of 45 before, 45 of 45 after;
-  no false look in 179 straight tries (still, two kinds of head movement, going away).
-- Regression test: `tests/unit/test_turned_eye.py`, `tests/unit/test_eyes.py`, `tests/unit/test_alarm_live.py`
-- Evidence: physical camera for the symptom (8 tries, one person), synthetic for the fix
+- Root causes, each one found from the numbers of the tries:
+  1. **Too little time.** The voice needs 1.5 s for "Nearly done." and 3.9 s for the whole sentence, and the person waits for
+     its end. The eye turned 0.3 to 3.3 s after the watching began; of 3 s, 2 had to be a look.
+  2. **The pupil search refused the pupil of a turned eye.** A real look right turns the eye by 42 to 60 degrees; the pupil is
+     then narrower than 0.80, and the rule of Sprint 14 against lashes refused it when a lash or a lid covered more than 8 % of
+     its edge, or made a small circle of a part of it. At 55 degrees also the iris was smaller than the check allowed.
+  3. **The lid** often hangs over half of the pupil of such an eye. Then its height says nothing.
+  4. **The head moves.** The place was measured from the beginning of the watching; the head had moved by 4 mm before the eye did.
+  5. The oldest saved code of this person has no side; when only that one was close enough, no alarm was possible.
+- Why no test found it: the drawn eyes turned by only 30 degrees, and their lids turned along.
+- Fix: watched for 4.5 s, a look needs 1.8 s more than all other directions; the voice says "Nearly done." only. While somebody
+  is watched, the search also votes for narrow pupils (`PupilDetector(turned=True)`); recognition and the measurement keep the
+  old search. The place is measured from where the eye last looked straight. A very narrow pupil counts whatever its height is;
+  a cut one counts next to a clear one at the same place. `scripts/alarm_live.py` uses only codes with a side.
+- Drawn eyes (`tests/fixtures/turned_eye.py`: the face stays, only the eye turns): a look of 50 degrees after 1.3 s was seen in
+  27 of 45 faces before, in 45 of 45 with the new search.
+- Regression test: `tests/unit/test_turned_eye.py`, `tests/unit/test_eyes.py`, `tests/unit/test_alarm_live.py`,
+  `tests/replay/test_which_eye.py`
+- Evidence: physical camera (one person, 25 tries, `docs/reports/sprint-18.md`); the counts are synthetic
 
 ### ISSUE-114 — The camera test of the alarm could miss a look, or see one that was not there
 - Date: 2026-12-28 · Sprint/Task: S18-T6 · Severity: high · Status: fixed

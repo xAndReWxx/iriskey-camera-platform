@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from iriskey.core.events import EventWriter
-from iriskey.core.eyes import LEFT, LOOKS, NONE, RIGHT, UP, WORDS, Hidden
+from iriskey.core.eyes import BLIND, LEFT, LOOKS, NONE, RIGHT, UP, WORDS, Hidden
 
 ROOT = Path(__file__).resolve().parents[2]
 FOLDER = ROOT / "examples" / "consumer"
@@ -145,11 +145,31 @@ def test_a_setting_of_none_never_raises_it(tmp_path: Path) -> None:
 def test_more_than_one_look_can_raise_it(tmp_path: Path) -> None:
     both = alarm.load_settings(_settings_file(tmp_path, alarm_look="right, up"))
     sent = {look: alarm.judge(both, _record(RIGHT, look), True) for look in LOOKS}
-    assert sent == {NONE: "nothing", RIGHT: "alarm", LEFT: "nothing", UP: "alarm"}
+    assert sent == {NONE: "nothing", RIGHT: "alarm", LEFT: "nothing", UP: "alarm", BLIND: "trouble"}
     assert alarm.judge(both, _record(RIGHT, UP), False) == "nothing"  # only after a match
     only_up = alarm.load_settings(_settings_file(tmp_path, alarm_look="up"))
     assert alarm.judge(only_up, _record(RIGHT, RIGHT), True) == "nothing"
     assert alarm.judge(only_up, _record(RIGHT, UP), True) == "alarm"
+
+
+def test_an_eye_that_was_gone_after_the_match_is_trouble(tmp_path: Path) -> None:
+    """Somebody pulls the person away or covers the camera: no look can be seen, and the receiver
+    must not hear "nothing"."""
+    settings = alarm.load_settings(_settings_file(tmp_path))
+    assert alarm.judge(settings, _record(RIGHT, BLIND), True) == "trouble"
+    assert alarm.judge(settings, _record(LEFT, BLIND), True) == "alarm"  # the eye is enough
+    assert alarm.judge(settings, _record(RIGHT, BLIND), False) == "nothing"
+    only_eye = alarm.load_settings(_settings_file(tmp_path, alarm_look="none"))
+    assert alarm.judge(only_eye, _record(RIGHT, BLIND), True) == "nothing"  # looks mean nothing
+
+
+def test_a_platform_of_another_version_is_trouble_at_the_first_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old platform does not know "up". It must not say "looked nowhere" for it."""
+    monkeypatch.setattr("iriskey.core.eyes.LABEL", b"iriskey.eye/v1")
+    settings = alarm.load_settings(_settings_file(tmp_path))
+    assert alarm.judge(settings, _record(RIGHT, NONE), True) == "trouble"
 
 
 def test_a_wrong_key_is_trouble_and_not_silence(tmp_path: Path) -> None:
@@ -609,6 +629,7 @@ def test_the_window_treats_every_match_the_same(tmp_path: Path) -> None:
         {"alarm_look": "down"},
         {"alarm_look": "right, "},
         {"alarm_look": "up, none"},
+        {"alarm_look": "blind"},
         {"receiver": "somewhere"},
         {"receiver": "127.0.0.1:0"},
         {"receiver": ":8765"},

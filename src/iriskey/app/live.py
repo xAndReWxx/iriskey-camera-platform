@@ -4,10 +4,11 @@
     enrol:   aim → collect the sharpest pictures of 2 s → check they agree → store one
 
 **With infrared (S15-P5, A38, ISSUE-082)** the light may be on for 5 s at a time and 15 s in any
-minute, so an attempt has two parts with a dark rest of 1 s between them::
+minute, so an attempt has three parts with a dark rest of 1 s between them::
 
     aim: a pulse of at most 5 s (a second one if needed) → dark →
-    measure: one pulse of 4.5 s = at least 0.5 s before the flash, 1.5 s + 0.2 s after it
+    measure: one pulse of 4.5 s = at least 0.5 s before the flash, 1.5 s + 0.2 s after it → dark →
+    watch: one pulse of 4.65 s, only if that much is left. If not, the look is ``blind``
 
 An aiming pulse starts only when enough light is left for the measurement after it. The flash
 comes at a random time inside the second pulse, and only when the light will last long
@@ -101,7 +102,7 @@ AIM_PULSE_S = 5.0
 MEASURE_PULSE_S = 4.5
 ENROL_PULSE_S = 2.5  # SLOT_S x SLOTS, and a little for the first frames
 SETTLE_S = 0.05  # frames of the first moment may be half dark
-WATCH_PULSE_S = WATCH_S + SETTLE_S + 0.1  # looking to one side; only if this much light is left
+WATCH_PULSE_S = WATCH_S + SETTLE_S + 0.1  # a look to one side or up; if this much light is left
 MEASURED_S = 0.5  # after the last frame of the measurement: time to work off what was waiting
 DONE_S = 0.4  # from the end of the watching to "done": more than the slowest search of a picture
 ANSWER_S = 1.0  # from the end of the watching to the answer: more than the decision ever takes
@@ -191,7 +192,7 @@ class LiveSession:
         has the exposure that was asked for. ``light``: None = the light of the room.
         ``meter``: sets the exposure while the person aims, and then says itself what is
         ``settled`` (A39). ``rng``: tests only. ``look_hold_s``: how long the eye must look to
-        one side after the measurement (A41)."""
+        one side or up after the measurement (A41, A42)."""
         self._feed = feed
         self._scale = scale
         self._emit = emit
@@ -243,7 +244,7 @@ class LiveSession:
 
     def _watch(self) -> int:
         """Watch the eye for ``WATCH_S``, whatever it does: no words, no early end. Returns when the
-        answer leaves (frames' clock). Trouble with the light only means that no look is seen."""
+        answer leaves (frames' clock). Without light, or without frames, the look is ``blind``."""
         too_little = self._light.timed and self._light.left_s() < WATCH_PULSE_S
         dark = too_little or bool(self._light_on(WATCH_PULSE_S))  # no limit is raised for this
         self._say("wait")  # with infrared after the dark rest: from now on a look is seen

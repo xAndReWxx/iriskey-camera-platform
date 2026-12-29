@@ -10,7 +10,8 @@ What comes from ``iriskey_alarm.py`` after every attempt:
 
 - ALARM: the siren, **until somebody presses ENTER** (or for ``--minutes``);
 - TROUBLE: a short low sound. The alarm of the door does not work as it should, for example because
-  of a wrong key: look at it;
+  of a wrong key; or after a match nobody could see the eye any more, for example because the person
+  went away too early, was pulled away, or something covers the camera: have a look;
 - TEST: a short beep;
 - "nothing": no sound and no word (``--show-all`` shows it, to see that a message comes every time).
 
@@ -356,11 +357,14 @@ class Desk:
         if kind == ALARM:
             self._say(f"\n*** ALARM ***  {stamp}{after}\nPress ENTER when you have seen it.")
         elif kind != NOTHING or self._show_all:
-            why = "  The alarm of the door does not work as it should." if kind == TROUBLE else ""
+            why = f"  {WHY_TROUBLE}" if kind == TROUBLE else ""
             self._say(f"{kind.upper()}  {stamp}{after}{why}")
         return kind == ALARM
 
 
+WHY_TROUBLE = (
+    "The eye was gone too early after a match, or the alarm of the door does not work. Have a look."
+)
 NO_SOUND = "\a*** NO SOUND *** The sound output does not work. Watch this screen."
 
 

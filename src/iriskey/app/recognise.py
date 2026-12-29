@@ -18,8 +18,8 @@ is filmed for nothing:
 
 **Which eye (Sprint 18, A41):** ``enrol`` needs ``eye`` (right or left, of the person); the word is
 saved inside the encrypted file. ``verify`` needs ``eye.key`` and says which eye it was, and whether
-it looked to one side afterwards, only as a hidden code in ``verify_result``: never in words, in
-the exit code or in the time it takes.
+it looked to one side or up afterwards, only as a hidden code in ``verify_result``: never in words,
+in the exit code or in the time it takes.
 
 **Infrared (S15-P5, A38):** only with ``ir.enabled`` in the config, and then only when the safety
 document is approved; ``app.light`` checks that before the camera opens, and somebody must type

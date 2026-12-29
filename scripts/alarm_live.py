@@ -351,9 +351,11 @@ class _Desk:
         self._start = now if self._start is None else self._start
         if now - self._start > self._seconds:
             return None
-        if now - self._alive >= ALIVE_S:
+        # Notices when nobody reads any more. Not while an answer is due: a search for an eye that
+        # looks away takes longer, and the moment of these lines would show it.
+        if not self._must_end and now - self._alive >= ALIVE_S:
             self._alive = now
-            self.say({"state": "alive"})  # notices when nobody reads any more
+            self.say({"state": "alive"})
         return frame
 
     def _look(self, frame: Frame, silent: bool = False) -> bool:

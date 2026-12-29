@@ -6,10 +6,14 @@ know either what raises an alarm: that is a private setting of the door program 
 
 ``Hidden`` is the only form in which the two words leave the platform::
 
-    HMAC-SHA256(eye.key, "iriskey.eye/v1" 0 event_id 0 attempt_id 0 value)
+    HMAC-SHA256(eye.key, "iriskey.eye/v2" 0 event_id 0 attempt_id 0 value)
 
 ``value`` always has the same length. The code is new in every event, because ``event_id`` is.
 Without ``eye.key`` it looks random; with the key the door program tries the few possible values.
+
+The look ``blind``: the eye could not be seen long enough to say where it looked. A new word needs a
+new number in the label: then a platform and a door program that do not fit together give "trouble"
+at the first match, and not silence at the first real alarm.
 
 ``closer_entry`` is the rule for two saved eyes (``docs/which-eye-proposal.md``, section 2): never a
 guess, because a wrong guess is a false alarm or a missed one.
@@ -23,13 +27,13 @@ import hashlib
 import hmac
 import math
 
-RIGHT, LEFT, UP, NONE = "right", "left", "up", "none"
+RIGHT, LEFT, UP, BLIND, NONE = "right", "left", "up", "blind", "none"
 EYES = (RIGHT, LEFT)  # of the person, not of the picture
 WORDS = (NONE, *EYES)  # first part of the hidden value: the eye
-LOOKS = (*WORDS, UP)  # second part: where it looked
+LOOKS = (*WORDS, UP, BLIND)  # second part: where it looked
 UNCLEAR = "unclear"
 EYE_MARGIN = 0.05  # normalised HD: the two saved eyes must differ by at least this much
-LABEL = b"iriskey.eye/v1"
+LABEL = b"iriskey.eye/v2"
 KEY_BYTES = 32
 _WIDTH = 5  # the longest word
 

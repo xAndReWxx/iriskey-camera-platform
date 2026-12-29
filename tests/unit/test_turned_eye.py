@@ -12,11 +12,12 @@ import numpy as np
 import pytest
 
 from fixtures.hard_scene import hard_scene
-from fixtures.turned_eye import PX_PER_MM, Face
+from fixtures.turned_eye import PX_PER_MM, Face, H, W
 from iriskey.app.attempt import place_of
-from iriskey.core.eyes import LEFT, NONE, RIGHT, UP
+from iriskey.core.eyes import BLIND, LEFT, NONE, RIGHT, UP
 from iriskey.modules.eye import make_detector, make_tracker
 from iriskey.modules.eye.calibration import scale_for
+from iriskey.vision import gaze
 from iriskey.vision.gaze import WATCH_S, GazeWatch
 
 HZ = 10
@@ -44,12 +45,13 @@ def _visit(
     scale, watch = scale_for(1536, 125.0), GazeWatch(PX_PER_MM)
     before = make_tracker(make_detector({}), scale, HZ, 500.0)
     tracker = make_tracker(make_detector({}, turned=turned), scale, HZ, 500.0)
-    noise = np.random.default_rng(seed)
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(0, 1.5, (H, W)).astype(np.float32)  # moved around: new for every picture
     for i in range(-HZ, round(WATCH_S * HZ) + 1):
         t, ts = i / HZ, (i + 50) * 10**9 // HZ
         shift = tuple(-round(mm * PX_PER_MM) for mm in head_mm(t))
         img = np.roll(_picture(kind, seed, eye(t)), (shift[1], shift[0]), (0, 1))
-        img = img.astype(np.float32) + noise.normal(0, 1.5, img.shape).astype(np.float32)
+        img = img + np.roll(noise, rng.integers(0, H, 2), (0, 1))
         frame = np.clip(np.rint(img), 0, 255).astype(np.uint8)
         search = before if t < 0 else tracker
         search.update(i, ts, frame)
@@ -74,31 +76,36 @@ def test_a_real_look_is_seen_after_the_time_to_react(
 ) -> None:
     """Of 8 faces. Some are missed: a lash can lie right along the edge of a narrow pupil."""
     looks = _looks(right, up)
-    assert set(looks) <= {look, NONE} and looks.count(look) >= seen
+    assert set(looks) <= {look, NONE, BLIND} and looks.count(look) >= seen
 
 
-def test_a_head_that_moves_is_no_look_also_with_a_lid_over_the_pupil() -> None:
-    """The lid makes the pupil of a straight eye flat, as a look up does. Without the check of its
-    upper edge every third such picture was a "look up". One of these 48 visits may still be one:
-    where skin and iris are equally bright, the lid looks like the edge of the pupil."""
+def _with_a_lid(right: float, up: float, lids: tuple[float | None, ...]) -> list[str]:
+    """The eye looks into the camera; the head moves (mm, in 1 s), and the lid comes down at once,
+    so that the place of the straight eye cannot follow."""
 
-    wrong = []
-    for right, up in ((8.0, 0.0), (0.0, 5.0)):
+    def head(t: float) -> tuple[float, float]:
+        grown = min(1.0, max(0.0, t))
+        return right * grown, up * grown
 
-        def head(t: float, right: float = right, up: float = up) -> tuple[float, float]:
-            grown = min(1.0, max(0.0, t))
-            return right * grown, up * grown
+    return [
+        _visit(kind, seed, lambda t, lid=lid: (0.0, 0.0, lid if t > 0 else None), head)
+        for lid in lids
+        for kind, seed in FACES
+    ]
 
-        for lid in (None, 0.1, 0.25):
-            for kind, seed in FACES:
-                answer = _visit(
-                    kind,
-                    seed,
-                    lambda t, lid=lid: (0.0, 0.0, lid if t > 0.5 else None),
-                    head,
-                )
-                wrong += [(answer, kind, seed, lid)] if answer != NONE else []
-    assert len(wrong) <= 1, wrong
+
+def test_a_head_that_moves_is_no_look() -> None:
+    assert not {RIGHT, LEFT, UP} & {*_with_a_lid(8, 0, (None,)), *_with_a_lid(0, 5, (None,))}
+
+
+def test_a_lid_over_the_pupil_is_no_look_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ISSUE-116: the lid makes the pupil of a straight eye flat, as a look up does. A few may still
+    be taken for a look: where skin and iris are equally bright, the lid looks like the edge of the
+    pupil (with 20 faces and 4 lids: 2 of 80 visits, and 19 without the check)."""
+    lids = (0.15, 0.25)
+    assert _with_a_lid(0, 5, lids).count(UP) <= 1
+    monkeypatch.setattr(gaze, "FREE_TOP", 0.0)  # the same without the check of the upper edge
+    assert _with_a_lid(0, 5, lids).count(UP) >= 3
 
 
 def test_without_the_mode_for_turned_eyes_looks_were_missed() -> None:

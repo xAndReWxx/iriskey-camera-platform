@@ -3,8 +3,8 @@
 It makes a private temporary folder with new keys, a liveness file with example numbers and
 drawn recordings, enrols both drawn eyes, starts a simulated alarm receiver and
 ``examples/consumer/iriskey_screen.py`` with the real ``iriskey verify`` command on the chosen
-recording. Everything is deleted at the end. In this demo the left eye, or looking right after the
-match, raises the alarm. The door shows the same for the first three; only the receiver differs.
+recording. Everything is deleted at the end. In this demo the left eye, or looking right or up after
+the match, raises the alarm. The door shows the same for the first four; only the receiver differs.
 
     python scripts/screen_demo.py --case right       # MATCH, marked DEMO; receiver: nothing
     python scripts/screen_demo.py --case left        # MATCH, marked DEMO; receiver: ALARM
@@ -150,8 +150,10 @@ def main(argv: list[str] | None = None) -> int:
             )
             if enrol.returncode != 0:
                 return enrol.returncode
-        looks = args.case in ("look", "up")
-        record(folder, args.case, CASES[args.case], LOOK_S if looks else CASE_S)
+        # Where the eye matches, it must stay until the watching is over: else nobody can know
+        # where it looked, and the receiver gets "trouble".
+        matches = args.case in ("right", "left", "look", "up")
+        record(folder, args.case, CASES[args.case], LOOK_S if matches else CASE_S)
         settings, receiver, got = alarm_settings(folder)
         verify = command(
             folder, "verify", args.case, "--onset-ns", str(ONSET_NS), "--demo", "--attempt-id"

@@ -109,8 +109,8 @@ Question for the user: may every attempt take about 3 seconds longer for this?
 The four answers of the user: the keyed code is fine; "try again" when it is not clear; one message after every
 attempt; every attempt may take about 3 seconds longer.
 
-**The hidden field.** `eye` = HMAC-SHA256(`eye.key`, "iriskey.eye/v1", `event_id`, `attempt_id`, value). The value has
-two parts of fixed length: the eye (`right`, `left`, `none`) and where it looked (`none`, `right`, `left`). Only a match
+**The hidden field.** `eye` = HMAC-SHA256(`eye.key`, "iriskey.eye/v2", `event_id`, `attempt_id`, value). The value has
+two parts of fixed length: the eye (`right`, `left`, `none`) and where it looked (`none`, `right`, `left`, `up`, `blind`). Only a match
 carries them; every other answer carries `none`, `none`. The event writer refuses a plain word in this field. `verify`
 does not start without `eye.key` (`iriskey init-keys` makes it).
 
@@ -119,10 +119,11 @@ for both. A code is refused when it looks like the eye that is saved as the **ot
 before under the same word: one wrong word would be a false alarm, or no alarm. Codes from before have no word: they can
 match, but nobody knows which eye it was.
 
-**Looking right.** After the flash measurement the platform says "Nearly done. Keep looking into the camera." to
-everybody and watches for 3 seconds, after **every** measured attempt. A look counts when the pupil moves at least 2 mm to
-that side **and** gets narrower, as a turned eye does; a head that only moves does not count. 2 of the 3 seconds are
-needed (`verify.look_hold_s`).
+**Looking right or up** (up since 2026-12-29, A42). After the flash measurement the platform says "Nearly done" to
+everybody and watches for 4.5 seconds, after **every** measured attempt. A look counts when the pupil moves at least 3 mm in
+that direction **and** gets narrower in it, as a turned eye does (about 23 degrees); a head that only moves does not count. The
+person must look there 1.8 seconds longer than anywhere else (`verify.look_hold_s`). A look up needs a free upper edge of
+the pupil: a lid that hangs over a straight eye looks the same otherwise (ISSUE-116).
 
 **Same time (added while building).** Searching for an eye that looks away takes longer than following one that looks
 straight. So everything comes at a fixed moment, not when the program is ready: "Nearly done" 0.5 s after the last picture
@@ -139,8 +140,10 @@ see an eye" would show that somebody looked away.
   swallow an alarm.
 - The queue file is written at once, on its own thread, also while the network is slow. Only one door program can use
   it at a time. Messages that the present key cannot read are moved aside, because they would block the queue.
-- A third kind of message, "trouble", tells the receiver that the hidden code could not be read (wrong `eye.key`) or that
-  the matched code has no eye, or that waiting messages could not be read. Nothing of this is shown at the door.
+- A third kind of message, "trouble", tells the receiver that the hidden code could not be read (wrong `eye.key`, or another
+  version), that the matched code has no eye, that waiting messages could not be read, or that the eye could not be seen for
+  1.8 of the 4.5 seconds after a match (`blind`: the person was pulled away, or something covered the camera). Nothing of
+  this is shown at the door.
 - `alarm_receiver.py` makes the noise (since 2026-12-28; before that it was a simulation). The message to a trusted person
   (S18-T5) is not built. A receiver must do the same work for every kind before it answers: store the message, answer, and
   only then show it or send it on. Otherwise the time of its answer tells which kind it was.

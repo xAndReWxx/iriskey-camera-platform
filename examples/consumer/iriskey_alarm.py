@@ -59,9 +59,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-RIGHT, LEFT, UP, NONE = "right", "left", "up", "none"
+RIGHT, LEFT, UP, BLIND, NONE = "right", "left", "up", "blind", "none"
 WORDS = (NONE, RIGHT, LEFT)  # which eye it was
-LOOKS = (*WORDS, UP)  # where it looked
+LOOKS = (*WORDS, UP, BLIND)  # where it looked; blind: the eye was not seen long enough to say it
 NOTHING, ALARM, TROUBLE, TEST = "nothing", "alarm", "trouble", "test"
 KINDS = (NOTHING, ALARM, TROUBLE, TEST)
 MAGIC = b"IKA1"
@@ -161,8 +161,8 @@ def load_settings(path: Path) -> Settings:
     looks = frozenset(word.strip() for word in data["alarm_look"].split(","))
     if data["alarm_eye"] not in WORDS:
         raise AlarmError(f"alarm_eye must be one of {WORDS}")
-    if not looks <= {*LOOKS} or (NONE in looks and len(looks) > 1):
-        raise AlarmError(f"alarm_look must be one of {LOOKS}, or some of them with commas")
+    if not looks <= {*LOOKS} - {BLIND} or (NONE in looks and len(looks) > 1):
+        raise AlarmError(f"alarm_look must be one of {(*WORDS, UP)}, or some of them with commas")
     if data["alarm_eye"] == NONE and looks == {NONE}:
         raise AlarmError("nothing would ever raise the alarm")
     host, _, port = data["receiver"].rpartition(":")
@@ -198,7 +198,7 @@ def read_eye(key: bytes, record: Mapping[str, object]) -> tuple[str, str] | None
     found = None
     for eye in WORDS:
         for look in LOOKS:
-            text = "\0".join(("iriskey.eye/v1", *names, f"{eye:<5}/{look:<5}"))
+            text = "\0".join(("iriskey.eye/v2", *names, f"{eye:<5}/{look:<5}"))
             wanted = hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
             if hmac.compare_digest(wanted.encode(), code.encode("utf-8", "replace")):
                 found = (eye, look)
@@ -211,7 +211,7 @@ def judge(settings: Settings, record: Mapping[str, object] | None, matched: bool
     if not matched:
         return NOTHING
     if seen is None:
-        return TROUBLE  # wrong eye.key
+        return TROUBLE  # wrong eye.key, or another version of the platform
     eye, look = seen
     raised = (
         eye != NONE and eye == settings.alarm_eye,
@@ -219,8 +219,11 @@ def judge(settings: Settings, record: Mapping[str, object] | None, matched: bool
     )
     if any(raised):
         return ALARM
-    # The matched code was saved without an eye: an alarm by the eye would never come.
-    return TROUBLE if eye == NONE and settings.alarm_eye != NONE else NOTHING
+    # The matched code was saved without an eye: an alarm by the eye would never come. Or the eye
+    # was gone after the match: somebody may have pulled the person away, or covered the camera.
+    unknown_eye = eye == NONE and settings.alarm_eye != NONE
+    unseen_look = look == BLIND and settings.alarm_look != {NONE}
+    return TROUBLE if unknown_eye or unseen_look else NOTHING
 
 
 # --- messages -----------------------------------------------------------------------------------

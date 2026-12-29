@@ -23,7 +23,7 @@ real eye.
    still, open your eye. Limit: 20 seconds.
 3. **Waits 1.5 to 4 seconds.** Nobody can know how long. The eye must stay in place.
 4. **Flashes the visible LED** for 0.2 s and records 4 seconds: a living pupil gets smaller.
-5. **Watches 4.5 seconds more** (Sprint 18): did the eye look to one side? Everybody hears the same words, and
+5. **Watches 4.5 seconds more** (Sprint 18): did the eye look to one side, or up? Everybody hears the same words, and
    nothing shows what was seen.
 6. **Decides.** It takes the **sharpest** good picture of the half second before the flash,
    checks that the picture with the smallest pupil after the flash shows the same iris at the
@@ -154,6 +154,10 @@ When it is allowed, an attempt has short pulses with darkness between them (A38,
 2. **Dark** for 1 second.
 3. **Measure:** light for 4.5 seconds. The flash comes 0.8 to 2.75 seconds after the light; then the pupil
    is watched for 1.7 seconds.
+4. **Dark** for 1 second.
+5. **Watch:** light for 4.65 seconds: did the eye look to one side or up? Only if that much light is left in this minute.
+   After a second aiming pulse it often is not: then nobody can see a look, and the receiver of the alarm gets "trouble".
+   With one aiming pulse an attempt has at most 14.15 seconds of light.
 
 The light goes off at once when the eye is lost. All limits stay: 5 s at a time, 15 s in a minute,
 120 s in one run, and 5 minutes in 24 hours for both eyes together (`light-day.json` beside the camera lock).
@@ -216,12 +220,13 @@ The events then say `input: replay`. The recording must be sealed with the same 
 
 ## The silent alarm (Sprint 18)
 
-One saved eye, or looking to one side after the match, can send a silent alarm. The platform only reports which eye it was and
+One saved eye, or looking to one side or up after the match, can send a silent alarm. The platform only reports which eye it was and
 where it looked, as a hidden code. **The door program decides** (`--alarm`), and at the door nothing shows it.
 How it works and what it does not solve: `docs/which-eye-proposal.md`.
 
-**Not ready for real use.** Tested on drawn eyes only. How often a wrong eye is reported and how often a look is
-missed or seen by mistake must be measured first, and there is no liveness yet.
+**Not ready for real use.** Tested on drawn eyes, and in 25 tries with one real eye through the test tool; that is no rate. How
+often a wrong eye is reported and how often a look is missed or seen by mistake must be measured first, and there is no
+liveness yet.
 
 Set it up:
 
@@ -236,9 +241,15 @@ Set it up:
 6. Test the way to the receiver: `python examples/consumer/iriskey_alarm.py test settings.json`
 7. Start the screen program with `--alarm settings.json`.
 
-How the person does it: after the flash the program says "Nearly done. Keep looking into the camera." **From then on** look
-clearly to the side (more than 20 degrees) for at least 2 seconds. Do not look away before these words: that can spoil the
+How the person does it: after the flash the program says "Nearly done". **At these words** look clearly up or to the right, with
+the eye and not with the head, and stay there until the answer comes. Up is easier: the lid goes up with the eye, and the camera
+sees the whole pupil. To the right, half of the way is enough; at the very end the lid hides the pupil. Do not wait for the
+end of the sentence: 1.8 of the next 4.5 seconds are needed. Do not look away before these words: that can spoil the
 measurement, and then there is no match.
+
+**Place of the screen:** not above the camera and not on the right side of the person. Somebody who only looks at the screen for
+two seconds would raise the alarm. For the same reason a direction can be left out in the settings: `"alarm_look"` is
+`"right"`, `"up"`, `"right, up"` or `"none"`.
 
 ### The sound (2026-12-28)
 
@@ -247,7 +258,8 @@ would also warn the person who forces somebody.
 
 - **Alarm:** a siren until somebody presses ENTER (`--minutes 5`: it ends by itself). A second alarm does not start a second
   sound. An alarm that nobody saw sounds again after a restart; a repeated message does not.
-- **Trouble:** a short low sound, for example after a wrong key. **Test:** a short beep. **Nothing:** no sound, no word.
+- **Trouble:** a short low sound, for example after a wrong key, or when the eye was gone too early after a match (somebody was
+  pulled away, the camera was covered; also when a person simply leaves before the answer). **Test:** a short beep. **Nothing:** no sound, no word.
 - At the start it beeps once. **If you hear nothing, the volume is off:** a program cannot notice that. A computer that sleeps
   warns nobody either.
 - `--sound file.wav`: another alarm sound. On the Pi: `--device plughw:CARD=Headphones` for the 3.5 mm socket. It needs a
@@ -255,7 +267,7 @@ would also warn the person who forces somebody.
   that: `amixer -c Headphones sset PCM 90% unmute`.
 - It listens on this computer only. For another computer use an SSH tunnel (next part), or `--host <address>`.
 
-The whole way on drawn eyes, without sound: `python scripts/screen_demo.py --case left` (also `look`, `right`).
+The whole way on drawn eyes, without sound: `python scripts/screen_demo.py --case left` (also `look`, `up`, `right`).
 
 ### Try the alarm on a real eye (test tool, no liveness)
 
@@ -269,5 +281,5 @@ the next one. The private settings are the same file as for `iriskey_screen.py -
         scripts/alarm_live.py --config config/red-light.yaml --subject s001 \
         --alarm ~/.config/iriskey/alarm.json --live-token {token}"
 
-The screen says only MATCH, NO MATCH or NO DECISION. `--numbers <private file>` keeps where the pupil was during the 3 s, to
+The screen says only MATCH, NO MATCH or NO DECISION. `--numbers <private file>` keeps where the pupil was during the 4.5 s, to
 measure missed looks and mistakes; delete it afterwards.

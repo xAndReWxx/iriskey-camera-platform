@@ -190,7 +190,9 @@ def test_the_right_living_eye_matches_within_three_pulses(
     assert out.liveness.decision == "live" and out.verify.decision == "match", out
     assert dark.hints == ["ok", "wait", "done"]  # the dark rest says nothing to the person
     aim, measure, watch = dark.pulses  # the last one: does the eye look to one side? (A41)
-    assert 3.0 <= watch[1] - watch[0] <= live.WATCH_PULSE_S and watch[0] - measure[1] >= 1.0
+    assert (
+        live.WATCH_S <= watch[1] - watch[0] <= live.WATCH_PULSE_S and watch[0] - measure[1] >= 1.0
+    )
     assert aim[1] - aim[0] < 1.5  # an eye that is right at once needs little light
     assert measure[0] - aim[1] >= 1.0 and measure[1] - measure[0] <= live.MEASURE_PULSE_S
     light = sum(b - a for a, b in dark.pulses)

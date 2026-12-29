@@ -456,7 +456,8 @@ def test_the_alarm_sounds_until_enter_and_only_the_alarm(tmp_path: Path, capsys)
     room.close()
     words = capsys.readouterr().out
     assert words.count("*** ALARM ***") == 2 and "(60 min late)" in words
-    assert "NOTHING" not in words and "TEST" in words and "does not work as it should" in words
+    assert "NOTHING" not in words and "TEST" in words
+    assert "The eye was gone too early after a match, or the alarm of the door" in words
 
 
 def test_an_alarm_that_nobody_saw_sounds_again_after_a_restart(tmp_path: Path, capsys) -> None:  # type: ignore[no-untyped-def]

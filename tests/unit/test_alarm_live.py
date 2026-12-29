@@ -118,6 +118,7 @@ class Door:
             receiver.server_close()
             rang = siren.ringing
             siren.close()
+        self.alive = [t for t, line in lines if line == {"state": "alive"}]
         return [(t, line) for t, line in lines if line != {"state": "alive"}], got, rang
 
 
@@ -200,6 +201,15 @@ def test_what_makes_the_siren_sound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     told, picture = _spy(monkeypatch)
+    searches: list[tuple[bool, bool]] = []  # a region of the picture? for turned eyes?
+    make = tool.make_detector
+    monkeypatch.setattr(
+        tool,
+        "make_detector",
+        lambda settings, turned=False: (
+            searches.append((bool(settings), turned)) or make(settings, turned=turned)
+        ),
+    )
     numbers: list[dict[str, object]] = []
     lines, got, rang = door.visit(
         _after_wait(person, told, *turn), numbers=numbers.append, token="t" * 16
@@ -209,6 +219,11 @@ def test_what_makes_the_siren_sound(
     words = [line for _, line in lines]
     assert words[0] == {"state": "started"}
     assert words[words.index({"state": "wait"}) :] == [{"state": "wait"}, {"state": "match"}]
+    # nothing leaves in between: the moment would show how long the search for the eye took
+    wait, match = (next(t for t, line in lines if line["state"] == s) for s in ("wait", "match"))
+    assert door.alive and not [t for t in door.alive if wait < t < match]
+    assert searches.count((True, True)) == 1 and (True, False) not in searches  # ISSUE-115
+    assert (False, True) not in searches
     watched = [row[1] for row in numbers[0]["rows"] if row[0] == "watch"]  # ms, frames' clock
     answer = 1000 * (WATCH_S + ANSWER_S)
     assert answer - 1 <= picture["match"] - watched[0] < answer + 100  # rows: whole milliseconds

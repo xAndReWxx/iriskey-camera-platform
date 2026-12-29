@@ -10,6 +10,7 @@ import pytest
 
 from iriskey.core.events import EventError, EventWriter, check_payload
 from iriskey.core.eyes import (
+    BLIND,
     EYES,
     LEFT,
     LOOKS,
@@ -149,30 +150,50 @@ def _look(places, hold_s: float = 1.8, before=None) -> str:  # type: ignore[no-u
         (lambda t: _place(-30 if t > 0.5 else 0), LEFT),
         (lambda t: _place(30 if 0.5 < t < 1.9 else 0), NONE),  # too short
         (lambda t: _place(30 if t % 1.5 < 0.7 else -30), NONE),  # looks around
-        (lambda t: _place(10), NONE),  # not far enough
         (lambda t: _place(0, moved_mm=5), NONE),  # the head moved, the eye did not turn
-        (lambda t: None if 1.2 < t < 1.45 else _place(30), RIGHT),  # a blink
-        (lambda t: None if 0.3 < t < 3.2 else _place(30), NONE),  # gone for too long
-        (lambda t: None if t % 0.8 < 0.45 else _place(45), RIGHT),  # far out: found now and then
-        (lambda t: None if t % 1.2 < 0.7 else _place(45), NONE),
         (lambda t: _place(30 if t > 2.4 else 0), RIGHT),  # hears the words, then turns the eye
-        (lambda t: _part(35, wide=0.8) if t > 1.8 else _place(35), RIGHT),  # the lid comes down
-        (lambda t: _part(35, wide=0.8) if t % 0.2 < 0.1 else _place(35), RIGHT),
-        (lambda t: _part(35, wide=0.8) if t > 0.2 else _place(35), NONE),  # too little is clear
-        (lambda t: _part(35, 6, wide=0.8) if t > 1.0 else _place(35), NONE),  # another place
-        (lambda t: _part(55, wide=0.55, high=0.45) if t > 1.0 else _place(), RIGHT),  # very narrow
-        (lambda t: _part(0, 5, wide=0.75, high=0.75), NONE),  # the head goes back
-        (lambda t: _part(0, 5, wide=0.95, high=0.5), NONE),  # the head moves, the lid hangs
-        (lambda t: _part(0, 9, wide=0.2, high=0.2), NONE),  # some dark spot
         (lambda t: _up(30) if t > 1.4 else _up(), UP),
         (lambda t: _up(30) if 1.0 < t < 2.4 else _up(), NONE),  # too short
         (lambda t: _up(-30), NONE),  # down
-        (lambda t: _up(10), NONE),
         (lambda t: _up(moved_mm=6), NONE),  # the head goes up
-        (lambda t: _up(30, free=0.2), NONE),  # a lid over the pupil of a straight eye looks so
-        (lambda t: _up(30, free=0.2 if 2.0 < t < 3.0 else 1.0), UP),
         (lambda t: _up(30) if t < 2.2 else _place(30), NONE),  # looks around
-        (lambda t: None, NONE),
+        # the smallest looks, and what is just too small
+        (lambda t: _up(26 if t > 1 else 0), UP),
+        (lambda t: _place(26 if t > 1 else 0), RIGHT),
+        (lambda t: _up(20 if t > 1 else 0), BLIND),  # neither a look nor a straight eye
+        (lambda t: _place(20 if t > 1 else 0), BLIND),
+        (lambda t: _up(15 if t > 1 else 0), NONE),
+        (lambda t: _place(15 if t > 1 else 0), NONE),
+        (lambda t: _place(30, -2.5), NONE),  # narrow, but only 2.4 mm away
+        # it relaxes for a moment, or goes there in two steps
+        (lambda t: _up(22 if 1.5 < t < 1.62 else 28 if t > 0.7 else 0), UP),
+        (lambda t: _up(28 if t > 1.0 else 20 if t > 0.7 else 0), UP),
+        (lambda t: _up(28 if t > 1.0 else 15 if t > 0.7 else 0), UP),
+        # a part of the pupil: the lid comes down over a turned eye
+        (lambda t: _part(35, wide=0.8) if t > 0.5 else _place(35), RIGHT),
+        (lambda t: _part(35, wide=0.8) if t % 1.0 < 0.8 else _place(35), RIGHT),
+        (lambda t: _part(35, wide=0.8) if t > 0.2 else _place(35), BLIND),  # too little is clear
+        (lambda t: _part(35, 6, wide=0.8) if t > 1.0 else _place(35), BLIND),  # another place
+        (lambda t: _part(55, wide=0.55, high=0.45) if t > 1.0 else _place(), RIGHT),  # very narrow
+        (lambda t: _up(30, free=0.2 if t > 0.6 else 1.0), UP),
+        (lambda t: _up(30, free=0.2), BLIND),  # a lid over the pupil of a straight eye looks so
+        # what is no turned eye
+        (lambda t: _part(0, 5, wide=0.75, high=0.75), BLIND),  # the head goes back
+        (lambda t: _part(0, 5, wide=0.95, high=0.5), BLIND),  # the head moves, the lid hangs
+        (lambda t: _part(0, 9, wide=0.2, high=0.2), BLIND),  # some dark spot
+        (lambda t: _part(0, 3.5, wide=0.55, high=0.6), BLIND),  # narrow, but too near
+        (lambda t: _part(0, 6, wide=0.35, high=0.6), BLIND),  # narrower than any look
+        (lambda t: PupilPlace(768, 432 - PX * 5, 56, 28, 0.0), BLIND),  # flatter than a look up
+        (lambda t: PupilPlace(768 - PX * 6, 432 - PX * 9, 34, 31, 90.0), BLIND),  # far above
+        # no pupil: for a moment, or so long that a whole look could be hidden in it
+        (lambda t: None if 1.2 < t < 1.45 else _place(30), RIGHT),  # a blink
+        (lambda t: None if t % 0.8 < 0.45 else _place(45), RIGHT),  # far out: found now and then
+        (lambda t: None if t % 1.2 < 0.7 else _place(45), BLIND),
+        (lambda t: None if 0.3 < t < 3.2 else _place(30), BLIND),
+        (lambda t: _place() if t < 3.0 else None, NONE),  # goes away at the end
+        (lambda t: _place() if t < 2.4 else None, BLIND),  # is pulled away, or a hand comes
+        (lambda t: _place(30) if t < 2.5 else None, RIGHT),  # what was seen counts
+        (lambda t: None, BLIND),
     ],
 )
 def test_a_look_needs_a_turned_eye_for_long_enough(places, look: str) -> None:  # type: ignore[no-untyped-def]
@@ -185,17 +206,30 @@ def test_a_look_is_measured_from_the_last_place_of_the_straight_eye() -> None:
     def slow(t: float) -> float:
         return -4.0 * min(1.0, t / 1.5)  # mm up
 
-    assert _look(lambda t: _up(30 if t > 2.0 else 0, slow(t))) == UP
+    assert _look(lambda t: _up(30 if t > 2.2 else 0, slow(t))) == UP
     assert _look(lambda t: _up(0, slow(t))) == NONE
     assert _look(lambda t: _up(0, -8 * min(1.0, t))) == NONE  # the head only
-    # one picture that seems straight, in the middle of a look, does not move the place
+    # at a new place it takes some pictures: a single one may be a turned eye with a lid over it
     assert _look(lambda t: _place(0, 7) if 2.0 < t < 2.04 else _place(45 if t > 1 else 0)) == RIGHT
-    # but an eye that looks straight again at another place does
-    assert _look(lambda t: _place(0, 6 if t > 1 else 0)) == NONE
+    # the eye looks straight again after the head jumped by 6 mm, and then up
+    assert _look(lambda t: _up(30 if t > 2.0 else 0, -6.0 if t > 1.0 else 0.0)) == UP
+
+
+def test_a_blink_before_the_watching_takes_nothing_away() -> None:
+    """The eye was closed for the last half second of the measurement."""
+    assert _look(lambda t: _place(30), before=lambda i: _place() if i < FPS // 2 else None) == RIGHT
 
 
 def test_without_a_view_before_nothing_is_claimed() -> None:
-    assert _look(lambda t: _place(30), before=lambda i: None) == NONE
+    assert _look(lambda t: _place(30), before=lambda i: None) == BLIND
+
+
+def test_no_light_or_no_pictures_is_not_the_same_as_looking_nowhere() -> None:
+    assert GazeWatch(PX).result() == BLIND
+    watch = GazeWatch(PX)
+    for i in range(2 * FPS):  # the camera stops after 1 s
+        (watch.before if i < FPS else watch.add)(i * 10**9 // FPS, _place())
+    assert not watch.done and watch.result() == BLIND
 
 
 def test_the_shape_is_measured_against_the_same_eye_before() -> None:
@@ -209,7 +243,7 @@ def test_one_late_picture_does_not_count_for_the_whole_gap() -> None:
         watch.before(i * 33_000_000, _place())
     for ms in (0, 100, round(1000 * WATCH_S) - 100, round(1000 * WATCH_S)):
         watch.add(500_000_000 + ms * 1_000_000, _place(30))
-    assert watch.done and watch.result() == NONE
+    assert watch.done and watch.result() == BLIND
 
 
 @pytest.mark.parametrize("hold", [0.5, 1.5, 3.0, math.nan])

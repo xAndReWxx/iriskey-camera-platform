@@ -66,7 +66,7 @@ class VerifyFlow:
         look_hold_s: float = 1.8,
     ) -> None:
         """``settings``: the ``eye`` module's settings (detector, eye region). ``look_hold_s``: how
-        long the eye must look to one side after the measurement (A41)."""
+        long the eye must look to one side or up after the measurement (A41, A42)."""
         self._look_hold_s = look_hold_s
         self._gallery = gallery
         self._spec = spec
