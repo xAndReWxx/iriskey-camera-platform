@@ -12,7 +12,8 @@ a `Calibration` built from our own data exists (`not_calibrated`).
 - P2-T5 (LED-to-frame delay, moved to Sprint 11 by D19): measure with a visible LED on
   BCM 27 and a **non-human target** (the LED in view): 200 flashes, delay from the GPIO
   write (`flash()` returns its monotonic time) to the first lit frame
-  (`SensorTimestamp`, same clock). Script to write with the LED wiring.
+  (`SensorTimestamp`, same clock). Script: `scripts/led_check.py` (2026-12-29; 40 flashes in one run,
+  the program allows 50). Wiring: `docs/flash-led.md`.
 - Visible stimulus LED wired to BCM 27 through a resistor, **not aimed into the eye
   directly** (diffuse, a few cm beside the camera), under room light. Flash 200 ms,
   at least 5 s between flashes (the code allows ≥ 0.4 s; the protocol is slower so the
@@ -20,6 +21,10 @@ a `Calibration` built from our own data exists (`not_calibrated`).
 - Manual exposure for PLR recordings (A20: AE would react to the flash).
 - Consent (Sprint 8 template), the user's own eye first; other people only after the
   ethics approval (P6-T4).
+
+**Since 2026-12-29: without infrared.** In the red part of the room light the pupil is found well (A39), so the first
+measurement is made there with `scripts/plr_try.py`: the code of `iriskey verify`, one flash per attempt, numbers only, no
+picture is saved. It replaces the recordings of section 2 for the first ranges.
 
 ## 2. Recording protocol (per attempt)
 

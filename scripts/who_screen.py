@@ -38,6 +38,8 @@ HINTS = {
     "reflection": "Turn your head a little.",
     "hold_still": "Hold still.",
     "ok": "Good. Hold still.",
+    "too_dark": "The picture is too dark.",
+    "too_bright": "The picture is too bright.",
     "again": "Move away. Then come back for the next try.",
 }
 WAIT, NEARLY_DONE = "wait", "Nearly done."  # said without the rest: that would take 3.9 s, and
@@ -130,10 +132,21 @@ def words(line: str, names: dict[str, str]) -> dict[str, str] | None:
     if state == "refused":
         why = WHY.get(str(said.get("reason")), "")
         return _show(state, "Not saved", f"{why} Now show your {side}.")
+    if state == "reaction":  # of plr_try.py: one flash
+        return _show(state, *_reaction(said))
     if state == "looking":
         hint = HINTS.get(str(said.get("hint")), "").replace("{side}", side)
         return _show(state, f"{name}, {side}" if side else "...", hint)
     return None
+
+
+def _reaction(said: dict[str, object]) -> tuple[str, str]:
+    which = f"Flash {said.get('n')} of {said.get('of')}."
+    percent, after = said.get("percent"), said.get("after_ms")
+    if not isinstance(percent, int):
+        return "Again", f"{which} Not usable: {said.get('why')}."
+    when = f" after {after / 1000:.2f} seconds" if isinstance(after, int) and percent else ""
+    return f"{percent} %", f"{which} The pupil got {percent} percent smaller{when}."
 
 
 def _show(kind: str, big: str, small: str) -> dict[str, str]:
@@ -143,7 +156,7 @@ def _show(kind: str, big: str, small: str) -> dict[str, str]:
 def spoken(shown: dict[str, str]) -> str:
     if shown["kind"] == WAIT:
         return NEARLY_DONE
-    if shown["kind"] == "looking":
+    if shown["kind"] in ("looking", "reaction"):
         return shown["small"]
     return f"{shown['big']}, {shown['small']}"
 
